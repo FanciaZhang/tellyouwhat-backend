@@ -301,6 +301,16 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		result.Diagnostics.Duration = time.Since(started)
 		return result, nil
 	}
+	if request := prepared.timeline; request != nil {
+		revision, err := request.expand(text, s, tr)
+		if err != nil {
+			return failedRewrite(result, "voice_rewrite_unavailable", "validate_timeline_command", err, started)
+		}
+		result.Revision = revision
+		result.Diagnostics.Stage = "completed"
+		result.Diagnostics.Duration = time.Since(started)
+		return result, nil
+	}
 	var revision Revision
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -379,6 +389,7 @@ type PreparedRewrite struct {
 	TimeoutSeconds int                     `json:"-"`
 	DialogueMarker string                  `json:"-"`
 	Document       rewriteDocument         `json:"-"`
+	timeline       *compactTimelineRequest
 }
 
 func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (PreparedRewrite, error) {
@@ -439,7 +450,12 @@ func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (Prep
 		"input":        string(input),
 		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_revision", "strict": true, "schema": schema}},
 	}
-	if s.incremental() {
+	timeline := timelineCommand(s)
+	if timeline != nil {
+		body["input"] = timeline.modelInput()
+		body["instructions"] = compactTimelineInstructions
+		body["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_timeline_command_v1", "strict": true, "schema": compactTimelineSchema()}}
+	} else if s.incremental() {
 		input, err := rewriteModelInput(s, tr)
 		if err != nil {
 			return PreparedRewrite{}, err
@@ -477,7 +493,7 @@ func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (Prep
 	if s.RecordingContext != nil {
 		timeout = max(timeout, 150)
 	}
-	return PreparedRewrite{Body: payload, Parameters: parameters, Version: version, TimeoutSeconds: timeout, DialogueMarker: dialogueMarker, Document: document}, nil
+	return PreparedRewrite{Body: payload, Parameters: parameters, Version: version, TimeoutSeconds: timeout, DialogueMarker: dialogueMarker, Document: document, timeline: timeline}, nil
 }
 
 func recordingRequiresEmotionPlacement(s Snapshot) bool {

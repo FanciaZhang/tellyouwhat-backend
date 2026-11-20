@@ -43,18 +43,10 @@ text 类型只填 text，number/unit 为空；number 类型只填纯十进制字
 func compactTableSchema() map[string]any {
 	str := map[string]any{"type": "string"}
 	boolean := map[string]any{"type": "boolean"}
-	object := func(properties map[string]any) map[string]any {
-		keys := []string{}
-		for k := range properties {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		return map[string]any{"type": "object", "additionalProperties": false, "required": keys, "properties": properties}
-	}
 	array := func(items any) map[string]any { return map[string]any{"type": "array", "items": items} }
-	cell := object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"text", "number", "date", "pending"}}, "text": str, "number": str, "unit": str, "approximate": boolean, "needsReview": boolean, "sourceID": str, "quote": str})
-	table := object(map[string]any{"title": str, "afterID": map[string]any{"type": []string{"string", "null"}}, "columns": array(str), "rows": array(array(cell))})
-	return object(map[string]any{"tables": array(table), "questions": array(str)})
+	cell := compactCommandObject(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"text", "number", "date", "pending"}}, "text": str, "number": str, "unit": str, "approximate": boolean, "needsReview": boolean, "sourceID": str, "quote": str})
+	table := compactCommandObject(map[string]any{"title": str, "afterID": map[string]any{"type": []string{"string", "null"}}, "columns": array(str), "rows": array(array(cell))})
+	return compactCommandObject(map[string]any{"tables": array(table), "questions": array(str)})
 }
 
 type compactTableCell struct {
@@ -85,19 +77,8 @@ func expandCompactTable(text string, s Snapshot, tr int) (Revision, error) {
 	if result.Tables == nil || result.Questions == nil || len(result.Tables) > 4 {
 		return Revision{}, ErrInvalid
 	}
-	// The complete wire contract has empty arrays for operations not requested.
-	fields := map[string]any{}
-	properties := voiceRevisionSchema()["properties"].(map[string]any)
-	for key, property := range properties {
-		if p, ok := property.(map[string]any); ok && p["type"] == "array" {
-			fields[key] = []any{}
-		}
-	}
-	fields["baseRevision"], fields["transcriptRevision"] = s.Revision, tr
-	fields["semanticState"], fields["overallEmotion"], fields["illustrationSuggestion"] = s.SemanticState, "", nil
-	raw, _ := json.Marshal(fields)
-	var r Revision
-	if err := json.Unmarshal(raw, &r); err != nil {
+	r, err := newStructureRevision(s, tr)
+	if err != nil {
 		return r, err
 	}
 	source := s.PendingUtterances[0]
@@ -140,6 +121,31 @@ func expandCompactTable(text string, s Snapshot, tr int) (Revision, error) {
 	}
 	r.SourcePartitions = []SourcePartition{{SourceID: source.ID, Segments: []SourceSegment{{Text: source.Text, Role: role, BlockIDs: targets}}}}
 	return r, r.Validate(s)
+}
+
+func newStructureRevision(s Snapshot, tr int) (Revision, error) {
+	// The wire contract uses empty arrays for operations the model did not make.
+	fields := map[string]any{}
+	for key, property := range voiceRevisionSchema()["properties"].(map[string]any) {
+		if p, ok := property.(map[string]any); ok && p["type"] == "array" {
+			fields[key] = []any{}
+		}
+	}
+	fields["baseRevision"], fields["transcriptRevision"] = s.Revision, tr
+	fields["semanticState"], fields["overallEmotion"], fields["illustrationSuggestion"] = s.SemanticState, "", nil
+	raw, _ := json.Marshal(fields)
+	var r Revision
+	err := json.Unmarshal(raw, &r)
+	return r, err
+}
+
+func compactCommandObject(properties map[string]any) map[string]any {
+	keys := make([]string, 0, len(properties))
+	for key := range properties {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return map[string]any{"type": "object", "additionalProperties": false, "required": keys, "properties": properties}
 }
 
 func decodeStrictJSON(text string, value any) error {
