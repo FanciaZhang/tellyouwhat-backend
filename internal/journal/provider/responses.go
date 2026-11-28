@@ -224,7 +224,7 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 	payload := map[string]any{
 		"store":        false,
 		"thinking":     map[string]any{"type": "disabled"},
-		"instructions": settings.Prompt,
+		"instructions": settings.Prompt + "\n\n" + promptconfig.TagSelectionPrompt,
 		"input":        string(input),
 		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_organize", "strict": true, "schema": organizationSchema()}},
 	}

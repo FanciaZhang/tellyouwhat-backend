@@ -11,13 +11,13 @@ import (
 
 const OrganizationAnalysisVersion = "journal-organize-2026-10-12"
 
-const maxOrganizationTags = 5
+const MaxOrganizationTags = 5
 
 // The wire contract stays compatible with existing Apps; generation is stricter.
 func organizationSchema() map[string]any {
 	schema := contracts.ResponseSchema()
 	properties := schema["properties"].(map[string]any)
-	properties["tags"].(map[string]any)["maxItems"] = maxOrganizationTags
+	properties["tags"].(map[string]any)["maxItems"] = MaxOrganizationTags
 	suggestions := properties["newBookSuggestions"].(map[string]any)
 	suggestions["maxItems"] = 1
 	suggestions["items"].(map[string]any)["properties"].(map[string]any)["name"].(map[string]any)["maxLength"] = 24
@@ -61,41 +61,27 @@ func organizationTagFamily(value string) string {
 
 // Apply only to generated results, never to the user's saved names. Structural
 // validation runs first, so this cannot hide malformed responses or unknown IDs.
-func curateOrganization(request contracts.OrganizeRequest, result contracts.ModelResult) contracts.ModelResult {
-	curated := contracts.ModelResult{
-		Tags: []contracts.Tag{}, ExistingBookRecommendations: []contracts.ExistingBookRecommendation{},
-		NewBookSuggestions:     []contracts.NewBookSuggestion{},
-		IllustrationSuggestion: result.IllustrationSuggestion,
-	}
-	seenTags, rejected, related := map[string]bool{}, map[string]bool{}, map[string]string{}
-	seenFamilies, rejectedFamilies := map[string]bool{}, map[string]bool{}
-	for _, name := range request.RejectedTagNames {
-		rejected[qualityName(name)] = true
-		if family := organizationTagFamily(qualityName(name)); family != "" {
-			rejectedFamilies[family] = true
-		}
-	}
-	for _, name := range request.ExistingTags {
-		key := qualityName(name)
-		seenTags[key] = true
-		if family := organizationTagFamily(key); family != "" {
-			seenFamilies[family] = true
-		}
-		if !rejected[key] && !emptyOrganizationTags[key] {
-			related[key] = name
+func CurateOrganizationTags(request contracts.OrganizeRequest, tags []contracts.Tag) []contracts.Tag {
+	selected := []contracts.Tag{}
+	seenTags, seenFamilies := map[string]bool{}, map[string]bool{}
+	for _, names := range [][]string{request.ExistingTags, request.RejectedTagNames} {
+		for _, name := range names {
+			key := qualityName(name)
+			seenTags[key] = true
+			seenFamilies[organizationTagFamily(key)] = true
 		}
 	}
 	source := qualityName(request.Title + "\n" + request.Body)
-	for _, tag := range result.Tags {
+	for _, tag := range tags {
 		key := qualityName(tag.Name)
 		family := ""
 		if tag.Type == "topic" || tag.Type == "event" || tag.Type == "other" {
 			family = organizationTagFamily(key)
 		}
-		if seenTags[key] || rejected[key] || emptyOrganizationTags[key] || strings.HasPrefix(key, "#") {
+		if seenTags[key] || emptyOrganizationTags[key] || strings.HasPrefix(key, "#") {
 			continue
 		}
-		if family != "" && (seenFamilies[family] || rejectedFamilies[family]) {
+		if family != "" && seenFamilies[family] {
 			continue
 		}
 		if tag.Type == "person" && unnamedPeople[key] {
@@ -104,15 +90,35 @@ func curateOrganization(request contracts.OrganizeRequest, result contracts.Mode
 		if (tag.Type == "person" || tag.Type == "place" || tag.Type == "organization") && !strings.Contains(source, key) {
 			continue
 		}
-		if len(curated.Tags) == maxOrganizationTags {
+		seenTags[key] = true
+		seenFamilies[family] = true
+		selected = append(selected, tag)
+		if len(selected) == MaxOrganizationTags {
 			break
 		}
-		seenTags[key] = true
-		if family != "" {
-			seenFamilies[family] = true
+	}
+	return selected
+}
+
+func curateOrganization(request contracts.OrganizeRequest, result contracts.ModelResult) contracts.ModelResult {
+	curated := contracts.ModelResult{
+		Tags:                        CurateOrganizationTags(request, result.Tags),
+		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{},
+		NewBookSuggestions:          []contracts.NewBookSuggestion{},
+		IllustrationSuggestion:      result.IllustrationSuggestion,
+	}
+	rejected, related := map[string]bool{}, map[string]string{}
+	for _, name := range request.RejectedTagNames {
+		rejected[qualityName(name)] = true
+	}
+	for _, name := range request.ExistingTags {
+		key := qualityName(name)
+		if !rejected[key] && !emptyOrganizationTags[key] {
+			related[key] = name
 		}
-		related[key] = tag.Name
-		curated.Tags = append(curated.Tags, tag)
+	}
+	for _, tag := range curated.Tags {
+		related[qualityName(tag.Name)] = tag.Name
 	}
 	books, seenBooks := map[string]contracts.BookContext{}, map[string]bool{}
 	for _, book := range request.Books {

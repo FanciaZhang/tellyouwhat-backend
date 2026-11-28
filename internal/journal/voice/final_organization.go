@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/journal/contracts"
+	"github.com/tellyouwhat/backend/internal/journal/provider"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
@@ -39,7 +40,6 @@ type FinalOrganizationMetadata struct {
 	Title                       string                                 `json:"title"`
 	AlternativeTitles           []string                               `json:"alternativeTitles"`
 	Tags                        []contracts.Tag                        `json:"tags"`
-	RecommendedTags             []contracts.Tag                        `json:"recommendedTags"`
 	ExistingBookRecommendations []contracts.ExistingBookRecommendation `json:"existingBookRecommendations"`
 	NewBookSuggestions          []contracts.NewBookSuggestion          `json:"newBookSuggestions"`
 	IllustrationSuggestion      *contracts.IllustrationSuggestion      `json:"illustrationSuggestion"`
@@ -73,7 +73,7 @@ const finalOrganizationInstructions = `你负责把一条已结束录音整理�
 sections 的每个数组是一个独立正文区间，不能把内容移过区间边界。sources 是原始发言，current 是需要保留的现有文字。按输入顺序为每个 id 恰好返回一个 groups 对象，target 逐字复制该 id。一个组可有多个自然段，承接同一区间的相邻组，不重复开头。确有结构时才加标题或列表。
 省去与讲述无关的现场插话，保留作者主动另记的事和影响原有经历或后续安排的细节。无法确定是否有关时保留实质内容。例如，聊周末骑行时，作者解释北门在修路，旁人提醒可沿河绕行，又碰到椅子喊疼，随后继续聊骑行。可写“周末骑行时北门在修路，可以沿河绕行。”若受伤改变了行程，则记下受伤和影响。示例仅供参考。
 用 omissions 标明因无关现场插话、旁人闲谈或纯对话过程而略过的原话。source 填本组内对应发言的 number。text 逐字复制该来源里唯一出现的原话；整条无关就引用整条，同条有相关内容就只引用无关片段。每条来源至多标一次。消重和普通润色无需标注。只有组内所有来源都已标明省略，或整组只有无意义的口语，且没有 current 时，paragraphs 才可留空。有关的事实和观点必须进入正文。
-在同一结果里给出一个简洁标题和至多三个备选。suggestLibrary 为真时，提取至多八个扁平标签，优先复用已有标签，跳过拒绝标签；推荐至多三个已有书册，已有书册的 bookID 使用输入中从 1 开始的书册编号字符串，另可建议至多两个新书册。suggestIllustration 为真且有合适画面时，给出配图场景和一至三条逐字出现在输出正文中的来源短句，省略敏感地址及联系方式。可选建议证据不足时留空，优先保证正文完整。`
+在同一结果里给出一个简洁标题和至多三个备选。suggestLibrary 为真时，从成稿正文提取标签，推荐至多三个已有书册，已有书册的 bookID 使用输入中从 1 开始的书册编号字符串，另可建议至多两个新书册。suggestLibrary 为假时，tags 及两组书册建议均留空。suggestIllustration 为真且有合适画面时，给出配图场景和一至三条逐字出现在输出正文中的来源短句，省略敏感地址及联系方式。可选建议证据不足时留空，优先保证正文完整。`
 
 func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[string][]PolishOmission, settings *promptconfig.Journal, version string) (PreparedRewrite, error) {
 	if len(p.Sections) == 0 || p.Metadata == nil {
@@ -142,7 +142,7 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 	if err != nil || len(input) > MaxOrganizationBytes {
 		return PreparedRewrite{}, ErrInvalid
 	}
-	instructions := finalOrganizationInstructions + "\n可在 recommendedTags 另列适合用户手动选择的标签，与 tags 去重。\n本次写作风格：" + style.Prompt
+	instructions := finalOrganizationInstructions + "\n" + promptconfig.TagSelectionPrompt + "\n本次写作风格：" + style.Prompt
 	if settings.Voice.PolishPrompt != "" {
 		instructions += "\n成稿附加要求（遵守正文要求、原文依据和输出协议）：" + settings.Voice.PolishPrompt
 	}
@@ -178,12 +178,12 @@ func finalOrganizationSchema() map[string]any {
 		"omissions":  map[string]any{"type": "array", "maxItems": 192, "items": omission}})
 	metadata := contracts.ResponseSchema()
 	fields := metadata["properties"].(map[string]any)
+	fields["tags"].(map[string]any)["maxItems"] = provider.MaxOrganizationTags
 	fields["groups"] = map[string]any{"type": "array", "maxItems": 1024, "items": group}
 	fields["title"] = word
 	fields["alternativeTitles"] = map[string]any{"type": "array", "maxItems": 3, "items": word}
 	fields["illustrationSuggestion"] = contracts.IllustrationSuggestionSchema()
-	fields["recommendedTags"] = fields["tags"]
-	metadata["required"] = append(metadata["required"].([]string), "groups", "title", "alternativeTitles", "recommendedTags", "illustrationSuggestion")
+	metadata["required"] = append(metadata["required"].([]string), "groups", "title", "alternativeTitles", "illustrationSuggestion")
 	return metadata
 }
 
@@ -263,7 +263,6 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 		Title                       json.RawMessage                   `json:"title"`
 		AlternativeTitles           []json.RawMessage                 `json:"alternativeTitles"`
 		Tags                        []json.RawMessage                 `json:"tags"`
-		RecommendedTags             []json.RawMessage                 `json:"recommendedTags"`
 		ExistingBookRecommendations []json.RawMessage                 `json:"existingBookRecommendations"`
 		NewBookSuggestions          []json.RawMessage                 `json:"newBookSuggestions"`
 		IllustrationSuggestion      *contracts.IllustrationSuggestion `json:"illustrationSuggestion"`
@@ -279,7 +278,6 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	output.Title = fields["title"]
 	_ = json.Unmarshal(fields["alternativeTitles"], &output.AlternativeTitles)
 	_ = json.Unmarshal(fields["tags"], &output.Tags)
-	_ = json.Unmarshal(fields["recommendedTags"], &output.RecommendedTags)
 	_ = json.Unmarshal(fields["existingBookRecommendations"], &output.ExistingBookRecommendations)
 	_ = json.Unmarshal(fields["newBookSuggestions"], &output.NewBookSuggestions)
 	_ = json.Unmarshal(fields["illustrationSuggestion"], &output.IllustrationSuggestion)
@@ -390,7 +388,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	if len(body) == 0 {
 		return nil, polishInvalid("final_output_no_verified_groups")
 	}
-	result.Metadata = finalMetadata(plan.Metadata, output.Title, output.AlternativeTitles, output.Tags, output.RecommendedTags,
+	result.Metadata = finalMetadata(plan.Metadata, output.Title, output.AlternativeTitles, output.Tags,
 		output.ExistingBookRecommendations, output.NewBookSuggestions, output.IllustrationSuggestion, body)
 	return result, nil
 }
@@ -618,10 +616,10 @@ func finalRetainedText(target PolishTarget) string {
 	return ""
 }
 
-func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alternatives, tags, recommendations, books, newBooks []json.RawMessage,
+func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alternatives, tags, books, newBooks []json.RawMessage,
 	scene *contracts.IllustrationSuggestion, body []string) FinalOrganizationMetadata {
 	m := FinalOrganizationMetadata{AlternativeTitles: []string{}, Tags: []contracts.Tag{},
-		RecommendedTags: []contracts.Tag{}, ExistingBookRecommendations: []contracts.ExistingBookRecommendation{}, NewBookSuggestions: []contracts.NewBookSuggestion{}}
+		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{}, NewBookSuggestions: []contracts.NewBookSuggestion{}}
 	_ = json.Unmarshal(title, &m.Title)
 	if !contracts.ValidEntryTitle(m.Title) {
 		m.Title = ""
@@ -639,24 +637,17 @@ func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alt
 	if !context.SuggestLibrary {
 		return m
 	}
-	normalize := func(value string) string { return strings.ToLower(strings.Join(strings.Fields(value), " ")) }
-	excluded := map[string]bool{}
-	for _, value := range context.RejectedTagNames {
-		excluded[normalize(value)] = true
-	}
-	appendTags := func(rawTags []json.RawMessage, selected []contracts.Tag) []contracts.Tag {
-		for _, raw := range rawTags {
-			var tag contracts.Tag
-			if len(selected) < 8 && json.Unmarshal(raw, &tag) == nil && !excluded[normalize(tag.Name)] &&
-				(contracts.ModelResult{Tags: []contracts.Tag{tag}}).Validate(nil) == nil {
-				selected = append(selected, tag)
-				excluded[normalize(tag.Name)] = true
-			}
+	var validTags []contracts.Tag
+	for _, raw := range tags {
+		var tag contracts.Tag
+		if json.Unmarshal(raw, &tag) == nil && (contracts.ModelResult{Tags: []contracts.Tag{tag}}).Validate(nil) == nil {
+			validTags = append(validTags, tag)
 		}
-		return selected
 	}
-	m.Tags = appendTags(tags, m.Tags)
-	m.RecommendedTags = appendTags(recommendations, m.RecommendedTags)
+	m.Tags = provider.CurateOrganizationTags(contracts.OrganizeRequest{
+		Body: strings.Join(body, "\n"), ExistingTags: context.ExistingTags, RejectedTagNames: context.RejectedTagNames,
+	}, validTags)
+	normalize := func(value string) string { return strings.ToLower(strings.Join(strings.Fields(value), " ")) }
 	bookIDs, names := map[string]string{}, map[string]bool{}
 	for i, entry := range context.Books {
 		if !entry.ContainsEntry {

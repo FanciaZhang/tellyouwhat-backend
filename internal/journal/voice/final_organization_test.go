@@ -30,7 +30,8 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 	book := contracts.BookContext{ID: uuid.NewString(), Name: "沿河散步"}
 	plan := OrganizationPlan{Version: FinalOrganizationVersion, Sections: []Snapshot{left, right},
 		Metadata: &FinalOrganizationContext{Title: "原整理标题", BodyContext: "原整理的正文。", SuggestLibrary: true,
-			SuggestIllustration: true, Books: []contracts.BookContext{book}}}
+			SuggestIllustration: true, Books: []contracts.BookContext{book},
+			ExistingTags: []string{"读书"}, RejectedTagNames: []string{"旅游"}}}
 	if err := plan.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +41,12 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 	model := syntheticFinalModel(t, &calls, func(req *http.Request, body map[string]json.RawMessage) string {
 		if req.URL.Path != "/responses" {
 			t.Error(req.URL.Path)
+		}
+		var instructions string
+		if json.Unmarshal(body["instructions"], &instructions) != nil ||
+			!strings.Contains(instructions, promptconfig.TagSelectionPrompt) ||
+			strings.Contains(string(body["text"]), `"recommendedTags"`) {
+			t.Error("the model should receive one tag list with the shared selection rules")
 		}
 		var raw string
 		var input struct {
@@ -84,7 +91,10 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 			}
 		}
 		result, _ := json.Marshal(map[string]any{"groups": groups, "title": "河边的白鹭", "alternativeTitles": []any{true, "河边观察"},
-			"tags": "invalid optional field", "recommendedTags": []map[string]string{{"name": "白鹭", "type": "topic"}},
+			"tags": []any{true, contracts.Tag{Name: "白鹭", Type: "topic"}, contracts.Tag{Name: "白鹭", Type: "topic"},
+				contracts.Tag{Name: "读书", Type: "topic"}, contracts.Tag{Name: "出游", Type: "topic"},
+				contracts.Tag{Name: "复盘", Type: "topic"}, contracts.Tag{Name: "每周复盘", Type: "topic"}},
+			"recommendedTags":             []contracts.Tag{{Name: "野鸟", Type: "topic"}},
 			"existingBookRecommendations": []map[string]string{{"bookID": "999", "reason": "不存在的书册"}, {"bookID": "1", "reason": "河边观察"}},
 			"illustrationSuggestion": contracts.IllustrationSuggestion{Summary: "河边白鹭", Subject: "白鹭", Reason: "记录河边观察",
 				SourceQuotes: []string{"我们在河边观察到了白鹭"}}})
@@ -121,10 +131,15 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 		t.Fatal("the retried draft must replace every target and retain the confirmed correction")
 	}
 	metadata := status.Progress.FinalMetadata
-	if metadata == nil || metadata.Title != "河边的白鹭" || !slices.Equal(metadata.AlternativeTitles, []string{"河边观察"}) || len(metadata.Tags) != 0 ||
-		len(metadata.RecommendedTags) != 1 || len(metadata.ExistingBookRecommendations) != 1 || metadata.ExistingBookRecommendations[0].BookID != book.ID ||
+	if metadata == nil || metadata.Title != "河边的白鹭" || !slices.Equal(metadata.AlternativeTitles, []string{"河边观察"}) ||
+		!slices.Equal(metadata.Tags, []contracts.Tag{{Name: "白鹭", Type: "topic"}, {Name: "复盘", Type: "topic"}}) ||
+		len(metadata.ExistingBookRecommendations) != 1 || metadata.ExistingBookRecommendations[0].BookID != book.ID ||
 		metadata.IllustrationSuggestion == nil {
 		t.Fatal("an invalid suggestion discarded valid fields or passed validation")
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil || strings.Contains(string(encoded), `"recommendedTags"`) {
+		t.Fatalf("final organization must publish only tags: %s (%v)", encoded, err)
 	}
 	legacy := OrganizationPlan{Version: OrganizationVersion, Sections: plan.Sections}
 	state := OrganizationState{}
