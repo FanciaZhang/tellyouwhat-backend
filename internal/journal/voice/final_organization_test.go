@@ -43,6 +43,7 @@ func TestWrittenFinalOrganizationSharesMetadataButKeepsAuthoredParagraphs(t *tes
 				strings.Contains(payload.Instructions, policy.Voice.PolishPrompt) ||
 				strings.Contains(payload.Instructions, finalOrganizationInstructions) ||
 				strings.Contains(payload.Instructions, finalProofreadInstructions) != (style == writtenProofreadStyle) ||
+				strings.Contains(payload.Instructions, finalWrittenRewriteInstructions) != (style == StyleLively) ||
 				strings.Contains(payload.Instructions, "本次写作风格") != (style == StyleLively) ||
 				strings.Contains(payload.Input, `"narrator"`) ||
 				!strings.Contains(payload.Input, `"id":"T2"`) {

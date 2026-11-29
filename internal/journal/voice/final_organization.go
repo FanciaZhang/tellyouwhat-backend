@@ -76,9 +76,12 @@ sections 的每个数组是一个独立正文区间，不能把内容移过区�
 省去与讲述无关的现场插话，保留作者主动另记的事和影响原有经历或后续安排的细节。无法确定是否有关时保留实质内容。例如，聊周末骑行时，作者解释北门在修路，旁人提醒可沿河绕行，又碰到椅子喊疼，随后继续聊骑行。可写“周末骑行时北门在修路，可以沿河绕行。”若受伤改变了行程，则记下受伤和影响。示例仅供参考。
 用 omissions 标明因无关现场插话、旁人闲谈或纯对话过程而略过的原话。source 填本组内对应发言的 number。text 逐字复制该来源里唯一出现的原话；整条无关就引用整条，同条有相关内容就只引用无关片段。每条来源至多标一次。消重和普通润色无需标注。只有组内所有来源都已标明省略，或整组只有无意义的口语，且没有 current 时，paragraphs 才可留空。有关的事实和观点必须进入正文。`
 
-const finalWrittenInstructions = `current 是作者已经写好的正文。尊重原来留下的细节、引语、语气和有意的重复，包括口语化的叙述。按输入顺序为每个 id 恰好返回一个 groups 对象，target 逐字复制该 id。每组 paragraphs 必须恰好有一段，沿用输入的 style，保留段落顺序和已有换行，不在段落之间挪动内容。所有 omissions 留空。已经写得合适的段落可以原样返回。`
+const finalWrittenInstructions = `current 是作者已经写下的正文。保留作者写下的细节、直接引语和有意的重复。按输入顺序为每个 id 恰好返回一个 groups 对象，target 逐字复制该 id。每组 paragraphs 必须恰好有一段，沿用输入的 style，保留段落顺序和已有换行，不在段落之间挪动内容。所有 omissions 留空。`
 
 const finalProofreadInstructions = `本次只做轻度校对。只改上下文能确定的错字、明显不当的标点、有明确问题的语气词或语法。保留原来的用词、句式、语气、节奏与有意的重复，不替换没有问题的句子，也不补写开头或结尾。通顺准确的段落逐字原样返回，不为了交差制造改动。`
+
+const finalWrittenRewriteInstructions = `对正文做所选风格的改写。正文已经符合该风格时可以保留。遇到流水账，先找这一段最值得写清的动作、转折或细节，再用所选的口吻重写整段。可以让原段的一个具体细节领起或收住叙述，可拆句、合句、留出停顿。安排叙述时让原事件的时间和因果关系保持清楚。避免按原句逐句换词，也不要只删句尾的“了”或补标点。保留事实、直接引语和作者表达的感受，不虚构动作、因果或评价。
+以轻快风格为例：“昨晚吃过饭了。下楼取快递了。拿了两个包裹了。出来的时候天黑了。”可以写成“昨晚吃完饭就下楼取快递。两个包裹，都拿上了。再出来，天都黑了。”从已有细节里找停顿和口语节奏。其他风格按各自说明写。示例只参考表达，正文结构仍按前面的规则。`
 
 const finalMetadataInstructions = `在同一结果里给出一个简洁标题和至多三个备选。suggestLibrary 为真时，从成稿正文提取标签，推荐至多三个已有书册，已有书册的 bookID 使用输入中从 1 开始的书册编号字符串，另可建议至多两个新书册。suggestLibrary 为假时，tags 及两组书册建议均留空。suggestIllustration 为真且有合适画面时，给出配图场景和一至三条逐字出现在输出正文中的来源短句，省略敏感地址及联系方式。可选建议证据不足时留空，优先保证正文完整。`
 
@@ -165,7 +168,7 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 		if proofreading {
 			instructions += "\n" + finalProofreadInstructions
 		} else {
-			instructions += "\n按所选风格重写措辞与句式，允许明显调整节奏，保留原意和事实。风格说明中的示例只用来参考语气，其中的素材处理要求仅在符合本次正文规则时适用。\n本次写作风格：" + style.Prompt
+			instructions += "\n本次写作风格：" + style.Prompt + "\n" + finalWrittenRewriteInstructions
 		}
 		if retry {
 			instructions += "\n返回前逐一核对所有 target。每个目标只填一个 paragraphs 对象，遇到无法确定如何编辑的段落就原样返回。"
