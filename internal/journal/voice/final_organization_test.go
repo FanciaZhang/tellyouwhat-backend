@@ -17,6 +17,72 @@ import (
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
+func TestWrittenFinalOrganizationSharesMetadataButKeepsAuthoredParagraphs(t *testing.T) {
+	first := PolishTarget{ID: uuid.NewString(), Text: "我还是想去河边。", Style: "heading2"}
+	second := PolishTarget{ID: uuid.NewString(), Text: "我还是想去河边。\n但今天可能下雨。", Style: "body"}
+	plan := OrganizationPlan{Version: FinalOrganizationVersion, Source: writtenOrganizationSource,
+		Sections: []Snapshot{{WritingStyle: writtenProofreadStyle, Polish: &PolishRequest{Targets: []PolishTarget{first, second}}}},
+		Metadata: &FinalOrganizationContext{SuggestLibrary: true}}
+	if err := plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := promptconfig.Defaults("lite", "pro", "voice", 90)["journal"].Journal
+	policy.Voice.PolishPrompt = "录音独用要求"
+	for _, style := range []WritingStyle{writtenProofreadStyle, StyleLively} {
+		plan.Sections[0].WritingStyle = style
+		for _, retry := range []bool{false, true} {
+			prepared, err := prepareFinalOrganization(plan, retry, nil, policy, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload struct{ Instructions, Input string }
+			if json.Unmarshal(prepared.Body, &payload) != nil ||
+				!strings.Contains(payload.Instructions, finalEditorialInstructions) ||
+				!strings.Contains(payload.Instructions, finalWrittenInstructions) ||
+				!strings.Contains(payload.Instructions, promptconfig.TagSelectionPrompt) ||
+				strings.Contains(payload.Instructions, policy.Voice.PolishPrompt) ||
+				strings.Contains(payload.Instructions, finalOrganizationInstructions) ||
+				strings.Contains(payload.Instructions, finalProofreadInstructions) != (style == writtenProofreadStyle) ||
+				strings.Contains(payload.Instructions, "本次写作风格") != (style == StyleLively) ||
+				strings.Contains(payload.Input, `"narrator"`) ||
+				!strings.Contains(payload.Input, `"id":"T2"`) {
+				t.Fatalf("unexpected written prompt for style %s, retry=%t", style, retry)
+			}
+		}
+	}
+	group := func(id, text string) finalOrganizationGroup {
+		return finalOrganizationGroup{Target: id, Paragraphs: []PolishParagraph{{Text: text, Style: "body"}}}
+	}
+	groups := []finalOrganizationGroup{group("T1", first.Text), group("T2", second.Text)}
+	decode := func(groups []finalOrganizationGroup) (*FinalOrganizationResult, error) {
+		raw, _ := json.Marshal(map[string]any{"groups": groups, "title": "想去河边", "alternativeTitles": []string{"雨前"},
+			"tags": []contracts.Tag{{Name: "散步", Type: "topic"}}})
+		return decodeFinalOrganization(string(raw), plan, false, nil)
+	}
+	result, err := decode(groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paragraphs := result.Revisions[0].Paragraphs
+	if len(paragraphs) != 2 || paragraphs[0].Text != first.Text || paragraphs[0].Style != first.Style ||
+		paragraphs[1].Text != second.Text || !slices.Equal(paragraphs[1].TargetIDs, []string{second.ID}) ||
+		result.Metadata.Title != "想去河边" || len(result.Metadata.AlternativeTitles) != 1 || len(result.Metadata.Tags) != 1 {
+		t.Fatalf("wrong written result: %+v", result)
+	}
+	for _, bad := range [][]finalOrganizationGroup{
+		groups[:1], {groups[0], groups[0]}, {groups[0], group("T2", "没有保留换行。")},
+		{groups[0], group("T2", " ")}, append(slices.Clone(groups), group("T3", "额外段落。")),
+	} {
+		if _, err := decode(bad); err == nil {
+			t.Fatal("invalid written draft passed")
+		}
+	}
+	plan.Sections[0].Polish.Targets[0].SourceIDs = []string{uuid.NewString()}
+	if plan.Validate() == nil {
+		t.Fatal("recording evidence must not enter the authored text path")
+	}
+}
+
 func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T) {
 	turns := make([]string, 46)
 	for i := range turns {

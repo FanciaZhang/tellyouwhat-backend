@@ -1260,7 +1260,7 @@ components:
       properties:
         requestID: {type: string, format: uuid}
         inputSHA256: {type: string, pattern: '^[a-f0-9]{64}$'}
-        plan: {type: string, format: byte, maxLength: 2796204, description: 'Base64 JSON source plan. Version journal-voice-organization-v1 uses the legacy checkpointed rewrite. Version journal-voice-organization-v2 submits the recording and optional metadata context as one job. The plan contains no audio or provider settings.'}
+        plan: {type: string, format: byte, maxLength: 2796204, description: 'Base64 JSON source plan. Version journal-voice-organization-v1 uses the checkpointed rewrite. Version journal-voice-organization-v2 submits one final organization job. Omit source for a recording transcript, or set source to written for one section of authored text targets. Written targets carry text and no recording evidence. The written style proofread requests minimal corrections. The plan contains no audio or provider settings.'}
     VoiceOrganizationRevision:
       type: object
       additionalProperties: false

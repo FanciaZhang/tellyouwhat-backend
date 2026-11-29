@@ -15,11 +15,14 @@ import (
 const OrganizationVersion = "journal-voice-organization-v1"
 const FinalOrganizationVersion = "journal-voice-organization-v2"
 const MaxOrganizationBytes = 2 * 1024 * 1024
+const writtenOrganizationSource = "written"
+const writtenProofreadStyle = "proofread"
 
 // Each section is separated by a manual or non-text block in the manuscript.
 // Models may combine speech within a section, never across those boundaries.
 type OrganizationPlan struct {
 	Version  string                    `json:"version"`
+	Source   string                    `json:"source,omitempty"`
 	Sections []Snapshot                `json:"sections"`
 	Metadata *FinalOrganizationContext `json:"metadata,omitempty"`
 }
@@ -54,7 +57,9 @@ type OrganizationWork struct {
 
 func (p OrganizationPlan) Validate() error {
 	final := p.Version == FinalOrganizationVersion
+	written := p.Source == writtenOrganizationSource
 	if (!final && p.Version != OrganizationVersion) || len(p.Sections) == 0 || len(p.Sections) > 256 ||
+		(p.Source != "" && (!written || !final || len(p.Sections) != 1)) ||
 		(!final && p.Metadata != nil) || (final && !p.Metadata.valid()) {
 		return ErrInvalid
 	}
@@ -70,6 +75,9 @@ func (p OrganizationPlan) Validate() error {
 			len(request.Targets) == 0 || len(request.Context) > 2 || len(request.ReusableContextIDs) > 0 || validateNarrator(request.Narrator) != nil {
 			return ErrInvalid
 		}
+		if written && (len(request.Context) != 0 || request.Narrator != nil || request.SelectionContext != nil || len(request.ConfirmedDetails) != 0) {
+			return ErrInvalid
+		}
 		for _, t := range request.Targets {
 			targets++
 			if uuid.Validate(t.ID) != nil || ids[t.ID] || !validPolishStyle(t.Style) ||
@@ -79,6 +87,15 @@ func (p OrganizationPlan) Validate() error {
 				return ErrInvalid
 			}
 			ids[t.ID] = true
+			if written {
+				length := utf8.RuneCountInString(t.Text)
+				if strings.TrimSpace(t.Text) == "" || length > 6000 || t.SourceText != "" || t.RetainedText != "" ||
+					len(t.SourceIDs)+len(t.Turns)+len(t.SourceKeys)+len(t.SourceOffsets) != 0 || t.IdentityCorrection || t.CompleteSource {
+					return ErrInvalid
+				}
+				count += length
+				continue
+			}
 			for _, id := range t.SourceIDs {
 				if uuid.Validate(id) != nil {
 					return ErrInvalid
