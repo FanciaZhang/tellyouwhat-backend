@@ -138,6 +138,7 @@ func (s *RecordingJobStore) cancel(path, owner, id string) (RecordingJob, error)
 	}
 	if job.State != RecordingCancelled {
 		job.State, job.Result, job.Draft, job.ErrorCode = RecordingCancelled, nil, nil, ""
+		job.principal, job.ip = nil, ""
 		job.UpdatedAt = s.now()
 		job.Revision++
 		if err := s.write(path, job); err != nil {

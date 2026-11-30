@@ -3,9 +3,12 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/quota"
 )
 
 func recordingDraftPlan(job RecordingJob) OrganizationPlan {
@@ -28,20 +31,38 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_interrupted")
 	}
 	plan := recordingDraftPlan(job)
-	if e.Rewriter == nil || plan.Validate() != nil {
+	if e.Rewriter == nil || e.AdmitDraft == nil || job.principal == nil || plan.Validate() != nil {
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
 	}
 	work, err := (OrganizationState{}).Work(plan)
 	if err != nil {
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
 	}
+	if e.Prompts != nil {
+		ctx, err = promptconfig.Freeze(ctx, e.Prompts)
+		if err != nil {
+			return job, err
+		}
+	}
 	job, err = e.Store.Advance(job.owner, job.ID, job.Revision, RecordingDrafting, job.Result, "")
 	if err != nil {
 		return job, err
 	}
+	settle, err := e.AdmitDraft(ctx, *job.principal, job.ip, work.Snapshot)
+	if errors.Is(err, quota.ErrExceeded) {
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "voice_quota_exhausted")
+	}
+	if err != nil {
+		next, saveErr := e.Store.Advance(job.owner, job.ID, job.Revision, RecordingOrganizing, job.Result, "")
+		return next, errors.Join(err, saveErr)
+	}
+	if settle == nil {
+		return job, ErrInvalid
+	}
 	result, callErr := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), work.Snapshot, 0)
+	settle(result, callErr)
 	if e.DraftUsage != nil {
-		e.DraftUsage(context.WithoutCancel(ctx), job.owner, job.ID, result)
+		e.DraftUsage(context.WithoutCancel(ctx), *job.principal, job.ID, result)
 	}
 	if callErr != nil || result.FinalOrganization == nil || result.FinalOrganization.Version != FinalOrganizationVersion ||
 		len(result.FinalOrganization.Revisions) != 1 {

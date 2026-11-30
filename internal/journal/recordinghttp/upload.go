@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -20,6 +21,7 @@ const UploadTokenHeader = "X-Journal-Recording-Upload-Token"
 
 type UploadGrant struct {
 	Owner           attestation.Principal
+	IP              string
 	ID, Hash        string
 	Style           string
 	Bytes           int64
@@ -30,15 +32,15 @@ func (h *Handler) UseUploadSecret(secret []byte) { h.uploadSecret = append([]byt
 
 var uploadStyle = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-func (h *Handler) IssueUpload(owner attestation.Principal, id, hash string, size int64, style string) (string, time.Time, error) {
+func (h *Handler) IssueUpload(owner attestation.Principal, ip, id, hash string, size int64, style string) (string, time.Time, error) {
 	digest, err := hex.DecodeString(hash)
-	if len(h.uploadSecret) < 32 || owner.AppID != "journal" || owner.KeyID == "" || owner.DeviceID == "" ||
+	if len(h.uploadSecret) < 32 || owner.AppID != "journal" || owner.KeyID == "" || owner.DeviceID == "" || net.ParseIP(ip) == nil ||
 		uuid.Validate(id) != nil || err != nil || len(digest) != sha256.Size || hash != strings.ToLower(hash) ||
 		size < 76 || size > maxRecordingUploadBytes || style != "" && !uploadStyle.MatchString(style) {
 		return "", time.Time{}, voice.ErrInvalid
 	}
 	now := h.now().UTC()
-	grant := UploadGrant{owner, id, hash, style, size, now, now.Add(10 * time.Minute)}
+	grant := UploadGrant{Owner: owner, IP: ip, ID: id, Hash: hash, Style: style, Bytes: size, Issued: now, Expires: now.Add(10 * time.Minute)}
 	raw, err := json.Marshal(grant)
 	if err != nil {
 		return "", time.Time{}, err
@@ -79,12 +81,5 @@ func (h *Handler) signUpload(raw []byte) []byte {
 }
 
 func (h *Handler) ServeUpload(w http.ResponseWriter, r *http.Request, grant UploadGrant) {
-	h.serve(w, r, grant.Owner.KeyID, grant.Hash, grant.Issued, grant.Style)
+	h.serve(w, r, grant.Owner.KeyID, grant.Hash, &grant)
 }
-
-func (h *Handler) Cancel(owner, id string) error {
-	_, err := h.executor.Store.Cancel(owner, id)
-	return err
-}
-
-func (h *Handler) Withdraw(owner string) error { return h.executor.Store.Withdraw(owner) }

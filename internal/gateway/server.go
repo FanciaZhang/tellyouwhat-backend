@@ -144,6 +144,7 @@ type Dependencies struct {
 	ReadAloudAccess            ReadAloudAccess
 	ReadAloudCatalog           ReadAloudCatalogReader
 	JournalRecordings          *recordinghttp.Handler
+	JournalRecordingStorage    *voice.RecordingJobStore
 	JournalVoiceOrganizations  *voice.OrganizationService
 	JournalIllustrations       *illustration.Service
 	BirthdayAssistant          birthday.Assistant
@@ -192,6 +193,7 @@ type Server struct {
 	readAloudStreams           chan struct{}
 	readAloudCatalog           ReadAloudCatalogReader
 	journalRecordings          *recordinghttp.Handler
+	journalRecordingStorage    *voice.RecordingJobStore
 	journalVoiceOrganizations  *voice.OrganizationService
 	journalIllustrations       *illustration.Service
 	birthdayAssistant          birthday.Assistant
@@ -268,6 +270,7 @@ func New(dependencies Dependencies) *Server {
 		readAloudCatalog:          dependencies.ReadAloudCatalog,
 		journalIllustrations:      dependencies.JournalIllustrations,
 		journalRecordings:         dependencies.JournalRecordings,
+		journalRecordingStorage:   dependencies.JournalRecordingStorage,
 		journalVoiceOrganizations: dependencies.JournalVoiceOrganizations,
 		birthdayAssistant:         dependencies.BirthdayAssistant,
 		operations:                dependencies.Operations,

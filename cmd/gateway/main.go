@@ -513,6 +513,9 @@ func buildAppHandler(
 		},
 		HTTPMiddleware: observability.MiddlewareForApp(logger, string(app.ID)),
 	}
+	if recordingPrivacy != nil {
+		dependencies.JournalRecordingStorage = recordingPrivacy.store
+	}
 	if simulator != nil {
 		dependencies.ReadAloudSimulatorAuthenticator = simulator
 	}
@@ -645,6 +648,36 @@ func buildAppHandler(
 			if storage.prompts != nil {
 				rewriter = voice.ConfiguredRewriter{Next: rewriter, Config: storage.prompts}
 			}
+			admitRewrite := func(ctx context.Context, p attestation.Principal, ip string, snapshot voice.Snapshot, reserveSecondPass bool) (func(voice.RewriteResult, error), error) {
+				fast, err := voice.PrepareRewrite(ctx, snapshot, 0, appConfig.VoiceModel)
+				if err != nil {
+					return nil, err
+				}
+				estimated := len(fast.Body) + fast.Parameters.MaxOutputTokens
+				if reserveSecondPass {
+					snapshot.Organization = false
+					full, err := voice.PrepareRewrite(ctx, snapshot, 0, appConfig.VoiceModel)
+					if err != nil {
+						return nil, err
+					}
+					estimated += len(full.Body) + full.Parameters.MaxOutputTokens
+				}
+				account := p.TransactionID
+				if account == "" {
+					account = p.KeyID
+				}
+				lease, err := storage.limiter.Acquire(ctx, quota.Identity{DeviceID: p.DeviceID, TransactionID: account, IP: ip}, contracts.Operation("journal.voice"), estimated, "", time.Now())
+				if err != nil {
+					return nil, err
+				}
+				return func(result voice.RewriteResult, callErr error) {
+					actual := result.InputTokens + result.OutputTokens
+					if callErr != nil && actual == 0 {
+						actual = estimated
+					}
+					lease.Release(actual)
+				}, nil
+			}
 			if organization != nil {
 				organization.Model = rewriter
 				organization.Authorize = func(ctx context.Context, owner string) bool {
@@ -657,35 +690,7 @@ func buildAppHandler(
 					return err == nil && allowed && platformops.Check(ctx, storage.operations, "journal", "journal.voice.rewrite") == nil
 				}
 				organization.Admit = func(ctx context.Context, job voice.OrganizationJob, snapshot voice.Snapshot) (func(voice.RewriteResult, error), error) {
-					p := job.Principal
-					fast, err := voice.PrepareRewrite(ctx, snapshot, 0, appConfig.VoiceModel)
-					if err != nil {
-						return nil, err
-					}
-					estimated := len(fast.Body) + fast.Parameters.MaxOutputTokens
-					if job.Plan.Version == voice.OrganizationVersion {
-						snapshot.Organization = false
-						full, err := voice.PrepareRewrite(ctx, snapshot, 0, appConfig.VoiceModel)
-						if err != nil {
-							return nil, err
-						}
-						estimated += len(full.Body) + full.Parameters.MaxOutputTokens
-					}
-					account := p.TransactionID
-					if account == "" {
-						account = p.KeyID
-					}
-					lease, err := storage.limiter.Acquire(ctx, quota.Identity{DeviceID: p.DeviceID, TransactionID: account, IP: job.IP}, contracts.Operation("journal.voice"), estimated, "", time.Now())
-					if err != nil {
-						return nil, err
-					}
-					return func(result voice.RewriteResult, callErr error) {
-						actual := result.InputTokens + result.OutputTokens
-						if callErr != nil && actual == 0 {
-							actual = estimated
-						}
-						lease.Release(actual)
-					}, nil
+					return admitRewrite(ctx, job.Principal, job.IP, snapshot, job.Plan.Version == voice.OrganizationVersion)
 				}
 				organization.Usage = func(ctx context.Context, owner, id string, result voice.RewriteResult) {
 					if simulatortest.IsKey(owner) {
@@ -731,8 +736,12 @@ func buildAppHandler(
 			}
 			dependencies.VoiceEntitlements = voiceEntitlements
 			if recordingExecutor != nil {
-				recordingExecutor.DraftUsage = func(ctx context.Context, owner, id string, result voice.RewriteResult) {
-					if err := storage.usage.Record(ctx, usage.Record{RequestID: id, KeyID: owner,
+				recordingExecutor.Prompts = storage.prompts
+				recordingExecutor.AdmitDraft = func(ctx context.Context, p attestation.Principal, ip string, snapshot voice.Snapshot) (func(voice.RewriteResult, error), error) {
+					return admitRewrite(ctx, p, ip, snapshot, false)
+				}
+				recordingExecutor.DraftUsage = func(ctx context.Context, p attestation.Principal, id string, result voice.RewriteResult) {
+					if err := storage.usage.Record(ctx, usage.Record{RequestID: id, KeyID: p.KeyID, DeviceID: p.DeviceID, TransactionID: p.TransactionID,
 						Operation: contracts.Operation("journal.voice"), InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, OccurredAt: time.Now()}); err != nil {
 						voiceLogger.Error("Journal recording draft usage unavailable")
 					}

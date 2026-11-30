@@ -56,10 +56,10 @@ func (h *Handler) ForgetOwner(owner string) {
 
 // ServeAuthorized is called only after the transport authenticates the owner and body digest.
 func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner, digest string) {
-	h.serve(w, r, owner, digest, time.Time{}, "")
+	h.serve(w, r, owner, digest, nil)
 }
 
-func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest string, issued time.Time, style string) {
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest string, grant *UploadGrant) {
 	if owner == "" || !Route(r) || h.executor == nil || h.executor.Store == nil {
 		deny(w, 503, "recording_analysis_unavailable")
 		return
@@ -129,10 +129,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest st
 		if digest != "" {
 			input = &digestReader{Reader: body, expected: digest, hash: sha256.New()}
 		}
-		if issued.IsZero() {
+		if grant == nil {
 			job, err = h.executor.Store.Upload(r.Context(), owner, id, input)
 		} else {
-			job, err = h.executor.Store.UploadAuthorized(r.Context(), owner, id, input, issued, style)
+			job, err = h.executor.Store.UploadAuthorized(r.Context(), grant.Owner, grant.IP, id, input, grant.Issued, grant.Style)
 		}
 	case http.MethodGet, http.MethodPost:
 		// Process and status requests have no document/audio body.

@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tellyouwhat/backend/internal/attestation"
 )
 
 type RecordingJobState string
@@ -46,6 +48,8 @@ type RecordingJob struct {
 	wavBytes       int64
 	createdAt      time.Time
 	draftStyle     string
+	principal      *attestation.Principal
+	ip             string
 }
 
 // This store is private temporary processing storage, not journal sync/storage.
@@ -79,10 +83,12 @@ func NewRecordingJobStore(root string, now func() time.Time) (*RecordingJobStore
 
 type recordingJobDisk struct {
 	RecordingJob
-	Owner      string    `json:"owner,omitempty"`
-	WAVBytes   int64     `json:"wavBytes,omitempty"`
-	CreatedAt  time.Time `json:"createdAt,omitempty"`
-	DraftStyle string    `json:"draftStyle,omitempty"`
+	Owner      string                 `json:"owner,omitempty"`
+	WAVBytes   int64                  `json:"wavBytes,omitempty"`
+	CreatedAt  time.Time              `json:"createdAt,omitempty"`
+	DraftStyle string                 `json:"draftStyle,omitempty"`
+	Principal  *attestation.Principal `json:"principal,omitempty"`
+	IP         string                 `json:"ip,omitempty"`
 }
 
 func (s *RecordingJobStore) UseCipher(cipher RecordingCipher) { s.cipher = cipher }
@@ -124,6 +130,7 @@ func (s *RecordingJobStore) read(path string) (RecordingJob, error) {
 	}
 	job := saved.RecordingJob
 	job.owner, job.wavBytes, job.createdAt, job.draftStyle = saved.Owner, saved.WAVBytes, saved.CreatedAt, saved.DraftStyle
+	job.principal, job.ip = saved.Principal, saved.IP
 	if job.createdAt.IsZero() {
 		job.createdAt = job.UpdatedAt
 	}
@@ -160,17 +167,18 @@ func (s *RecordingJobStore) Get(owner, id string) (RecordingJob, error) {
 // Upload hashes actual bytes and atomically publishes only validated canonical
 // audio. Repeated IDs with identical bytes reuse the original provider task.
 func (s *RecordingJobStore) Upload(ctx context.Context, owner, id string, input io.Reader) (RecordingJob, error) {
-	return s.upload(ctx, owner, id, input, time.Time{}, "")
+	return s.upload(ctx, owner, id, input, time.Time{}, "", nil, "")
 }
 
-func (s *RecordingJobStore) UploadAuthorized(ctx context.Context, owner, id string, input io.Reader, issued time.Time, style string) (RecordingJob, error) {
-	if issued.IsZero() || s.cipher == nil {
+func (s *RecordingJobStore) UploadAuthorized(ctx context.Context, principal attestation.Principal, ip, id string, input io.Reader, issued time.Time, style string) (RecordingJob, error) {
+	if issued.IsZero() || s.cipher == nil || principal.AppID != "journal" || principal.KeyID == "" ||
+		principal.DeviceID == "" || net.ParseIP(ip) == nil {
 		return RecordingJob{}, ErrInvalid
 	}
-	return s.upload(ctx, owner, id, input, issued, style)
+	return s.upload(ctx, principal.KeyID, id, input, issued, style, &principal, ip)
 }
 
-func (s *RecordingJobStore) upload(ctx context.Context, owner, id string, input io.Reader, issued time.Time, style string) (RecordingJob, error) {
+func (s *RecordingJobStore) upload(ctx context.Context, owner, id string, input io.Reader, issued time.Time, style string, principal *attestation.Principal, ip string) (RecordingJob, error) {
 	path, err := s.prefix(owner, id)
 	if err != nil {
 		return RecordingJob{}, err
@@ -267,6 +275,7 @@ func (s *RecordingJobStore) upload(ctx context.Context, owner, id string, input 
 		State: RecordingUploaded, Revision: 1, UpdatedAt: s.now(), createdAt: s.now(), wavBytes: n, draftStyle: style}
 	if !issued.IsZero() {
 		job.owner = owner
+		job.principal, job.ip = principal, ip
 	}
 	if err = s.write(path, job); err != nil {
 		return RecordingJob{}, err
@@ -274,7 +283,8 @@ func (s *RecordingJobStore) upload(ctx context.Context, owner, id string, input 
 	return job, nil
 }
 func (s *RecordingJobStore) write(path string, job RecordingJob) error {
-	data, err := json.Marshal(recordingJobDisk{job, job.owner, job.wavBytes, job.createdAt, job.draftStyle})
+	data, err := json.Marshal(recordingJobDisk{RecordingJob: job, Owner: job.owner, WAVBytes: job.wavBytes,
+		CreatedAt: job.createdAt, DraftStyle: job.draftStyle, Principal: job.principal, IP: job.ip})
 	if err != nil {
 		return err
 	}
@@ -336,7 +346,7 @@ func (s *RecordingJobStore) Advance(owner, id string, revision int, state Record
 		RecordingSubmitting: {RecordingProcessing: true, RecordingOrganizing: true, RecordingCompleted: true, RecordingFailed: true},
 		RecordingProcessing: {RecordingProcessing: true, RecordingOrganizing: true, RecordingCompleted: true, RecordingFailed: true},
 		RecordingOrganizing: {RecordingDrafting: true, RecordingCompleted: true},
-		RecordingDrafting:   {RecordingCompleted: true},
+		RecordingDrafting:   {RecordingCompleted: true, RecordingOrganizing: true},
 		// Retry always queries the persisted provider task before deciding to submit.
 		RecordingFailed: {RecordingProcessing: true, RecordingCompleted: true, RecordingUploaded: true},
 	}
@@ -477,12 +487,13 @@ func (s *RecordingJobStore) cleanupJob(prefix string) error {
 	if s.now().Sub(job.createdAt) > 8*24*time.Hour && (job.owner != "" || job.State == RecordingCancelled) {
 		return errors.Join(removeRecordingFile(prefix+".wav"), removeRecordingFile(prefix+".json"))
 	}
-	if job.State != RecordingCancelled && s.now().Sub(job.createdAt) > 24*time.Hour && (job.Result != nil || job.State != RecordingCompleted && job.State != RecordingFailed) {
+	if job.State != RecordingCancelled && s.now().Sub(job.createdAt) > 24*time.Hour && (job.principal != nil || job.Result != nil || job.State != RecordingCompleted && job.State != RecordingFailed) {
 		if job.State != RecordingCompleted {
 			job.State = RecordingFailed
 		}
 		job.Result = nil
 		job.Draft = nil
+		job.principal, job.ip = nil, ""
 		job.ErrorCode = "analysis_result_expired"
 		job.Revision++
 		job.UpdatedAt = s.now()

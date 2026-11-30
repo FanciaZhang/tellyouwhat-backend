@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
 type RecordingProvider interface {
@@ -29,7 +31,9 @@ type RecordingExecutor struct {
 	Authorize  func(context.Context, string) (bool, error)
 	Admit      func(context.Context, string, RecordingJob) error
 	Rewriter   Rewriter
-	DraftUsage func(context.Context, string, string, RewriteResult)
+	Prompts    *promptconfig.Cache
+	AdmitDraft func(context.Context, attestation.Principal, string, Snapshot) (func(RewriteResult, error), error)
+	DraftUsage func(context.Context, attestation.Principal, string, RewriteResult)
 }
 
 func (e *RecordingExecutor) Process(ctx context.Context, owner, id string) (RecordingJob, error) {

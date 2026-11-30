@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tellyouwhat/backend/internal/attestation"
+	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 )
 
@@ -24,6 +26,12 @@ func (p encryptedRecordingProvider) SubmitWAV(_ context.Context, id string, pcm 
 }
 
 func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
+	t.Run("admitted", func(t *testing.T) { checkRecordingDraftAfterReopen(t, false) })
+	t.Run("quota exhausted", func(t *testing.T) { checkRecordingDraftAfterReopen(t, true) })
+}
+
+func checkRecordingDraftAfterReopen(t *testing.T, limited bool) {
+	t.Helper()
 	e, _ := recordingExecutorFixture(t, 50)
 	cipher, err := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{11}, 32)))
 	if err != nil {
@@ -37,7 +45,9 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 	e.Store.UseCipher(cipher)
 	data := jobWAV(800)
 	ctx, cancelRequest := context.WithCancel(t.Context())
-	job, err := e.Store.UploadAuthorized(ctx, "owner", uuid.NewString(), bytes.NewReader(data), time.Now(), "natural")
+	principal := attestation.Principal{AppID: "journal", KeyID: "owner", DeviceID: "device", TransactionID: "account"}
+	const ip = "192.0.2.1"
+	job, err := e.Store.UploadAuthorized(ctx, principal, ip, uuid.NewString(), bytes.NewReader(data), time.Now(), "natural")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +62,7 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 		t.Fatal("unencrypted recording file", err)
 	}
 
-	submissions, drafts := 0, 0
+	submissions, drafts, admissions, settlements := 0, 0, 0, 0
 	sourceID := uuid.NewString()
 	const raw = "我走到河边，看到了小林。"
 	e.Provider = encryptedRecordingProvider{recordingProviderStub: recordingProviderStub{
@@ -81,6 +91,16 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 		return RewriteResult{FinalOrganization: &FinalOrganizationResult{Version: FinalOrganizationVersion,
 			Revisions: []PolishRevision{{Targets: targets, Paragraphs: []PolishParagraph{{Text: raw, TargetIDs: []string{sourceID}, Style: "body"}}}}}}, nil
 	})
+	e.AdmitDraft = func(_ context.Context, requester attestation.Principal, requestIP string, _ Snapshot) (func(RewriteResult, error), error) {
+		if requester != principal || requestIP != ip {
+			t.Fatal("draft quota lost authenticated identity")
+		}
+		admissions++
+		if limited {
+			return nil, quota.ErrExceeded
+		}
+		return func(RewriteResult, error) { settlements++ }, nil
+	}
 	states := []RecordingJobState{RecordingProcessing, RecordingOrganizing, RecordingCompleted, RecordingCompleted}
 	for _, want := range states {
 		reopened, err := NewEnvironmentRecordingJobStore(filepath.Join(root, "development"), "development", time.Now)
@@ -95,8 +115,15 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 		}
 	}
 	got, err := e.Store.Get("owner", job.ID)
-	if err != nil || len(got.Draft) == 0 || got.Result.Text != raw || submissions != 1 || drafts != 1 {
+	if err != nil || got.Result == nil || got.Result.Text != raw || submissions != 1 || admissions != 1 {
 		t.Fatal("background completion did not retain one result", submissions, drafts, err)
+	}
+	if limited {
+		if len(got.Draft) != 0 || got.ErrorCode != "voice_quota_exhausted" || drafts != 0 || settlements != 0 {
+			t.Fatal("exhausted rewrite quota dispatched paid work or lost the transcription")
+		}
+	} else if len(got.Draft) == 0 || drafts != 1 || settlements != 1 {
+		t.Fatal("draft did not settle once")
 	}
 	if _, err := os.Stat(spool); !os.IsNotExist(err) {
 		t.Fatal("processed audio was not reclaimed", err)
@@ -105,7 +132,7 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = e.Store.Get("owner", job.ID)
-	if err != nil || got.Result != nil || len(got.Draft) != 0 {
+	if err != nil || got.Result != nil || len(got.Draft) != 0 || got.principal != nil || got.ip != "" {
 		t.Fatal("cancel retained private payload", err)
 	}
 }

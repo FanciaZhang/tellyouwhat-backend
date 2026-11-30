@@ -156,13 +156,9 @@ paths:
     put:
       operationId: uploadJournalRecording
       tags: [Journal]
-      summary: Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
+      summary: Enqueue a whole recording using its short-lived upload authorization.
       security:
-      - AppAttestKeyID: []
-        AppAttestAssertion: []
-        AppAttestNonce: []
-        AppAttestTimestamp: []
-        AppAttestRequestID: []
+      - RecordingUploadToken: []
       parameters:
       - "$ref": "#/components/parameters/RequestIDHeader"
       - name: recordingID
@@ -172,12 +168,8 @@ paths:
       - name: X-Tellyouwhat-Content-SHA256
         in: header
         required: true
-        description: SHA-256 of WAV bytes; also used as the App Attest canonical body digest and verified while streaming.
+        description: SHA-256 of WAV bytes bound by the upload authorization and verified while streaming.
         schema: {type: string, pattern: '^[0-9a-f]{64}$'}
-      - name: X-Journal-Recording-Upload-Token
-        in: header
-        required: false
-        schema: {type: string, maxLength: 4096}
       requestBody:
         required: true
         content:
@@ -543,6 +535,10 @@ components:
     VoiceSessionTicket:
       type: http
       scheme: bearer
+    RecordingUploadToken:
+      type: apiKey
+      in: header
+      name: X-Journal-Recording-Upload-Token
   responses:
     TooManyRequests:
       description: Quota or concurrency limit reached.

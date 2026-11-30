@@ -3,13 +3,11 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/tellyouwhat/backend/internal/journal/recordinghttp"
 	"github.com/tellyouwhat/backend/internal/journalhttpapi"
 	"github.com/tellyouwhat/backend/internal/privacy"
 )
@@ -26,7 +24,7 @@ func (s *Server) serveRecording(ctx context.Context, requestID, recordingID uuid
 		fail(422, "recording_invalid_id")
 		return
 	}
-	if c.Request.Method == http.MethodPut && len(c.Request.Header.Values(recordinghttp.UploadTokenHeader)) != 0 {
+	if c.Request.Method == http.MethodPut {
 		grant, err := s.journalRecordings.VerifyUpload(c.Request, recordingID.String(), digest)
 		if err != nil {
 			fail(401, "recording_upload_authorization_invalid")
@@ -39,16 +37,7 @@ func (s *Server) serveRecording(ctx context.Context, requestID, recordingID uuid
 		s.journalRecordings.ServeUpload(c.Writer, c.Request, grant)
 		return
 	}
-	proof := apiRequestProof(ctx, requestID)
-	if c.Request.Method == http.MethodPut {
-		value, err := hex.DecodeString(digest)
-		if err != nil || len(value) != 32 || digest != strings.ToLower(digest) {
-			fail(422, "recording_digest_required")
-			return
-		}
-		proof.BodySHA256 = digest
-	}
-	p, f := s.apiAuthenticateProof(ctx, requestID, proof)
+	p, f := s.apiAuthenticate(ctx, requestID)
 	if f != nil {
 		fail(f.status, f.code)
 		return
@@ -71,11 +60,9 @@ func (s *Server) serveRecording(ctx context.Context, requestID, recordingID uuid
 		fail(f.status, f.code)
 		return
 	}
-	if c.Request.Method != http.MethodPut {
-		// Strict JSON binding consumed its reader; reuse the authenticated bytes.
-		c.Request.Body = io.NopCloser(bytes.NewReader(rawRequestBody(c)))
-	}
-	s.journalRecordings.ServeAuthorized(c.Writer, c.Request, p.KeyID, digest)
+	// Strict JSON binding consumed its reader; reuse the authenticated bytes.
+	c.Request.Body = io.NopCloser(bytes.NewReader(rawRequestBody(c)))
+	s.journalRecordings.ServeAuthorized(c.Writer, c.Request, p.KeyID, "")
 }
 
 func (s *Server) UploadJournalRecording(ctx context.Context, r journalhttpapi.UploadJournalRecordingRequestObject) (journalhttpapi.UploadJournalRecordingResponseObject, error) {
@@ -128,7 +115,7 @@ func (s *Server) AuthorizeJournalRecordingUpload(ctx context.Context, r journalh
 	if r.Body.WritingStyle != nil {
 		style = *r.Body.WritingStyle
 	}
-	token, expires, err := s.journalRecordings.IssueUpload(p, r.RecordingID.String(), r.Body.AudioHash, r.Body.SizeBytes, style)
+	token, expires, err := s.journalRecordings.IssueUpload(p, s.ipResolver(strictGinContext(ctx).Request), r.RecordingID.String(), r.Body.AudioHash, r.Body.SizeBytes, style)
 	if err != nil {
 		return deny(newAPIFailure(422, "recording_invalid", "invalid recording upload", id.String()))
 	}
@@ -141,14 +128,14 @@ func (s *Server) CancelJournalRecording(ctx context.Context, r journalhttpapi.Ca
 	deny := func(f *apiFailure) (journalhttpapi.CancelJournalRecordingResponseObject, error) {
 		return journalhttpapi.CancelJournalRecordingdefaultJSONResponse{StatusCode: f.status, Body: journalErrorResponse(f)}, nil
 	}
-	if s.journalRecordings == nil {
-		return deny(newAPIFailure(503, "recording_not_enabled", "recording processing is unavailable", id.String()))
+	if s.journalRecordingStorage == nil {
+		return deny(newAPIFailure(503, "recording_storage_unavailable", "recording storage is unavailable", id.String()))
 	}
 	p, failure := s.apiAuthenticate(ctx, id)
 	if failure != nil {
 		return deny(failure)
 	}
-	if err := s.journalRecordings.Cancel(p.KeyID, r.RecordingID.String()); err != nil {
+	if _, err := s.journalRecordingStorage.Cancel(p.KeyID, r.RecordingID.String()); err != nil {
 		return deny(newAPIFailure(503, "recording_cancel_unavailable", "recording cancellation unavailable", id.String()))
 	}
 	return journalhttpapi.CancelJournalRecording204Response{}, nil
