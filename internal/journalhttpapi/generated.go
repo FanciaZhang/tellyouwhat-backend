@@ -127,6 +127,39 @@ func (e IllustrationTaskState) Valid() bool {
 	}
 }
 
+// Defines values for MetadataJobState.
+const (
+	MetadataJobStateCancelled MetadataJobState = "cancelled"
+	MetadataJobStateExpired   MetadataJobState = "expired"
+	MetadataJobStateFailed    MetadataJobState = "failed"
+	MetadataJobStateQueued    MetadataJobState = "queued"
+	MetadataJobStateRunning   MetadataJobState = "running"
+	MetadataJobStateSucceeded MetadataJobState = "succeeded"
+	MetadataJobStateUncertain MetadataJobState = "uncertain"
+)
+
+// Valid indicates whether the value is a known member of the MetadataJobState enum.
+func (e MetadataJobState) Valid() bool {
+	switch e {
+	case MetadataJobStateCancelled:
+		return true
+	case MetadataJobStateExpired:
+		return true
+	case MetadataJobStateFailed:
+		return true
+	case MetadataJobStateQueued:
+		return true
+	case MetadataJobStateRunning:
+		return true
+	case MetadataJobStateSucceeded:
+		return true
+	case MetadataJobStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OrganizeRequestContractVersion.
 const (
 	JournalOrganizeV1 OrganizeRequestContractVersion = "journal-organize-v1"
@@ -336,8 +369,11 @@ func (e RecordingAnalysisVersion) Valid() bool {
 
 // Defines values for RecordingTaskState.
 const (
+	RecordingTaskStateCancelled  RecordingTaskState = "cancelled"
 	RecordingTaskStateCompleted  RecordingTaskState = "completed"
+	RecordingTaskStateDrafting   RecordingTaskState = "drafting"
 	RecordingTaskStateFailed     RecordingTaskState = "failed"
+	RecordingTaskStateOrganizing RecordingTaskState = "organizing"
 	RecordingTaskStateProcessing RecordingTaskState = "processing"
 	RecordingTaskStateSubmitting RecordingTaskState = "submitting"
 	RecordingTaskStateUploaded   RecordingTaskState = "uploaded"
@@ -346,9 +382,15 @@ const (
 // Valid indicates whether the value is a known member of the RecordingTaskState enum.
 func (e RecordingTaskState) Valid() bool {
 	switch e {
+	case RecordingTaskStateCancelled:
+		return true
 	case RecordingTaskStateCompleted:
 		return true
+	case RecordingTaskStateDrafting:
+		return true
 	case RecordingTaskStateFailed:
+		return true
+	case RecordingTaskStateOrganizing:
 		return true
 	case RecordingTaskStateProcessing:
 		return true
@@ -538,6 +580,25 @@ type IllustrationTaskProblem string
 
 // IllustrationTaskState defines model for IllustrationTask.State.
 type IllustrationTaskState string
+
+// MetadataJob defines model for MetadataJob.
+type MetadataJob struct {
+	ExpiresAt        time.Time                 `json:"expiresAt"`
+	Id               openapi_types.UUID        `json:"id"`
+	Organization     *OrganizeResponse         `json:"organization,omitempty"`
+	PostOrganization *PostOrganizationResponse `json:"postOrganization,omitempty"`
+	Problem          *string                   `json:"problem,omitempty"`
+	State            MetadataJobState          `json:"state"`
+}
+
+// MetadataJobState defines model for MetadataJob.State.
+type MetadataJobState string
+
+// MetadataJobRequest Exactly one metadata operation.
+type MetadataJobRequest struct {
+	Organization     *OrganizeRequest         `json:"organization,omitempty"`
+	PostOrganization *PostOrganizationRequest `json:"postOrganization,omitempty"`
+}
 
 // NewBookSuggestion defines model for NewBookSuggestion.
 type NewBookSuggestion struct {
@@ -744,7 +805,10 @@ type RecordingPreviewResponse struct {
 
 // RecordingTask defines model for RecordingTask.
 type RecordingTask struct {
-	AudioHash      string             `json:"audioHash"`
+	AudioHash string `json:"audioHash"`
+
+	// Draft Encoded final organization anchored to the recording's source utterance IDs.
+	Draft          *[]byte            `json:"draft,omitempty"`
 	ErrorCode      *string            `json:"errorCode,omitempty"`
 	Id             openapi_types.UUID `json:"id"`
 	Milliseconds   int                `json:"milliseconds"`
@@ -757,6 +821,21 @@ type RecordingTask struct {
 
 // RecordingTaskState defines model for RecordingTask.State.
 type RecordingTaskState string
+
+// RecordingUploadAuthorization defines model for RecordingUploadAuthorization.
+type RecordingUploadAuthorization struct {
+	ExpiresAt time.Time `json:"expiresAt"`
+	Token     string    `json:"token"`
+}
+
+// RecordingUploadRequest defines model for RecordingUploadRequest.
+type RecordingUploadRequest struct {
+	AudioHash string `json:"audioHash"`
+	SizeBytes int64  `json:"sizeBytes"`
+
+	// WritingStyle Optional style for organizing an entire new recording.
+	WritingStyle *string `json:"writingStyle,omitempty"`
+}
 
 // Tag defines model for Tag.
 type Tag struct {
@@ -841,32 +920,8 @@ type WritingStyleMetadata struct {
 // RequestIDHeader defines model for RequestIDHeader.
 type RequestIDHeader = openapi_types.UUID
 
-// BadGateway defines model for BadGateway.
-type BadGateway = ErrorResponse
-
-// Conflict defines model for Conflict.
-type Conflict = ErrorResponse
-
 // Error defines model for Error.
 type Error = ErrorResponse
-
-// Forbidden defines model for Forbidden.
-type Forbidden = ErrorResponse
-
-// PayloadTooLarge defines model for PayloadTooLarge.
-type PayloadTooLarge = ErrorResponse
-
-// ServiceUnavailable defines model for ServiceUnavailable.
-type ServiceUnavailable = ErrorResponse
-
-// TooManyRequests defines model for TooManyRequests.
-type TooManyRequests = ErrorResponse
-
-// Unauthorized defines model for Unauthorized.
-type Unauthorized = ErrorResponse
-
-// UnprocessableEntity defines model for UnprocessableEntity.
-type UnprocessableEntity = ErrorResponse
 
 // CreateJournalIllustrationParams defines parameters for CreateJournalIllustration.
 type CreateJournalIllustrationParams struct {
@@ -888,13 +943,18 @@ type GetJournalIllustrationResultParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
-// OrganizeJournalParams defines parameters for OrganizeJournal.
-type OrganizeJournalParams struct {
+// CreateJournalMetadataJobParams defines parameters for CreateJournalMetadataJob.
+type CreateJournalMetadataJobParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
-// PostOrganizeJournalParams defines parameters for PostOrganizeJournal.
-type PostOrganizeJournalParams struct {
+// CancelJournalMetadataJobParams defines parameters for CancelJournalMetadataJob.
+type CancelJournalMetadataJobParams struct {
+	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
+}
+
+// GetJournalMetadataJobParams defines parameters for GetJournalMetadataJob.
+type GetJournalMetadataJobParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
@@ -957,6 +1017,11 @@ type RetryJournalVoiceOrganizationParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
+// CancelJournalRecordingParams defines parameters for CancelJournalRecording.
+type CancelJournalRecordingParams struct {
+	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
+}
+
 // GetJournalRecordingParams defines parameters for GetJournalRecording.
 type GetJournalRecordingParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
@@ -967,7 +1032,8 @@ type UploadJournalRecordingParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 
 	// XTellyouwhatContentSHA256 SHA-256 of WAV bytes; also used as the App Attest canonical body digest and verified while streaming.
-	XTellyouwhatContentSHA256 string `json:"X-Tellyouwhat-Content-SHA256"`
+	XTellyouwhatContentSHA256    string  `json:"X-Tellyouwhat-Content-SHA256"`
+	XJournalRecordingUploadToken *string `json:"X-Journal-Recording-Upload-Token,omitempty"`
 }
 
 // PreviewJournalRecordingJSONBody defines parameters for PreviewJournalRecording.
@@ -978,16 +1044,16 @@ type PreviewJournalRecordingParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
-// ProcessJournalRecordingParams defines parameters for ProcessJournalRecording.
-type ProcessJournalRecordingParams struct {
-	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
-}
-
 // RetryJournalRecordingJSONBody defines parameters for RetryJournalRecording.
 type RetryJournalRecordingJSONBody map[string]interface{}
 
 // RetryJournalRecordingParams defines parameters for RetryJournalRecording.
 type RetryJournalRecordingParams struct {
+	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
+}
+
+// AuthorizeJournalRecordingUploadParams defines parameters for AuthorizeJournalRecordingUpload.
+type AuthorizeJournalRecordingUploadParams struct {
 	XTellyouwhatRequestID RequestIDHeader `json:"X-Tellyouwhat-Request-ID"`
 }
 
@@ -1007,11 +1073,8 @@ type CreateJournalIllustrationJSONRequestBody = IllustrationRequest
 // CancelJournalIllustrationJSONRequestBody defines body for CancelJournalIllustration for application/json ContentType.
 type CancelJournalIllustrationJSONRequestBody = IllustrationCancellation
 
-// OrganizeJournalJSONRequestBody defines body for OrganizeJournal for application/json ContentType.
-type OrganizeJournalJSONRequestBody = OrganizeRequest
-
-// PostOrganizeJournalJSONRequestBody defines body for PostOrganizeJournal for application/json ContentType.
-type PostOrganizeJournalJSONRequestBody = PostOrganizationRequest
+// CreateJournalMetadataJobJSONRequestBody defines body for CreateJournalMetadataJob for application/json ContentType.
+type CreateJournalMetadataJobJSONRequestBody = MetadataJobRequest
 
 // CreateJournalReadAloudSynthesisJSONRequestBody defines body for CreateJournalReadAloudSynthesis for application/json ContentType.
 type CreateJournalReadAloudSynthesisJSONRequestBody = ReadAloudSynthesisRequest
@@ -1031,6 +1094,9 @@ type PreviewJournalRecordingJSONRequestBody PreviewJournalRecordingJSONBody
 // RetryJournalRecordingJSONRequestBody defines body for RetryJournalRecording for application/json ContentType.
 type RetryJournalRecordingJSONRequestBody RetryJournalRecordingJSONBody
 
+// AuthorizeJournalRecordingUploadJSONRequestBody defines body for AuthorizeJournalRecordingUpload for application/json ContentType.
+type AuthorizeJournalRecordingUploadJSONRequestBody = RecordingUploadRequest
+
 // CreateJournalVoiceSessionJSONRequestBody defines body for CreateJournalVoiceSession for application/json ContentType.
 type CreateJournalVoiceSessionJSONRequestBody = VoiceSessionRequest
 
@@ -1049,11 +1115,14 @@ type ServerInterface interface {
 	// (GET /v1/journal/illustrations/{taskID}/result)
 	GetJournalIllustrationResult(c *gin.Context, taskID openapi_types.UUID, params GetJournalIllustrationResultParams)
 
-	// (POST /v1/journal/organization)
-	OrganizeJournal(c *gin.Context, params OrganizeJournalParams)
-	// PostOrganizeJournal Derive title and illustration advice from the completed manuscript in one AI call.
-	// (POST /v1/journal/post-organization)
-	PostOrganizeJournal(c *gin.Context, params PostOrganizeJournalParams)
+	// (POST /v1/journal/metadata-jobs)
+	CreateJournalMetadataJob(c *gin.Context, params CreateJournalMetadataJobParams)
+
+	// (DELETE /v1/journal/metadata-jobs/{taskID})
+	CancelJournalMetadataJob(c *gin.Context, taskID openapi_types.UUID, params CancelJournalMetadataJobParams)
+
+	// (GET /v1/journal/metadata-jobs/{taskID})
+	GetJournalMetadataJob(c *gin.Context, taskID openapi_types.UUID, params GetJournalMetadataJobParams)
 
 	// (GET /v1/journal/read-aloud/allowance)
 	GetJournalReadAloudAllowance(c *gin.Context, params GetJournalReadAloudAllowanceParams)
@@ -1084,6 +1153,9 @@ type ServerInterface interface {
 
 	// (POST /v1/journal/voice/organizations/{taskID}/retry)
 	RetryJournalVoiceOrganization(c *gin.Context, taskID openapi_types.UUID, params RetryJournalVoiceOrganizationParams)
+
+	// (DELETE /v1/journal/voice/recordings/{recordingID})
+	CancelJournalRecording(c *gin.Context, recordingID openapi_types.UUID, params CancelJournalRecordingParams)
 	// GetJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (GET /v1/journal/voice/recordings/{recordingID})
 	GetJournalRecording(c *gin.Context, recordingID openapi_types.UUID, params GetJournalRecordingParams)
@@ -1093,12 +1165,12 @@ type ServerInterface interface {
 	// PreviewJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (POST /v1/journal/voice/recordings/{recordingID}/preview)
 	PreviewJournalRecording(c *gin.Context, recordingID openapi_types.UUID, params PreviewJournalRecordingParams)
-	// ProcessJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
-	// (POST /v1/journal/voice/recordings/{recordingID}/process)
-	ProcessJournalRecording(c *gin.Context, recordingID openapi_types.UUID, params ProcessJournalRecordingParams)
 	// RetryJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (POST /v1/journal/voice/recordings/{recordingID}/retry)
 	RetryJournalRecording(c *gin.Context, recordingID openapi_types.UUID, params RetryJournalRecordingParams)
+
+	// (POST /v1/journal/voice/recordings/{recordingID}/upload-authorization)
+	AuthorizeJournalRecordingUpload(c *gin.Context, recordingID openapi_types.UUID, params AuthorizeJournalRecordingUploadParams)
 	// CreateJournalVoiceSession Admit an authenticated subscriber to a resumable voice session.
 	// (POST /v1/journal/voice/sessions)
 	CreateJournalVoiceSession(c *gin.Context, params CreateJournalVoiceSessionParams)
@@ -1318,14 +1390,14 @@ func (siw *ServerInterfaceWrapper) GetJournalIllustrationResult(c *gin.Context) 
 	siw.Handler.GetJournalIllustrationResult(c, taskID, params)
 }
 
-// OrganizeJournal operation middleware
-func (siw *ServerInterfaceWrapper) OrganizeJournal(c *gin.Context) {
+// CreateJournalMetadataJob operation middleware
+func (siw *ServerInterfaceWrapper) CreateJournalMetadataJob(c *gin.Context) {
 
 	var err error
 	_ = err
 
 	// Parameter object where we will unmarshal all parameters from the context
-	var params OrganizeJournalParams
+	var params CreateJournalMetadataJobParams
 
 	headers := c.Request.Header
 
@@ -1358,17 +1430,26 @@ func (siw *ServerInterfaceWrapper) OrganizeJournal(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.OrganizeJournal(c, params)
+	siw.Handler.CreateJournalMetadataJob(c, params)
 }
 
-// PostOrganizeJournal operation middleware
-func (siw *ServerInterfaceWrapper) PostOrganizeJournal(c *gin.Context) {
+// CancelJournalMetadataJob operation middleware
+func (siw *ServerInterfaceWrapper) CancelJournalMetadataJob(c *gin.Context) {
 
 	var err error
 	_ = err
 
+	// ------------- Path parameter "taskID" -------------
+	var taskID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "taskID", c.Param("taskID"), &taskID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter taskID: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	// Parameter object where we will unmarshal all parameters from the context
-	var params PostOrganizeJournalParams
+	var params CancelJournalMetadataJobParams
 
 	headers := c.Request.Header
 
@@ -1401,7 +1482,59 @@ func (siw *ServerInterfaceWrapper) PostOrganizeJournal(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.PostOrganizeJournal(c, params)
+	siw.Handler.CancelJournalMetadataJob(c, taskID, params)
+}
+
+// GetJournalMetadataJob operation middleware
+func (siw *ServerInterfaceWrapper) GetJournalMetadataJob(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "taskID" -------------
+	var taskID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "taskID", c.Param("taskID"), &taskID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter taskID: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetJournalMetadataJobParams
+
+	headers := c.Request.Header
+
+	// ------------- Required header parameter "X-Tellyouwhat-Request-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Tellyouwhat-Request-ID")]; found {
+		var XTellyouwhatRequestID RequestIDHeader
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Tellyouwhat-Request-ID, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Tellyouwhat-Request-ID", valueList[0], &XTellyouwhatRequestID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Tellyouwhat-Request-ID: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XTellyouwhatRequestID = XTellyouwhatRequestID
+
+	} else {
+		siw.ErrorHandler(c, fmt.Errorf("Header parameter X-Tellyouwhat-Request-ID is required, but not found"), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetJournalMetadataJob(c, taskID, params)
 }
 
 // GetJournalReadAloudAllowance operation middleware
@@ -1920,6 +2053,58 @@ func (siw *ServerInterfaceWrapper) RetryJournalVoiceOrganization(c *gin.Context)
 	siw.Handler.RetryJournalVoiceOrganization(c, taskID, params)
 }
 
+// CancelJournalRecording operation middleware
+func (siw *ServerInterfaceWrapper) CancelJournalRecording(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "recordingID" -------------
+	var recordingID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "recordingID", c.Param("recordingID"), &recordingID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter recordingID: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelJournalRecordingParams
+
+	headers := c.Request.Header
+
+	// ------------- Required header parameter "X-Tellyouwhat-Request-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Tellyouwhat-Request-ID")]; found {
+		var XTellyouwhatRequestID RequestIDHeader
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Tellyouwhat-Request-ID, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Tellyouwhat-Request-ID", valueList[0], &XTellyouwhatRequestID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Tellyouwhat-Request-ID: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XTellyouwhatRequestID = XTellyouwhatRequestID
+
+	} else {
+		siw.ErrorHandler(c, fmt.Errorf("Header parameter X-Tellyouwhat-Request-ID is required, but not found"), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CancelJournalRecording(c, recordingID, params)
+}
+
 // GetJournalRecording operation middleware
 func (siw *ServerInterfaceWrapper) GetJournalRecording(c *gin.Context) {
 
@@ -2036,6 +2221,25 @@ func (siw *ServerInterfaceWrapper) UploadJournalRecording(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional header parameter "X-Journal-Recording-Upload-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Journal-Recording-Upload-Token")]; found {
+		var XJournalRecordingUploadToken string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Journal-Recording-Upload-Token, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Journal-Recording-Upload-Token", valueList[0], &XJournalRecordingUploadToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Journal-Recording-Upload-Token: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XJournalRecordingUploadToken = &XJournalRecordingUploadToken
+
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -2098,58 +2302,6 @@ func (siw *ServerInterfaceWrapper) PreviewJournalRecording(c *gin.Context) {
 	siw.Handler.PreviewJournalRecording(c, recordingID, params)
 }
 
-// ProcessJournalRecording operation middleware
-func (siw *ServerInterfaceWrapper) ProcessJournalRecording(c *gin.Context) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "recordingID" -------------
-	var recordingID openapi_types.UUID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "recordingID", c.Param("recordingID"), &recordingID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter recordingID: %w", err), http.StatusBadRequest)
-		return
-	}
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params ProcessJournalRecordingParams
-
-	headers := c.Request.Header
-
-	// ------------- Required header parameter "X-Tellyouwhat-Request-ID" -------------
-	if valueList, found := headers[http.CanonicalHeaderKey("X-Tellyouwhat-Request-ID")]; found {
-		var XTellyouwhatRequestID RequestIDHeader
-		n := len(valueList)
-		if n != 1 {
-			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Tellyouwhat-Request-ID, got %d", n), http.StatusBadRequest)
-			return
-		}
-
-		err = runtime.BindStyledParameterWithOptions("simple", "X-Tellyouwhat-Request-ID", valueList[0], &XTellyouwhatRequestID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
-		if err != nil {
-			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Tellyouwhat-Request-ID: %w", err), http.StatusBadRequest)
-			return
-		}
-
-		params.XTellyouwhatRequestID = XTellyouwhatRequestID
-
-	} else {
-		siw.ErrorHandler(c, fmt.Errorf("Header parameter X-Tellyouwhat-Request-ID is required, but not found"), http.StatusBadRequest)
-		return
-	}
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		middleware(c)
-		if c.IsAborted() {
-			return
-		}
-	}
-
-	siw.Handler.ProcessJournalRecording(c, recordingID, params)
-}
-
 // RetryJournalRecording operation middleware
 func (siw *ServerInterfaceWrapper) RetryJournalRecording(c *gin.Context) {
 
@@ -2200,6 +2352,58 @@ func (siw *ServerInterfaceWrapper) RetryJournalRecording(c *gin.Context) {
 	}
 
 	siw.Handler.RetryJournalRecording(c, recordingID, params)
+}
+
+// AuthorizeJournalRecordingUpload operation middleware
+func (siw *ServerInterfaceWrapper) AuthorizeJournalRecordingUpload(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "recordingID" -------------
+	var recordingID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "recordingID", c.Param("recordingID"), &recordingID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter recordingID: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AuthorizeJournalRecordingUploadParams
+
+	headers := c.Request.Header
+
+	// ------------- Required header parameter "X-Tellyouwhat-Request-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Tellyouwhat-Request-ID")]; found {
+		var XTellyouwhatRequestID RequestIDHeader
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Tellyouwhat-Request-ID, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Tellyouwhat-Request-ID", valueList[0], &XTellyouwhatRequestID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Tellyouwhat-Request-ID: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XTellyouwhatRequestID = XTellyouwhatRequestID
+
+	} else {
+		siw.ErrorHandler(c, fmt.Errorf("Header parameter X-Tellyouwhat-Request-ID is required, but not found"), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AuthorizeJournalRecordingUpload(c, recordingID, params)
 }
 
 // CreateJournalVoiceSession operation middleware
@@ -2348,38 +2552,24 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/v1/journal/read-aloud/allowance", wrapper.GetJournalReadAloudAllowance)
 	router.GET(options.BaseURL+"/v1/journal/read-aloud/voices", wrapper.GetJournalReadAloudVoices)
 	router.GET(options.BaseURL+"/v1/journal/writing-styles", wrapper.GetJournalWritingStyles)
+	router.POST(options.BaseURL+"/v1/journal/voice/recordings/:recordingID/upload-authorization", wrapper.AuthorizeJournalRecordingUpload)
+	router.DELETE(options.BaseURL+"/v1/journal/voice/recordings/:recordingID", wrapper.CancelJournalRecording)
 	router.GET(options.BaseURL+"/v1/journal/voice/recordings/:recordingID", wrapper.GetJournalRecording)
 	router.PUT(options.BaseURL+"/v1/journal/voice/recordings/:recordingID", wrapper.UploadJournalRecording)
-	router.POST(options.BaseURL+"/v1/journal/voice/recordings/:recordingID/process", wrapper.ProcessJournalRecording)
 	router.POST(options.BaseURL+"/v1/journal/voice/recordings/:recordingID/retry", wrapper.RetryJournalRecording)
 	router.POST(options.BaseURL+"/v1/journal/voice/recordings/:recordingID/preview", wrapper.PreviewJournalRecording)
 	router.POST(options.BaseURL+"/v1/journal/voice/sessions", wrapper.CreateJournalVoiceSession)
 	router.GET(options.BaseURL+"/v1/journal/voice/sessions/:sessionID/stream", wrapper.StreamJournalVoiceSession)
-	router.POST(options.BaseURL+"/v1/journal/organization", wrapper.OrganizeJournal)
-	router.POST(options.BaseURL+"/v1/journal/post-organization", wrapper.PostOrganizeJournal)
+	router.POST(options.BaseURL+"/v1/journal/metadata-jobs", wrapper.CreateJournalMetadataJob)
+	router.DELETE(options.BaseURL+"/v1/journal/metadata-jobs/:taskID", wrapper.CancelJournalMetadataJob)
+	router.GET(options.BaseURL+"/v1/journal/metadata-jobs/:taskID", wrapper.GetJournalMetadataJob)
 	router.POST(options.BaseURL+"/v1/journal/illustrations", wrapper.CreateJournalIllustration)
 	router.GET(options.BaseURL+"/v1/journal/illustrations/:taskID", wrapper.GetJournalIllustration)
 	router.POST(options.BaseURL+"/v1/journal/illustrations/:taskID/cancel", wrapper.CancelJournalIllustration)
 	router.GET(options.BaseURL+"/v1/journal/illustrations/:taskID/result", wrapper.GetJournalIllustrationResult)
 }
 
-type BadGatewayJSONResponse ErrorResponse
-
-type ConflictJSONResponse ErrorResponse
-
 type ErrorJSONResponse ErrorResponse
-
-type ForbiddenJSONResponse ErrorResponse
-
-type PayloadTooLargeJSONResponse ErrorResponse
-
-type ServiceUnavailableJSONResponse ErrorResponse
-
-type TooManyRequestsJSONResponse ErrorResponse
-
-type UnauthorizedJSONResponse ErrorResponse
-
-type UnprocessableEntityJSONResponse ErrorResponse
 
 type CreateJournalIllustrationRequestObject struct {
 	Params CreateJournalIllustrationParams
@@ -2542,149 +2732,35 @@ func (response GetJournalIllustrationResultdefaultJSONResponse) VisitGetJournalI
 	return err
 }
 
-type OrganizeJournalRequestObject struct {
-	Params OrganizeJournalParams
-	Body   *OrganizeJournalJSONRequestBody
+type CreateJournalMetadataJobRequestObject struct {
+	Params CreateJournalMetadataJobParams
+	Body   *CreateJournalMetadataJobJSONRequestBody
 }
 
-type OrganizeJournalResponseObject interface {
-	VisitOrganizeJournalResponse(w http.ResponseWriter) error
+type CreateJournalMetadataJobResponseObject interface {
+	VisitCreateJournalMetadataJobResponse(w http.ResponseWriter) error
 }
 
-type OrganizeJournal200JSONResponse OrganizeResponse
+type CreateJournalMetadataJob202JSONResponse MetadataJob
 
-func (response OrganizeJournal200JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
+func (response CreateJournalMetadataJob202JSONResponse) VisitCreateJournalMetadataJobResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
+	w.WriteHeader(202)
 	_, err := buf.WriteTo(w)
 	return err
 }
 
-type OrganizeJournal401JSONResponse struct{ UnauthorizedJSONResponse }
-
-func (response OrganizeJournal401JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(401)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal403JSONResponse struct{ ForbiddenJSONResponse }
-
-func (response OrganizeJournal403JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(403)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal409JSONResponse struct{ ConflictJSONResponse }
-
-func (response OrganizeJournal409JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(409)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal413JSONResponse struct{ PayloadTooLargeJSONResponse }
-
-func (response OrganizeJournal413JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(413)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal422JSONResponse struct {
-	UnprocessableEntityJSONResponse
-}
-
-func (response OrganizeJournal422JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(422)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal429JSONResponse struct{ TooManyRequestsJSONResponse }
-
-func (response OrganizeJournal429JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(429)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal502JSONResponse struct{ BadGatewayJSONResponse }
-
-func (response OrganizeJournal502JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(502)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournal503JSONResponse struct{ ServiceUnavailableJSONResponse }
-
-func (response OrganizeJournal503JSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(503)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OrganizeJournaldefaultJSONResponse struct {
+type CreateJournalMetadataJobdefaultJSONResponse struct {
 	Body       ErrorResponse
 	StatusCode int
 }
 
-func (response OrganizeJournaldefaultJSONResponse) VisitOrganizeJournalResponse(w http.ResponseWriter) error {
+func (response CreateJournalMetadataJobdefaultJSONResponse) VisitCreateJournalMetadataJobResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -2696,18 +2772,18 @@ func (response OrganizeJournaldefaultJSONResponse) VisitOrganizeJournalResponse(
 	return err
 }
 
-type PostOrganizeJournalRequestObject struct {
-	Params PostOrganizeJournalParams
-	Body   *PostOrganizeJournalJSONRequestBody
+type CancelJournalMetadataJobRequestObject struct {
+	TaskID openapi_types.UUID `json:"taskID"`
+	Params CancelJournalMetadataJobParams
 }
 
-type PostOrganizeJournalResponseObject interface {
-	VisitPostOrganizeJournalResponse(w http.ResponseWriter) error
+type CancelJournalMetadataJobResponseObject interface {
+	VisitCancelJournalMetadataJobResponse(w http.ResponseWriter) error
 }
 
-type PostOrganizeJournal200JSONResponse PostOrganizationResponse
+type CancelJournalMetadataJob200JSONResponse MetadataJob
 
-func (response PostOrganizeJournal200JSONResponse) VisitPostOrganizeJournalResponse(w http.ResponseWriter) error {
+func (response CancelJournalMetadataJob200JSONResponse) VisitCancelJournalMetadataJobResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -2719,12 +2795,52 @@ func (response PostOrganizeJournal200JSONResponse) VisitPostOrganizeJournalRespo
 	return err
 }
 
-type PostOrganizeJournaldefaultJSONResponse struct {
+type CancelJournalMetadataJobdefaultJSONResponse struct {
 	Body       ErrorResponse
 	StatusCode int
 }
 
-func (response PostOrganizeJournaldefaultJSONResponse) VisitPostOrganizeJournalResponse(w http.ResponseWriter) error {
+func (response CancelJournalMetadataJobdefaultJSONResponse) VisitCancelJournalMetadataJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJournalMetadataJobRequestObject struct {
+	TaskID openapi_types.UUID `json:"taskID"`
+	Params GetJournalMetadataJobParams
+}
+
+type GetJournalMetadataJobResponseObject interface {
+	VisitGetJournalMetadataJobResponse(w http.ResponseWriter) error
+}
+
+type GetJournalMetadataJob200JSONResponse MetadataJob
+
+func (response GetJournalMetadataJob200JSONResponse) VisitGetJournalMetadataJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJournalMetadataJobdefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response GetJournalMetadataJobdefaultJSONResponse) VisitGetJournalMetadataJobResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -3191,6 +3307,40 @@ func (response RetryJournalVoiceOrganizationdefaultJSONResponse) VisitRetryJourn
 	return err
 }
 
+type CancelJournalRecordingRequestObject struct {
+	RecordingID openapi_types.UUID `json:"recordingID"`
+	Params      CancelJournalRecordingParams
+}
+
+type CancelJournalRecordingResponseObject interface {
+	VisitCancelJournalRecordingResponse(w http.ResponseWriter) error
+}
+
+type CancelJournalRecording204Response struct {
+}
+
+func (response CancelJournalRecording204Response) VisitCancelJournalRecordingResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type CancelJournalRecordingdefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response CancelJournalRecordingdefaultJSONResponse) VisitCancelJournalRecordingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetJournalRecordingRequestObject struct {
 	RecordingID openapi_types.UUID `json:"recordingID"`
 	Params      GetJournalRecordingParams
@@ -3341,60 +3491,6 @@ func (response PreviewJournalRecordingdefaultJSONResponse) VisitPreviewJournalRe
 	return err
 }
 
-type ProcessJournalRecordingRequestObject struct {
-	RecordingID openapi_types.UUID `json:"recordingID"`
-	Params      ProcessJournalRecordingParams
-}
-
-type ProcessJournalRecordingResponseObject interface {
-	VisitProcessJournalRecordingResponse(w http.ResponseWriter) error
-}
-
-type ProcessJournalRecording200JSONResponse RecordingTask
-
-func (response ProcessJournalRecording200JSONResponse) VisitProcessJournalRecordingResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type ProcessJournalRecording202JSONResponse RecordingTask
-
-func (response ProcessJournalRecording202JSONResponse) VisitProcessJournalRecordingResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(202)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type ProcessJournalRecordingdefaultJSONResponse struct {
-	Body       ErrorResponse
-	StatusCode int
-}
-
-func (response ProcessJournalRecordingdefaultJSONResponse) VisitProcessJournalRecordingResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(response.StatusCode)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type RetryJournalRecordingRequestObject struct {
 	RecordingID openapi_types.UUID `json:"recordingID"`
 	Params      RetryJournalRecordingParams
@@ -3439,6 +3535,47 @@ type RetryJournalRecordingdefaultJSONResponse struct {
 }
 
 func (response RetryJournalRecordingdefaultJSONResponse) VisitRetryJournalRecordingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AuthorizeJournalRecordingUploadRequestObject struct {
+	RecordingID openapi_types.UUID `json:"recordingID"`
+	Params      AuthorizeJournalRecordingUploadParams
+	Body        *AuthorizeJournalRecordingUploadJSONRequestBody
+}
+
+type AuthorizeJournalRecordingUploadResponseObject interface {
+	VisitAuthorizeJournalRecordingUploadResponse(w http.ResponseWriter) error
+}
+
+type AuthorizeJournalRecordingUpload200JSONResponse RecordingUploadAuthorization
+
+func (response AuthorizeJournalRecordingUpload200JSONResponse) VisitAuthorizeJournalRecordingUploadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AuthorizeJournalRecordingUploaddefaultJSONResponse struct {
+	Body       ErrorResponse
+	StatusCode int
+}
+
+func (response AuthorizeJournalRecordingUploaddefaultJSONResponse) VisitAuthorizeJournalRecordingUploadResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -3603,11 +3740,14 @@ type StrictServerInterface interface {
 	// (GET /v1/journal/illustrations/{taskID}/result)
 	GetJournalIllustrationResult(ctx context.Context, request GetJournalIllustrationResultRequestObject) (GetJournalIllustrationResultResponseObject, error)
 
-	// (POST /v1/journal/organization)
-	OrganizeJournal(ctx context.Context, request OrganizeJournalRequestObject) (OrganizeJournalResponseObject, error)
-	// PostOrganizeJournal Derive title and illustration advice from the completed manuscript in one AI call.
-	// (POST /v1/journal/post-organization)
-	PostOrganizeJournal(ctx context.Context, request PostOrganizeJournalRequestObject) (PostOrganizeJournalResponseObject, error)
+	// (POST /v1/journal/metadata-jobs)
+	CreateJournalMetadataJob(ctx context.Context, request CreateJournalMetadataJobRequestObject) (CreateJournalMetadataJobResponseObject, error)
+
+	// (DELETE /v1/journal/metadata-jobs/{taskID})
+	CancelJournalMetadataJob(ctx context.Context, request CancelJournalMetadataJobRequestObject) (CancelJournalMetadataJobResponseObject, error)
+
+	// (GET /v1/journal/metadata-jobs/{taskID})
+	GetJournalMetadataJob(ctx context.Context, request GetJournalMetadataJobRequestObject) (GetJournalMetadataJobResponseObject, error)
 
 	// (GET /v1/journal/read-aloud/allowance)
 	GetJournalReadAloudAllowance(ctx context.Context, request GetJournalReadAloudAllowanceRequestObject) (GetJournalReadAloudAllowanceResponseObject, error)
@@ -3638,6 +3778,9 @@ type StrictServerInterface interface {
 
 	// (POST /v1/journal/voice/organizations/{taskID}/retry)
 	RetryJournalVoiceOrganization(ctx context.Context, request RetryJournalVoiceOrganizationRequestObject) (RetryJournalVoiceOrganizationResponseObject, error)
+
+	// (DELETE /v1/journal/voice/recordings/{recordingID})
+	CancelJournalRecording(ctx context.Context, request CancelJournalRecordingRequestObject) (CancelJournalRecordingResponseObject, error)
 	// GetJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (GET /v1/journal/voice/recordings/{recordingID})
 	GetJournalRecording(ctx context.Context, request GetJournalRecordingRequestObject) (GetJournalRecordingResponseObject, error)
@@ -3647,12 +3790,12 @@ type StrictServerInterface interface {
 	// PreviewJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (POST /v1/journal/voice/recordings/{recordingID}/preview)
 	PreviewJournalRecording(ctx context.Context, request PreviewJournalRecordingRequestObject) (PreviewJournalRecordingResponseObject, error)
-	// ProcessJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
-	// (POST /v1/journal/voice/recordings/{recordingID}/process)
-	ProcessJournalRecording(ctx context.Context, request ProcessJournalRecordingRequestObject) (ProcessJournalRecordingResponseObject, error)
 	// RetryJournalRecording Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
 	// (POST /v1/journal/voice/recordings/{recordingID}/retry)
 	RetryJournalRecording(ctx context.Context, request RetryJournalRecordingRequestObject) (RetryJournalRecordingResponseObject, error)
+
+	// (POST /v1/journal/voice/recordings/{recordingID}/upload-authorization)
+	AuthorizeJournalRecordingUpload(ctx context.Context, request AuthorizeJournalRecordingUploadRequestObject) (AuthorizeJournalRecordingUploadResponseObject, error)
 	// CreateJournalVoiceSession Admit an authenticated subscriber to a resumable voice session.
 	// (POST /v1/journal/voice/sessions)
 	CreateJournalVoiceSession(ctx context.Context, request CreateJournalVoiceSessionRequestObject) (CreateJournalVoiceSessionResponseObject, error)
@@ -3842,13 +3985,13 @@ func (sh *strictHandler) GetJournalIllustrationResult(ctx *gin.Context, taskID o
 	}
 }
 
-// OrganizeJournal operation middleware
-func (sh *strictHandler) OrganizeJournal(ctx *gin.Context, params OrganizeJournalParams) {
-	var request OrganizeJournalRequestObject
+// CreateJournalMetadataJob operation middleware
+func (sh *strictHandler) CreateJournalMetadataJob(ctx *gin.Context, params CreateJournalMetadataJobParams) {
+	var request CreateJournalMetadataJobRequestObject
 
 	request.Params = params
 
-	var body OrganizeJournalJSONRequestBody
+	var body CreateJournalMetadataJobJSONRequestBody
 	if err := ctx.ShouldBindJSON(&body); err != nil {
 		sh.options.RequestErrorHandlerFunc(ctx, err)
 		return
@@ -3856,18 +3999,18 @@ func (sh *strictHandler) OrganizeJournal(ctx *gin.Context, params OrganizeJourna
 	request.Body = &body
 
 	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
-		return sh.ssi.OrganizeJournal(ctx, request.(OrganizeJournalRequestObject))
+		return sh.ssi.CreateJournalMetadataJob(ctx, request.(CreateJournalMetadataJobRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "OrganizeJournal")
+		handler = middleware(handler, "CreateJournalMetadataJob")
 	}
 
 	response, err := handler(ctx, request)
 
 	if err != nil {
 		sh.options.HandlerErrorFunc(ctx, err)
-	} else if validResponse, ok := response.(OrganizeJournalResponseObject); ok {
-		if err := validResponse.VisitOrganizeJournalResponse(ctx.Writer); err != nil {
+	} else if validResponse, ok := response.(CreateJournalMetadataJobResponseObject); ok {
+		if err := validResponse.VisitCreateJournalMetadataJobResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -3875,32 +4018,53 @@ func (sh *strictHandler) OrganizeJournal(ctx *gin.Context, params OrganizeJourna
 	}
 }
 
-// PostOrganizeJournal operation middleware
-func (sh *strictHandler) PostOrganizeJournal(ctx *gin.Context, params PostOrganizeJournalParams) {
-	var request PostOrganizeJournalRequestObject
+// CancelJournalMetadataJob operation middleware
+func (sh *strictHandler) CancelJournalMetadataJob(ctx *gin.Context, taskID openapi_types.UUID, params CancelJournalMetadataJobParams) {
+	var request CancelJournalMetadataJobRequestObject
 
+	request.TaskID = taskID
 	request.Params = params
 
-	var body PostOrganizeJournalJSONRequestBody
-	if err := ctx.ShouldBindJSON(&body); err != nil {
-		sh.options.RequestErrorHandlerFunc(ctx, err)
-		return
-	}
-	request.Body = &body
-
 	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
-		return sh.ssi.PostOrganizeJournal(ctx, request.(PostOrganizeJournalRequestObject))
+		return sh.ssi.CancelJournalMetadataJob(ctx, request.(CancelJournalMetadataJobRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "PostOrganizeJournal")
+		handler = middleware(handler, "CancelJournalMetadataJob")
 	}
 
 	response, err := handler(ctx, request)
 
 	if err != nil {
 		sh.options.HandlerErrorFunc(ctx, err)
-	} else if validResponse, ok := response.(PostOrganizeJournalResponseObject); ok {
-		if err := validResponse.VisitPostOrganizeJournalResponse(ctx.Writer); err != nil {
+	} else if validResponse, ok := response.(CancelJournalMetadataJobResponseObject); ok {
+		if err := validResponse.VisitCancelJournalMetadataJobResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetJournalMetadataJob operation middleware
+func (sh *strictHandler) GetJournalMetadataJob(ctx *gin.Context, taskID openapi_types.UUID, params GetJournalMetadataJobParams) {
+	var request GetJournalMetadataJobRequestObject
+
+	request.TaskID = taskID
+	request.Params = params
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.GetJournalMetadataJob(ctx, request.(GetJournalMetadataJobRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetJournalMetadataJob")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(GetJournalMetadataJobResponseObject); ok {
+		if err := validResponse.VisitGetJournalMetadataJobResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -4202,6 +4366,33 @@ func (sh *strictHandler) RetryJournalVoiceOrganization(ctx *gin.Context, taskID 
 	}
 }
 
+// CancelJournalRecording operation middleware
+func (sh *strictHandler) CancelJournalRecording(ctx *gin.Context, recordingID openapi_types.UUID, params CancelJournalRecordingParams) {
+	var request CancelJournalRecordingRequestObject
+
+	request.RecordingID = recordingID
+	request.Params = params
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.CancelJournalRecording(ctx, request.(CancelJournalRecordingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelJournalRecording")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CancelJournalRecordingResponseObject); ok {
+		if err := validResponse.VisitCancelJournalRecordingResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetJournalRecording operation middleware
 func (sh *strictHandler) GetJournalRecording(ctx *gin.Context, recordingID openapi_types.UUID, params GetJournalRecordingParams) {
 	var request GetJournalRecordingRequestObject
@@ -4292,33 +4483,6 @@ func (sh *strictHandler) PreviewJournalRecording(ctx *gin.Context, recordingID o
 	}
 }
 
-// ProcessJournalRecording operation middleware
-func (sh *strictHandler) ProcessJournalRecording(ctx *gin.Context, recordingID openapi_types.UUID, params ProcessJournalRecordingParams) {
-	var request ProcessJournalRecordingRequestObject
-
-	request.RecordingID = recordingID
-	request.Params = params
-
-	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
-		return sh.ssi.ProcessJournalRecording(ctx, request.(ProcessJournalRecordingRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ProcessJournalRecording")
-	}
-
-	response, err := handler(ctx, request)
-
-	if err != nil {
-		sh.options.HandlerErrorFunc(ctx, err)
-	} else if validResponse, ok := response.(ProcessJournalRecordingResponseObject); ok {
-		if err := validResponse.VisitProcessJournalRecordingResponse(ctx.Writer); err != nil {
-			sh.options.ResponseErrorHandlerFunc(ctx, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
 // RetryJournalRecording operation middleware
 func (sh *strictHandler) RetryJournalRecording(ctx *gin.Context, recordingID openapi_types.UUID, params RetryJournalRecordingParams) {
 	var request RetryJournalRecordingRequestObject
@@ -4346,6 +4510,40 @@ func (sh *strictHandler) RetryJournalRecording(ctx *gin.Context, recordingID ope
 		sh.options.HandlerErrorFunc(ctx, err)
 	} else if validResponse, ok := response.(RetryJournalRecordingResponseObject); ok {
 		if err := validResponse.VisitRetryJournalRecordingResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AuthorizeJournalRecordingUpload operation middleware
+func (sh *strictHandler) AuthorizeJournalRecordingUpload(ctx *gin.Context, recordingID openapi_types.UUID, params AuthorizeJournalRecordingUploadParams) {
+	var request AuthorizeJournalRecordingUploadRequestObject
+
+	request.RecordingID = recordingID
+	request.Params = params
+
+	var body AuthorizeJournalRecordingUploadJSONRequestBody
+	if err := ctx.ShouldBindJSON(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AuthorizeJournalRecordingUpload(ctx, request.(AuthorizeJournalRecordingUploadRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AuthorizeJournalRecordingUpload")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AuthorizeJournalRecordingUploadResponseObject); ok {
+		if err := validResponse.VisitAuthorizeJournalRecordingUploadResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -4443,107 +4641,105 @@ func (sh *strictHandler) GetJournalWritingStyles(ctx *gin.Context, params GetJou
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"2MZdhz/mJLq9vP2/AAAA//8=",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

@@ -1,6 +1,6 @@
 # Durable final voice organization
 
-Final organization of a saved, closed live recording uses `journal-voice-organization-v1` over the canonical Journal HTTP API. Streaming ASR, live lightweight cleanup, identity resolution and explicit spoken editing commands keep their existing WebSocket path. Imported recording processing and disposable comparison previews keep their existing workflows.
+Final organization of a saved, closed live recording with a transcript uses `journal-voice-organization-v1` over the canonical Journal HTTP API. Streaming ASR, live lightweight cleanup, identity resolution and explicit spoken editing commands keep their existing WebSocket path. Completed recordings and imports can also use the file path below.
 
 The App saves a task ID, input SHA256 and bounded plan before submission. A plan contains the entire eligible recording, split at manual or non-text boundaries. The server validates the plan, freezes the published prompt policy and persists it before dispatch. Reads are owner-bound; creation and retry additionally require the managed subscription, cloud consent and enabled voice operation. Authenticated cancellation remains available after consent or entitlement ends and includes newer worker progress for that immutable task ID.
 
@@ -15,3 +15,11 @@ Long batches of complete, identity-confirmed prose can include up to 12 fragment
 Payloads and results expire 24 hours after creation. Maintenance and expired-task reads remove encrypted payloads, including failures and cancellations. Metadata tombstones expire seven days later. Owner erasure deletes the task rows; compare-and-swap updates cannot recreate erased or cancelled tasks. The task table is included in operational queue metrics and patrol.
 
 Verification uses an isolated MySQL instance, deterministic provider fixtures for logic, and explicitly enabled synthetic audio/text against the configured providers for capability checks. The loopback candidate uses an expiring operator grant and a cumulative cost ledger; it does not manufacture an Apple purchase or prove production deployment. Deployment and RC delivery remain separate authorized steps.
+
+## Metadata and recording files
+
+`POST /v1/journal/metadata-jobs` admits an owner-bound tags/books or title/scene task and returns 202. The GET operation reads the saved state and result. DELETE clears private content and fences replay. Both modes use the existing encrypted organization queue, with the published prompt revision pinned at submission. Consent withdrawal clears the affected rows in the consent transaction.
+
+The file path grants a recording-specific upload authorization through App Attest before transferring WAV bytes. Scope includes the owner, ID, byte count, SHA-256 and requested writing style. The shared gateway encrypts the spool, validates the actual bytes and enqueues the task. Its worker drives ASR and, when requested for a complete recording, final organization. GET has no provider side effects. Recovery queries a previously dispatched provider task ID before taking any further action. Interrupted draft generation keeps the original transcription available. Recording minutes use the existing voice allowance.
+
+The gateway and maintenance process use the same private recording volume and payload cipher. Enable `JOURNAL_RECORDING_ENABLED` on the Journal gateway and provision the existing environment-specific volume for file jobs. Terminal jobs release server audio. Private result material expires 24 hours after admission. Cleanup is repeated by the existing maintenance path and a consent withdrawal fences earlier upload authorizations. The client retains its original recording.

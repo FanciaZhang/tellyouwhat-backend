@@ -1,0 +1,83 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+
+	"github.com/tellyouwhat/backend/internal/costcontrol"
+)
+
+func recordingDraftPlan(job RecordingJob) OrganizationPlan {
+	var targets []PolishTarget
+	for _, item := range job.Result.Utterances {
+		source := SourceUtterance{
+			ID: item.ID, Text: item.Text, Speaker: job.ID + ":" + item.Speaker,
+			StartMilliseconds: item.StartMilliseconds, EndMilliseconds: item.EndMilliseconds, AcousticEmotion: item.AcousticEmotion,
+		}
+		targets = append(targets, PolishTarget{ID: item.ID, Style: "body", SourceText: item.Text,
+			SourceIDs: []string{item.ID}, Turns: []SourceUtterance{source}, SourceKeys: []string{item.ID}, CompleteSource: true})
+	}
+	return OrganizationPlan{Version: FinalOrganizationVersion, Metadata: &FinalOrganizationContext{},
+		Sections: []Snapshot{{WritingStyle: WritingStyle(job.draftStyle), Polish: &PolishRequest{Targets: targets}}}}
+}
+
+func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (RecordingJob, error) {
+	if job.State == RecordingDrafting {
+		// The prior process may have already sent the paid request.
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_interrupted")
+	}
+	plan := recordingDraftPlan(job)
+	if e.Rewriter == nil || plan.Validate() != nil {
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
+	}
+	work, err := (OrganizationState{}).Work(plan)
+	if err != nil {
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
+	}
+	job, err = e.Store.Advance(job.owner, job.ID, job.Revision, RecordingDrafting, job.Result, "")
+	if err != nil {
+		return job, err
+	}
+	result, callErr := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), work.Snapshot, 0)
+	if e.DraftUsage != nil {
+		e.DraftUsage(context.WithoutCancel(ctx), job.owner, job.ID, result)
+	}
+	if callErr != nil || result.FinalOrganization == nil || result.FinalOrganization.Version != FinalOrganizationVersion ||
+		len(result.FinalOrganization.Revisions) != 1 {
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
+	}
+	encoded, err := json.Marshal(result.FinalOrganization)
+	if err != nil || len(encoded) > 2<<20 {
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
+	}
+	return e.Store.publishDraft(job, encoded)
+}
+
+func (s *RecordingJobStore) publishDraft(job RecordingJob, draft []byte) (RecordingJob, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return job, err
+	}
+	defer unlock()
+	path, err := s.prefix(job.owner, job.ID)
+	if err != nil {
+		return job, err
+	}
+	current, err := s.read(path)
+	if err != nil {
+		return job, err
+	}
+	if current.Revision != job.Revision || current.State != RecordingDrafting {
+		return current, ErrConflict
+	}
+	if current.Expired(s.now()) {
+		return current, ErrConflict
+	}
+	current.State, current.Draft, current.UpdatedAt = RecordingCompleted, draft, s.now()
+	current.Revision++
+	if err := s.write(path, current); err != nil {
+		return current, err
+	}
+	return current, removeRecordingFile(filepath.Clean(path) + ".wav")
+}

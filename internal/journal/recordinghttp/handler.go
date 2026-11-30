@@ -32,11 +32,12 @@ func Route(r *http.Request) bool {
 }
 
 type Handler struct {
-	rewriter  voice.Rewriter
-	previews  recordingPreviewCache
-	executor  *voice.RecordingExecutor
-	now       func() time.Time
-	admission chan struct{}
+	uploadSecret []byte
+	rewriter     voice.Rewriter
+	previews     recordingPreviewCache
+	executor     *voice.RecordingExecutor
+	now          func() time.Time
+	admission    chan struct{}
 }
 
 func New(executor *voice.RecordingExecutor, rewriter voice.Rewriter, now func() time.Time) *Handler {
@@ -55,6 +56,10 @@ func (h *Handler) ForgetOwner(owner string) {
 
 // ServeAuthorized is called only after the transport authenticates the owner and body digest.
 func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner, digest string) {
+	h.serve(w, r, owner, digest, time.Time{}, "")
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest string, issued time.Time, style string) {
 	if owner == "" || !Route(r) || h.executor == nil || h.executor.Store == nil {
 		deny(w, 503, "recording_analysis_unavailable")
 		return
@@ -74,13 +79,15 @@ func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner,
 	_ = connection.SetReadDeadline(time.Now().Add(3 * time.Minute))
 	_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Minute))
 	defer func() { _ = connection.SetReadDeadline(time.Time{}); _ = connection.SetWriteDeadline(time.Time{}) }()
-	select {
-	case h.admission <- struct{}{}:
-		defer func() { <-h.admission }()
-	default:
-		w.Header().Set("Retry-After", "3")
-		deny(w, 429, "recording_busy")
-		return
+	if r.Method != http.MethodGet {
+		select {
+		case h.admission <- struct{}{}:
+			defer func() { <-h.admission }()
+		default:
+			w.Header().Set("Retry-After", "3")
+			deny(w, 429, "recording_busy")
+			return
+		}
 	}
 	if len(parts) == 2 && parts[1] == "preview" {
 		h.preview(w, r, owner, id)
@@ -122,7 +129,11 @@ func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner,
 		if digest != "" {
 			input = &digestReader{Reader: body, expected: digest, hash: sha256.New()}
 		}
-		job, err = h.executor.Store.Upload(r.Context(), owner, id, input)
+		if issued.IsZero() {
+			job, err = h.executor.Store.Upload(r.Context(), owner, id, input)
+		} else {
+			job, err = h.executor.Store.UploadAuthorized(r.Context(), owner, id, input, issued, style)
+		}
 	case http.MethodGet, http.MethodPost:
 		// Process and status requests have no document/audio body.
 		if r.Body != nil && retryRevision == 0 {
@@ -134,7 +145,7 @@ func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner,
 			}
 		}
 		job, err = h.executor.Store.Get(owner, id)
-		if err == nil && (h.now().Sub(job.UpdatedAt) >= 24*time.Hour || job.ErrorCode == "analysis_result_expired") {
+		if err == nil && (job.Expired(h.now())) {
 			deny(w, 410, "analysis_result_expired")
 			return
 		}
@@ -170,16 +181,19 @@ func (h *Handler) ServeAuthorized(w http.ResponseWriter, r *http.Request, owner,
 		return
 	}
 	// Duplicate PUT requests must not expose expired cached content either.
-	if h.now().Sub(job.UpdatedAt) >= 24*time.Hour || job.ErrorCode == "analysis_result_expired" {
+	if job.Expired(h.now()) {
 		deny(w, 410, "analysis_result_expired")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Journal-Recording-Protocol", voice.RecordingAnalysisVersion)
-	if job.State != voice.RecordingCompleted && job.State != voice.RecordingFailed {
+	if job.State != voice.RecordingCompleted && job.State != voice.RecordingFailed && job.State != voice.RecordingCancelled {
 		w.WriteHeader(http.StatusAccepted)
 	} else {
 		w.WriteHeader(http.StatusOK)
+	}
+	if r.Method == http.MethodPut {
+		job.Result, job.Draft = nil, nil
 	}
 	_ = json.NewEncoder(w).Encode(job)
 }

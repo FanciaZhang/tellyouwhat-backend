@@ -61,7 +61,10 @@ func strictGinContext(ctx context.Context) *gin.Context {
 
 func apiRequestContext(ctx context.Context) context.Context {
 	// Database cancellation can outlive Gin's pooled request wrapper.
-	return strictGinContext(ctx).Request.Context()
+	if request, ok := ctx.(*gin.Context); ok {
+		return request.Request.Context()
+	}
+	return ctx
 }
 
 func (server *Server) apiAuthenticate(ctx context.Context, requestID uuid.UUID) (Principal, *apiFailure) {

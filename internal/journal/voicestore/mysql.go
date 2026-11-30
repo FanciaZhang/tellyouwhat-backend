@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
+	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 )
 
@@ -36,7 +37,7 @@ func (s Store) encode(job voice.OrganizationJob) ([]byte, []byte, error) {
 }
 
 func (s Store) Create(ctx context.Context, job voice.OrganizationJob) (voice.OrganizationJob, error) {
-	if job.Revision != 1 || !(job.State == "queued" && job.Plan != nil || job.State == "cancelled" && job.Plan == nil) {
+	if job.Revision != 1 || !(job.State == "queued" && (job.Plan != nil || job.MetadataInput != nil) || job.State == "cancelled" && job.Plan == nil && job.MetadataInput == nil) {
 		return voice.OrganizationJob{}, voice.ErrInvalid
 	}
 	encrypted, nonce, err := s.encode(job)
@@ -53,13 +54,24 @@ func (s Store) Create(ctx context.Context, job voice.OrganizationJob) (voice.Org
 	if err = tx.QueryRowContext(ctx, `SELECT key_id FROM app_attest_keys WHERE app_id='journal' AND key_id=? FOR UPDATE`, job.OwnerID).Scan(&owner); err != nil {
 		return voice.OrganizationJob{}, err
 	}
+	if job.State == "queued" {
+		var granted bool
+		err = tx.QueryRowContext(ctx, `SELECT granted FROM privacy_consents WHERE app_id='journal' AND key_id=? AND scope=? AND document_version=? FOR UPDATE`,
+			job.OwnerID, privacy.ManagedAIScope, privacy.JournalCloudAIDocumentVersion).Scan(&granted)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !granted {
+			return voice.OrganizationJob{}, privacy.ErrInvalidConsent
+		}
+		if err != nil {
+			return voice.OrganizationJob{}, err
+		}
+	}
 	var exists int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_voice_organization_jobs WHERE owner_key_id=? AND request_id=?`, job.OwnerID, job.ID).Scan(&exists); err != nil {
 		return voice.OrganizationJob{}, err
 	}
 	if exists == 0 && job.State == "queued" {
 		var active int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_voice_organization_jobs WHERE owner_key_id=? AND state IN ('queued','running') AND expires_at>?`, job.OwnerID, job.CreatedAt).Scan(&active); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_voice_organization_jobs WHERE owner_key_id=? AND metadata=? AND state IN ('queued','running') AND expires_at>?`, job.OwnerID, job.Metadata, job.CreatedAt).Scan(&active); err != nil {
 			return voice.OrganizationJob{}, err
 		}
 		if active >= 4 {
@@ -67,8 +79,8 @@ func (s Store) Create(ctx context.Context, job voice.OrganizationJob) (voice.Org
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO journal_voice_organization_jobs
-      (owner_key_id,request_id,request_digest,revision,state,created_at,expires_at,available_at,has_payload,ciphertext,nonce)
-      VALUES (?,?,?,1,?,?,?,?,true,?,?)`, job.OwnerID, job.ID, job.Digest, job.State, job.CreatedAt, job.ExpiresAt, job.AvailableAt, encrypted, nonce)
+      (owner_key_id,request_id,request_digest,revision,state,created_at,expires_at,available_at,metadata,has_payload,ciphertext,nonce)
+      VALUES (?,?,?,1,?,?,?,?,?,?,?,?)`, job.OwnerID, job.ID, job.Digest, job.State, job.CreatedAt, job.ExpiresAt, job.AvailableAt, job.Metadata, job.State == "queued", encrypted, nonce)
 	if err == nil {
 		if err = tx.Commit(); err != nil {
 			return voice.OrganizationJob{}, err
@@ -81,7 +93,7 @@ func (s Store) Create(ctx context.Context, job voice.OrganizationJob) (voice.Org
 	}
 	_ = tx.Rollback()
 	existing, err := s.Get(ctx, job.OwnerID, job.ID)
-	if err == nil && existing.Digest != job.Digest {
+	if err == nil && (existing.Digest != job.Digest || existing.Metadata != job.Metadata) {
 		return voice.OrganizationJob{}, voice.ErrOrganizationConflict
 	}
 	return existing, err
@@ -90,7 +102,7 @@ func (s Store) Create(ctx context.Context, job voice.OrganizationJob) (voice.Org
 func (s Store) Get(ctx context.Context, owner, id string) (voice.OrganizationJob, error) {
 	var job voice.OrganizationJob
 	var encrypted, nonce []byte
-	err := s.Database.QueryRowContext(ctx, `SELECT request_digest,revision,state,created_at,expires_at,available_at,lease_until,ciphertext,nonce FROM journal_voice_organization_jobs WHERE owner_key_id=? AND request_id=?`, owner, id).Scan(&job.Digest, &job.Revision, &job.State, &job.CreatedAt, &job.ExpiresAt, &job.AvailableAt, new(sql.NullTime), &encrypted, &nonce)
+	err := s.Database.QueryRowContext(ctx, `SELECT request_digest,revision,state,created_at,expires_at,available_at,lease_until,metadata,ciphertext,nonce FROM journal_voice_organization_jobs WHERE owner_key_id=? AND request_id=?`, owner, id).Scan(&job.Digest, &job.Revision, &job.State, &job.CreatedAt, &job.ExpiresAt, &job.AvailableAt, new(sql.NullTime), &job.Metadata, &encrypted, &nonce)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job, voice.ErrOrganizationNotFound
 	}
@@ -99,7 +111,7 @@ func (s Store) Get(ctx context.Context, owner, id string) (voice.OrganizationJob
 	}
 	job.ID, job.OwnerID = id, owner
 	if len(encrypted) == 0 {
-		if job.State != "expired" {
+		if job.State != "expired" && job.State != "cancelled" {
 			return voice.OrganizationJob{}, voice.ErrOrganizationConflict
 		}
 		return job, nil
@@ -110,7 +122,7 @@ func (s Store) Get(ctx context.Context, owner, id string) (voice.OrganizationJob
 	}
 	var decoded voice.OrganizationJob
 	if json.Unmarshal(data, &decoded) != nil || decoded.ID != id || decoded.OwnerID != owner || decoded.Principal.AppID != "journal" ||
-		decoded.Principal.KeyID != owner || decoded.Revision != job.Revision || decoded.State != job.State || decoded.Digest != job.Digest {
+		decoded.Principal.KeyID != owner || decoded.Revision != job.Revision || decoded.State != job.State || decoded.Digest != job.Digest || decoded.Metadata != job.Metadata {
 		return voice.OrganizationJob{}, voice.ErrOrganizationConflict
 	}
 	return decoded, nil
@@ -128,7 +140,7 @@ func (s Store) Save(ctx context.Context, job voice.OrganizationJob, previous uin
 	if !job.LeaseUntil.IsZero() {
 		lease = job.LeaseUntil
 	}
-	hasPayload := job.Plan != nil || len(job.Progress.Results) > 0 || len(job.Progress.Paragraphs) > 0
+	hasPayload := job.Plan != nil || job.MetadataInput != nil || job.MetadataResult != nil || len(job.Progress.Results) > 0 || len(job.Progress.Paragraphs) > 0
 	result, err := s.Database.ExecContext(ctx, `UPDATE journal_voice_organization_jobs SET revision=?,state=?,available_at=?,lease_until=?,has_payload=?,ciphertext=?,nonce=? WHERE owner_key_id=? AND request_id=? AND revision=? AND request_digest=?`, job.Revision, job.State, job.AvailableAt, lease, hasPayload, encrypted, nonce, job.OwnerID, job.ID, previous, job.Digest)
 	if err != nil {
 		return err
@@ -172,7 +184,7 @@ func (s Store) ForgetOwner(ctx context.Context, owner string) error {
 }
 
 func (s Store) Ready(ctx context.Context) error {
-	rows, err := s.Database.QueryContext(ctx, `SELECT owner_key_id,request_id,request_digest,revision,state,available_at,expires_at,lease_until,has_payload,ciphertext,nonce FROM journal_voice_organization_jobs LIMIT 0`)
+	rows, err := s.Database.QueryContext(ctx, `SELECT owner_key_id,request_id,request_digest,revision,state,available_at,expires_at,lease_until,metadata,has_payload,ciphertext,nonce FROM journal_voice_organization_jobs LIMIT 0`)
 	if err != nil {
 		return err
 	}

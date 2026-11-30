@@ -311,6 +311,9 @@ func New(dependencies Dependencies) *Server {
 	if server.now == nil {
 		server.now = time.Now
 	}
+	if server.journalVoiceOrganizations != nil {
+		server.journalVoiceOrganizations.ExecuteMetadata = server.executeMetadata
+	}
 	server.handler = server.newHTTPRouter()
 	return server
 }

@@ -93,6 +93,7 @@ func TestJournalOrganizeUsesServerOwnedOperationAndReturnsTagsAndBooks(t *testin
 		InputTokens: 120, OutputTokens: 30,
 	}}
 	server := New(Dependencies{
+		JournalVoiceOrganizations: testMetadataService(),
 		App: appregistry.App{
 			ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"},
 			TeamID: "TEAM", BundleID: "cn.tellyouwhat.journalapp",
@@ -106,8 +107,7 @@ func TestJournalOrganizeUsesServerOwnedOperationAndReturnsTagsAndBooks(t *testin
 		Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"今天去了西湖","existingTags":[],"rejectedTagNames":[],"books":[{"id":"8d43cd74-5652-4412-b097-303f563e673a","name":"杭州","description":"城市生活","containsEntry":false}]}`
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
+	response := testMetadataRequest(t, server, "organization", body, true)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"name":"西湖"`) ||
 		!strings.Contains(response.Body.String(), `"bookID":"8d43cd74-5652-4412-b097-303f563e673a"`) ||
 		!strings.Contains(response.Body.String(), `"dailyTokensRemaining"`) {
@@ -123,16 +123,16 @@ func TestJournalOrganizeRejectsMissingConsentBeforeProviderCall(t *testing.T) {
 	limiter := quotaapi.NewMemoryLimiter(quotaapi.Limits{DailyTokensPerTransaction: 1_000_000, MonthlyTokensPerTransaction: 2_000_000})
 	organizer := &fakeJournalOrganizer{}
 	server := New(Dependencies{
-		App:           appregistry.App{ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"}, TeamID: "TEAM", BundleID: "journal.bundle", ManagedAIProductID: "journal.ai.monthly", AllowedOperationPrefix: "journal."},
-		Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: true},
+		JournalVoiceOrganizations: testMetadataService(),
+		App:                       appregistry.App{ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"}, TeamID: "TEAM", BundleID: "journal.bundle", ManagedAIProductID: "journal.ai.monthly", AllowedOperationPrefix: "journal."},
+		Authenticator:             fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: true},
 		Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), Media: newFakeMediaAuthorizer(),
 		JournalOrganizer: organizer, JournalAnalysisVersion: "journal-organize-test",
 		Consent: fakeConsentGate{granted: false}, RequiredConsentScopes: []string{privacy.ManagedAIScope},
 		Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"正文","existingTags":[],"rejectedTagNames":[],"books":[]}`
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
+	response := testMetadataRequest(t, server, "organization", body, true)
 	if response.Code != http.StatusForbidden || organizer.calls != 0 {
 		t.Fatalf("consent was not enforced: %d %s calls=%d", response.Code, response.Body.String(), organizer.calls)
 	}
@@ -147,6 +147,7 @@ func TestJournalOrganizeRejectsIdempotentReplayBeforeSecondProviderCall(t *testi
 		Value: journalcontracts.ModelResult{}, InputTokens: 20, OutputTokens: 5,
 	}}
 	server := New(Dependencies{
+		JournalVoiceOrganizations: testMetadataService(),
 		App: appregistry.App{
 			ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"},
 			TeamID: "TEAM", BundleID: "cn.tellyouwhat.journalapp",
@@ -159,11 +160,9 @@ func TestJournalOrganizeRejectsIdempotentReplayBeforeSecondProviderCall(t *testi
 		Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"正文","existingTags":[],"rejectedTagNames":[],"books":[]}`
-	first := httptest.NewRecorder()
-	server.Router().ServeHTTP(first, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
-	second := httptest.NewRecorder()
-	server.Router().ServeHTTP(second, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
-	if first.Code != http.StatusOK || second.Code != http.StatusConflict || organizer.calls != 1 {
+	first := testMetadataRequest(t, server, "organization", body, true)
+	second := testMetadataRequest(t, server, "organization", body, true)
+	if first.Code != http.StatusOK || second.Code != http.StatusOK || organizer.calls != 1 {
 		t.Fatalf("journal request was not idempotently committed: first=%d second=%d calls=%d body=%s", first.Code, second.Code, organizer.calls, second.Body.String())
 	}
 }
@@ -180,6 +179,7 @@ func TestJournalOrganizeReturnsResultWhenQuotaSnapshotIsUnavailable(t *testing.T
 		InputTokens: 20, OutputTokens: 5,
 	}}
 	server := New(Dependencies{
+		JournalVoiceOrganizations: testMetadataService(),
 		App: appregistry.App{
 			ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"},
 			TeamID: "TEAM", BundleID: "cn.tellyouwhat.journalapp",
@@ -192,8 +192,7 @@ func TestJournalOrganizeReturnsResultWhenQuotaSnapshotIsUnavailable(t *testing.T
 		Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"正文","existingTags":[],"rejectedTagNames":[],"books":[]}`
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
+	response := testMetadataRequest(t, server, "organization", body, true)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"name":"西湖"`) ||
 		!strings.Contains(response.Body.String(), `"available":false`) {
 		t.Fatalf("successful model result was discarded after quota snapshot failure: %d %s", response.Code, response.Body.String())
@@ -208,6 +207,7 @@ func TestJournalOrganizeRetainsMeteredQuotaWhenProviderResultFails(t *testing.T)
 		err:    journalprovider.ErrInvalidResult,
 	}
 	server := New(Dependencies{
+		JournalVoiceOrganizations: testMetadataService(),
 		App: appregistry.App{
 			ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"},
 			TeamID: "TEAM", BundleID: "cn.tellyouwhat.journalapp",
@@ -220,9 +220,8 @@ func TestJournalOrganizeRetainsMeteredQuotaWhenProviderResultFails(t *testing.T)
 		Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"正文","existingTags":[],"rejectedTagNames":[],"books":[]}`
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
-	if response.Code != http.StatusBadGateway || lease.actualTokens != 25 {
+	response := testMetadataRequest(t, server, "organization", body, true)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"uncertain"`) || lease.actualTokens != 25 {
 		t.Fatalf("status=%d quota=%d body=%s", response.Code, lease.actualTokens, response.Body.String())
 	}
 }
@@ -231,6 +230,7 @@ func TestJournalStrictRouterRejectsUnknownRequestFields(t *testing.T) {
 	t.Parallel()
 	organizer := &fakeJournalOrganizer{}
 	server := New(Dependencies{
+		JournalVoiceOrganizations: testMetadataService(),
 		App: appregistry.App{
 			ID: appregistry.Journal, DisplayName: "告你手记", Hosts: []string{"api.journal.test"},
 			TeamID: "TEAM", BundleID: "cn.tellyouwhat.journalapp",
@@ -239,8 +239,7 @@ func TestJournalStrictRouterRejectsUnknownRequestFields(t *testing.T) {
 		JournalOrganizer: organizer,
 	})
 	body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"周末","body":"正文","existingTags":[],"rejectedTagNames":[],"books":[],"unexpected":true}`
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/organization", body))
+	response := testMetadataRequest(t, server, "organization", body, true)
 	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), `"code":"contract_violation"`) || organizer.calls != 0 {
 		t.Fatalf("unknown field reached Journal handler: %d %s calls=%d", response.Code, response.Body.String(), organizer.calls)
 	}
@@ -1484,13 +1483,13 @@ func TestJournalPostOrganizationEndpointIsTypedAndRetainsConsentGate(t *testing.
 		limiter := quotaapi.NewMemoryLimiter(quotaapi.Limits{DailyTokensPerTransaction: 1000000, MonthlyTokensPerTransaction: 2000000})
 		organizer := &fakeJournalOrganizer{result: journalprovider.Result{InputTokens: 10, OutputTokens: 5}}
 		server := New(Dependencies{
-			App:           appregistry.App{ID: appregistry.Journal, DisplayName: "Journal", Hosts: []string{"api.journal.test"}, TeamID: "TEAM", BundleID: "journal.bundle", ManagedAIProductID: "journal.ai.monthly", AllowedOperationPrefix: "journal."},
-			Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: true}, Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), Media: newFakeMediaAuthorizer(), JournalOrganizer: organizer, JournalAnalysisVersion: "test",
+			JournalVoiceOrganizations: testMetadataService(),
+			App:                       appregistry.App{ID: appregistry.Journal, DisplayName: "Journal", Hosts: []string{"api.journal.test"}, TeamID: "TEAM", BundleID: "journal.bundle", ManagedAIProductID: "journal.ai.monthly", AllowedOperationPrefix: "journal."},
+			Authenticator:             fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: true}, Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), Media: newFakeMediaAuthorizer(), JournalOrganizer: organizer, JournalAnalysisVersion: "test",
 			Consent: fakeConsentGate{granted: consent}, RequiredConsentScopes: []string{privacy.ManagedAIScope}, Privacy: &fakePrivacyManager{}, Readiness: ReadinessFunc(func(context.Context) error { return nil }),
 		})
 		body := `{"requestID":"19be2f9e-bd92-4699-b561-e3816092114c","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"河边","body":"小狗在河边散步。","generateTitle":true,"illustrationSuggestionsEnabled":true}`
-		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/post-organization", body))
+		response := testMetadataRequest(t, server, "postOrganization", body, true)
 		if !consent {
 			if response.Code != 403 || organizer.calls != 0 {
 				t.Fatalf("consent bypass: %d", response.Code)
@@ -1501,8 +1500,7 @@ func TestJournalPostOrganizationEndpointIsTypedAndRetainsConsentGate(t *testing.
 			t.Fatalf("mixed scene response: %d %s", response.Code, response.Body)
 		}
 		for _, field := range []string{`"prompt":"override"`, `"model":"override"`, `"books":[]`} {
-			response = httptest.NewRecorder()
-			server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/post-organization", strings.TrimSuffix(body, "}")+","+field+"}"))
+			response = testMetadataRequest(t, server, "postOrganization", strings.TrimSuffix(body, "}")+","+field+"}", false)
 			if response.Code != 422 || organizer.calls != 1 {
 				t.Fatalf("accepted unrelated field %s: %d", field, response.Code)
 			}

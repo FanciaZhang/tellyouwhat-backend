@@ -39,9 +39,9 @@ struct JournalAPITransportTests {
         let transport = JournalAPITransport { request in
             await recorder.record(request)
             return JournalAPIHTTPResponse(
-                statusCode: 200,
+                statusCode: 202,
                 headers: [.init(name: "Content-Type", value: "application/json")],
-                body: .data(Data(#"{"requestID":"\#(requestID.uuidString.lowercased())","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","analysisVersion":"journal-organize-v1","tags":[],"existingBookRecommendations":[],"newBookSuggestions":[],"quota":{"dailyTokensRemaining":1,"monthlyTokensRemaining":1,"available":true}}"#.utf8))
+                body: .data(Data(#"{"id":"\#(requestID.uuidString.lowercased())","state":"queued","expiresAt":"2026-12-01T00:00:00Z"}"#.utf8))
             )
         }
         let client = Client(
@@ -53,15 +53,15 @@ struct JournalAPITransportTests {
             from: Data(#"{"requestID":"\#(requestID.uuidString.lowercased())","contractVersion":"journal-organize-v1","contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"今天","body":"记录正文","existingTags":[],"rejectedTagNames":[],"books":[]}"#.utf8)
         )
 
-        _ = try await client.organizeJournal(
+        _ = try await client.createJournalMetadataJob(
             headers: .init(xTellyouwhatRequestID: requestID.uuidString.lowercased()),
-            body: .json(input)
+            body: .json(.init(organization: input))
         )
 
         let request = try #require(await recorder.request)
-        #expect(request.operationID == Operations.OrganizeJournal.id)
+        #expect(request.operationID == Operations.CreateJournalMetadataJob.id)
         #expect(request.method == "POST")
-        #expect(request.path == "/v1/journal/organization")
+        #expect(request.path == "/v1/journal/metadata-jobs")
         #expect(request.header(named: "X-Tellyouwhat-Request-ID") == requestID.uuidString.lowercased())
         #expect(!request.body.isEmpty)
     }
@@ -95,15 +95,17 @@ struct JournalAPITransportTests {
         let recorder = RequestRecorder()
         let client = Client(serverURL: URL(string: "https://api.journal.example")!, transport: JournalAPITransport { request in
             await recorder.record(request)
-            return .init(statusCode: 200, headers: [.init(name: "Content-Type", value: "application/json")],
-                body: .data(Data(#"{"requestID":"\#(id)","contentHash":"\#(hash)","analysisVersion":"test","quota":{"dailyTokensRemaining":1,"monthlyTokensRemaining":1,"available":true}}"#.utf8)))
+            return .init(statusCode: 202, headers: [.init(name: "Content-Type", value: "application/json")],
+                body: .data(Data(#"{"id":"\#(id)","state":"queued","expiresAt":"2026-12-01T00:00:00Z"}"#.utf8)))
         })
-        _ = try await client.postOrganizeJournal(headers: .init(xTellyouwhatRequestID: id),
-            body: .json(.init(requestID: id, contentHash: hash, title: "河边", body: "小狗在河边散步。", generateTitle: true, illustrationSuggestionsEnabled: true)))
+        _ = try await client.createJournalMetadataJob(headers: .init(xTellyouwhatRequestID: id),
+            body: .json(.init(postOrganization: .init(requestID: id, contentHash: hash, title: "河边", body: "小狗在河边散步。",
+                generateTitle: true, illustrationSuggestionsEnabled: true))))
         let request = try #require(await recorder.request)
         let body = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
-        #expect(request.path == "/v1/journal/post-organization")
-        #expect(Set(body.keys) == ["requestID", "contentHash", "title", "body", "generateTitle", "illustrationSuggestionsEnabled"])
+        #expect(request.path == "/v1/journal/metadata-jobs")
+        let input = try #require(body["postOrganization"] as? [String: Any])
+        #expect(Set(input.keys) == ["requestID", "contentHash", "title", "body", "generateTitle", "illustrationSuggestionsEnabled"])
     }
 
     @Test("generated activation request has no compatibility body")

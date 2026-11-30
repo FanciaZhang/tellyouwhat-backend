@@ -467,6 +467,35 @@ paths:
             Cache-Control: {schema: {type: string}, required: true}
         default:
           "$ref": "#/components/responses/Error"
+  "/v1/journal/voice/recordings/{recordingID}/upload-authorization":
+    post:
+      operationId: authorizeJournalRecordingUpload
+      tags: [Journal]
+      security:
+        - AppAttestKeyID: []
+          AppAttestAssertion: []
+          AppAttestNonce: []
+          AppAttestTimestamp: []
+          AppAttestRequestID: []
+      parameters:
+        - $ref: '#/components/parameters/RequestIDHeader'
+        - name: recordingID
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RecordingUploadRequest'}
+      responses:
+        '200':
+          description: Authorization restricted to this recording and these bytes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingUploadAuthorization'}
+        default:
+          $ref: '#/components/responses/Error'
   "/v1/journal/voice/recordings/{recordingID}":
     put:
       operationId: uploadJournalRecording
@@ -489,6 +518,10 @@ paths:
           required: true
           description: SHA-256 of WAV bytes; also used as the App Attest canonical body digest and verified while streaming.
           schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        - name: X-Journal-Recording-Upload-Token
+          in: header
+          required: false
+          schema: {type: string, maxLength: 4096}
       requestBody:
         required: true
         content:
@@ -536,11 +569,9 @@ paths:
               schema: {"$ref": "#/components/schemas/RecordingTask"}
         default:
           "$ref": "#/components/responses/Error"
-  "/v1/journal/voice/recordings/{recordingID}/process":
-    post:
-      operationId: processJournalRecording
+    delete:
+      operationId: cancelJournalRecording
       tags: [Journal]
-      summary: Authenticated whole-recording processing; see docs/journal/recording-analysis-validation.md.
       security:
         - AppAttestKeyID: []
           AppAttestAssertion: []
@@ -548,24 +579,16 @@ paths:
           AppAttestTimestamp: []
           AppAttestRequestID: []
       parameters:
-        - "$ref": "#/components/parameters/RequestIDHeader"
+        - $ref: '#/components/parameters/RequestIDHeader'
         - name: recordingID
           in: path
           required: true
           schema: {type: string, format: uuid}
       responses:
-        '200':
-          description: Recording task or validated preview.
-          content:
-            application/json:
-              schema: {"$ref": "#/components/schemas/RecordingTask"}
-        '202':
-          description: Recording uploaded or processing.
-          content:
-            application/json:
-              schema: {"$ref": "#/components/schemas/RecordingTask"}
+        '204':
+          description: Private temporary recording content cleared.
         default:
-          "$ref": "#/components/responses/Error"
+          $ref: '#/components/responses/Error'
   "/v1/journal/voice/recordings/{recordingID}/retry":
     post:
       operationId: retryJournalRecording
@@ -679,56 +702,10 @@ paths:
           description: WebSocket upgrade accepted.
         default:
           "$ref": "#/components/responses/Error"
-  "/v1/journal/organization":
+  "/v1/journal/metadata-jobs":
     post:
-      operationId: organizeJournal
-      tags:
-        - Journal
-        - AI
-      security:
-        - AppAttestKeyID: []
-          AppAttestAssertion: []
-          AppAttestNonce: []
-          AppAttestTimestamp: []
-          AppAttestRequestID: []
-      parameters:
-        - "$ref": "#/components/parameters/RequestIDHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              "$ref": "#/components/schemas/OrganizeRequest"
-      responses:
-        '200':
-          description: A validated set of tags and book suggestions.
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/OrganizeResponse"
-        '401':
-          "$ref": "#/components/responses/Unauthorized"
-        '403':
-          "$ref": "#/components/responses/Forbidden"
-        '409':
-          "$ref": "#/components/responses/Conflict"
-        '413':
-          "$ref": "#/components/responses/PayloadTooLarge"
-        '422':
-          "$ref": "#/components/responses/UnprocessableEntity"
-        '429':
-          "$ref": "#/components/responses/TooManyRequests"
-        '502':
-          "$ref": "#/components/responses/BadGateway"
-        '503':
-          "$ref": "#/components/responses/ServiceUnavailable"
-        default:
-          "$ref": "#/components/responses/Error"
-  "/v1/journal/post-organization":
-    post:
-      operationId: postOrganizeJournal
+      operationId: createJournalMetadataJob
       tags: [Journal, AI]
-      summary: Derive title and illustration advice from the completed manuscript in one AI call.
       security:
         - AppAttestKeyID: []
           AppAttestAssertion: []
@@ -736,20 +713,67 @@ paths:
           AppAttestTimestamp: []
           AppAttestRequestID: []
       parameters:
-        - "$ref": "#/components/parameters/RequestIDHeader"
+        - $ref: "#/components/parameters/RequestIDHeader"
       requestBody:
         required: true
         content:
           application/json:
-            schema: {"$ref": "#/components/schemas/PostOrganizationRequest"}
+            schema: {$ref: '#/components/schemas/MetadataJobRequest'}
       responses:
-        '200':
-          description: Derived metadata only; the manuscript remains unchanged.
+        '202':
+          description: Durable metadata task.
           content:
             application/json:
-              schema: {"$ref": "#/components/schemas/PostOrganizationResponse"}
+              schema: {$ref: '#/components/schemas/MetadataJob'}
         default:
-          "$ref": "#/components/responses/Error"
+          $ref: "#/components/responses/Error"
+  "/v1/journal/metadata-jobs/{taskID}":
+    get:
+      operationId: getJournalMetadataJob
+      tags: [Journal, AI]
+      security:
+        - AppAttestKeyID: []
+          AppAttestAssertion: []
+          AppAttestNonce: []
+          AppAttestTimestamp: []
+          AppAttestRequestID: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIDHeader"
+        - name: taskID
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Durable metadata task.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MetadataJob'}
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: cancelJournalMetadataJob
+      tags: [Journal, AI]
+      security:
+        - AppAttestKeyID: []
+          AppAttestAssertion: []
+          AppAttestNonce: []
+          AppAttestTimestamp: []
+          AppAttestRequestID: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIDHeader"
+        - name: taskID
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Durable metadata task.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MetadataJob'}
+        default:
+          $ref: "#/components/responses/Error"
   "/v1/journal/illustrations":
     post:
       operationId: createJournalIllustration
@@ -1267,6 +1291,24 @@ components:
       required: [revision]
       properties:
         revision: {type: integer, format: int64, minimum: 1}
+    MetadataJobRequest:
+      type: object
+      additionalProperties: false
+      description: Exactly one metadata operation.
+      properties:
+        organization: {$ref: '#/components/schemas/OrganizeRequest'}
+        postOrganization: {$ref: '#/components/schemas/PostOrganizationRequest'}
+    MetadataJob:
+      type: object
+      additionalProperties: false
+      required: [id, state, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, enum: [queued, running, succeeded, failed, uncertain, cancelled, expired]}
+        expiresAt: {type: string, format: date-time}
+        organization: {$ref: '#/components/schemas/OrganizeResponse'}
+        postOrganization: {$ref: '#/components/schemas/PostOrganizationResponse'}
+        problem: {type: string, maxLength: 128}
     VoiceOrganizationTask:
       type: object
       additionalProperties: false
@@ -1294,6 +1336,21 @@ components:
     ReadAloudAllowance: {"type": "object", "additionalProperties": false, "required": ["purpose", "limit", "used", "reserved", "remaining", "periodEnd"], "properties": {"purpose": {"type": "string", "enum": ["journal", "preview"]}, "limit": {"type": "integer", "minimum": 0}, "used": {"type": "integer", "minimum": 0}, "reserved": {"type": "integer", "minimum": 0}, "remaining": {"type": "integer", "minimum": 0}, "periodEnd": {"type": "string", "format": "date-time"}}}
     ReadAloudVoice: {"type": "object", "additionalProperties": false, "required": ["id", "name", "description", "languages", "styles", "dialects", "supportsPitch", "revision"], "properties": {"id": {"type": "string", "maxLength": 128}, "name": {"type": "string", "maxLength": 80}, "description": {"type": "string", "maxLength": 500}, "languages": {"type": "array", "items": {"type": "string"}}, "styles": {"type": "array", "items": {"type": "string"}}, "dialects": {"type": "array", "items": {"type": "string"}}, "supportsPitch": {"type": "boolean"}, "previewURL": {"type": "string", "maxLength": 2048}, "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
     ReadAloudCatalog: {"type": "object", "additionalProperties": false, "required": ["version", "defaultVoiceID", "maxAgeSeconds", "voices"], "properties": {"version": {"type": "string", "maxLength": 36}, "defaultVoiceID": {"type": "string", "maxLength": 128}, "maxAgeSeconds": {"type": "integer", "minimum": 60, "maximum": 86400}, "voices": {"type": "array", "minItems": 1, "maxItems": 5000, "items": {"$ref": "#/components/schemas/ReadAloudVoice"}}}}
+    RecordingUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [audioHash, sizeBytes]
+      properties:
+        audioHash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        sizeBytes: {type: integer, format: int64, minimum: 76, maximum: 115200044}
+        writingStyle: {type: string, maxLength: 64, description: Optional style for organizing an entire new recording.}
+    RecordingUploadAuthorization:
+      type: object
+      additionalProperties: false
+      required: [token, expiresAt]
+      properties:
+        token: {type: string, maxLength: 4096}
+        expiresAt: {type: string, format: date-time}
     RecordingTask:
       type: object
       required: [id, providerTaskID, audioHash, milliseconds, state, revision, updatedAt]
@@ -1301,12 +1358,13 @@ components:
         id: {type: string, format: uuid}
         providerTaskID: {type: string, format: uuid}
         audioHash: {type: string, pattern: '^[0-9a-f]{64}$'}
-        milliseconds: {type: integer, minimum: 1, maximum: 1800000}
-        state: {type: string, enum: [uploaded, submitting, processing, completed, failed]}
+        milliseconds: {type: integer, minimum: 0, maximum: 1800000}
+        state: {type: string, enum: [uploaded, submitting, processing, organizing, drafting, completed, failed, cancelled]}
         revision: {type: integer, minimum: 1}
         updatedAt: {type: string, format: date-time}
         errorCode: {type: string}
         result: {"$ref": "#/components/schemas/RecordingAnalysis"}
+        draft: {type: string, format: byte, description: Encoded final organization anchored to the recording's source utterance IDs.}
     RecordingAnalysis:
       type: object
       required: [taskID, version, milliseconds, text, utterances]

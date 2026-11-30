@@ -24,74 +24,31 @@ func journalErrorResponse(failure *apiFailure) journalhttpapi.ErrorResponse {
 	}}
 }
 
-func (server *Server) OrganizeJournal(ctx context.Context, request journalhttpapi.OrganizeJournalRequestObject) (journalhttpapi.OrganizeJournalResponseObject, error) {
-	requestID := request.Params.XTellyouwhatRequestID
-	input, failure := journalOrganizeRequest(request.Body, requestID)
-	if failure != nil {
-		return journalhttpapi.OrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(failure), StatusCode: failure.status}, nil
-	}
-	response, failure := server.executeJournalAnalysis(ctx, input, requestID)
-	if failure != nil {
-		return journalhttpapi.OrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(failure), StatusCode: failure.status}, nil
-	}
-	output, err := journalOrganizeResponse(response, requestID)
-	if err != nil {
-		failure = newAPIFailure(http.StatusBadGateway, "invalid_model_result", "managed AI returned an invalid result", input.RequestID)
-		return journalhttpapi.OrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(failure), StatusCode: failure.status}, nil
-	}
-	return journalhttpapi.OrganizeJournal200JSONResponse(output), nil
-}
-
-func (server *Server) PostOrganizeJournal(ctx context.Context, request journalhttpapi.PostOrganizeJournalRequestObject) (journalhttpapi.PostOrganizeJournalResponseObject, error) {
-	id := request.Params.XTellyouwhatRequestID
-	input := journalcontracts.OrganizeRequest{ContractVersion: journalcontracts.ContractVersion, PostOrganization: true}
-	if request.Body != nil {
-		input.RequestID = request.Body.RequestID.String()
-		input.ContentHash = request.Body.ContentHash
-		input.Title = request.Body.Title
-		input.Body = request.Body.Body
-		input.GenerateTitle = request.Body.GenerateTitle
-		input.IllustrationSuggestionsEnabled = request.Body.IllustrationSuggestionsEnabled
-	}
-	if input.RequestID != id.String() || input.Validate() != nil || (!input.GenerateTitle && !input.IllustrationSuggestionsEnabled) {
-		f := newAPIFailure(422, "contract_violation", "invalid post-organization material", id.String())
-		return journalhttpapi.PostOrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(f), StatusCode: f.status}, nil
-	}
-	response, f := server.executeJournalAnalysis(ctx, input, id)
-	if f != nil {
-		return journalhttpapi.PostOrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(f), StatusCode: f.status}, nil
-	}
+func postOrganizationResponse(input journalcontracts.OrganizeRequest, response journalcontracts.OrganizeResponse, id uuid.UUID) (journalhttpapi.PostOrganizationResponse, *apiFailure) {
 	if response.SuggestedTitle != nil && (!input.GenerateTitle || !journalcontracts.ValidEntryTitle(*response.SuggestedTitle)) ||
 		!input.IllustrationSuggestionsEnabled && response.IllustrationSuggestion != nil {
-		f := newAPIFailure(502, "invalid_model_result", "invalid post-organization result", id.String())
-		return journalhttpapi.PostOrganizeJournaldefaultJSONResponse{Body: journalErrorResponse(f), StatusCode: f.status}, nil
+		return journalhttpapi.PostOrganizationResponse{}, newAPIFailure(502, "invalid_model_result", "invalid post-organization result", id.String())
 	}
-	output := journalhttpapi.PostOrganizeJournal200JSONResponse{RequestID: id, ContentHash: response.ContentHash, Title: response.SuggestedTitle, AnalysisVersion: response.AnalysisVersion, Quota: journalhttpapi.OrganizeQuota{DailyTokensRemaining: response.Quota.DailyTokensRemaining, MonthlyTokensRemaining: response.Quota.MonthlyTokensRemaining, Available: response.Quota.Available}}
+	output := journalhttpapi.PostOrganizationResponse{RequestID: id, ContentHash: response.ContentHash, Title: response.SuggestedTitle, AnalysisVersion: response.AnalysisVersion, Quota: journalhttpapi.OrganizeQuota{DailyTokensRemaining: response.Quota.DailyTokensRemaining, MonthlyTokensRemaining: response.Quota.MonthlyTokensRemaining, Available: response.Quota.Available}}
 	if scene := response.IllustrationSuggestion; scene.Valid() {
 		output.IllustrationSuggestion = &journalhttpapi.IllustrationSuggestion{Summary: scene.Summary, Subject: scene.Subject, Setting: scene.Setting, Composition: scene.Composition, Style: scene.Style, SourceQuotes: scene.SourceQuotes, Reason: scene.Reason}
 	}
 	return output, nil
 }
 
-// Share authentication, entitlement, consent and quota enforcement, not a public
-// catch-all operation or a caller-controlled prompt/model selector.
-func (server *Server) executeJournalAnalysis(ctx context.Context, input journalcontracts.OrganizeRequest, requestID uuid.UUID) (journalcontracts.OrganizeResponse, *apiFailure) {
-	if server.journalOrganizer == nil || server.journalAnalysisVersion == "" || server.entitlements == nil || server.quota == nil || server.quotaReader == nil || server.media == nil || server.usage == nil {
-		failure := newAPIFailure(http.StatusServiceUnavailable, "not_ready", "service dependencies are unavailable", requestID.String())
-		return journalcontracts.OrganizeResponse{}, failure
-	}
-	principal, failure := server.apiAuthenticate(ctx, requestID)
-	if failure != nil {
-		return journalcontracts.OrganizeResponse{}, failure
+func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontracts.OrganizeRequest, principal Principal, ip string) (journalcontracts.OrganizeResponse, *apiFailure) {
+	requestID := input.RequestID
+	if server.journalOrganizer == nil || server.journalAnalysisVersion == "" || server.entitlements == nil || server.quota == nil || server.quotaReader == nil || server.usage == nil {
+		return journalcontracts.OrganizeResponse{}, newAPIFailure(http.StatusServiceUnavailable, "not_ready", "service dependencies are unavailable", requestID)
 	}
 	if !server.app.AllowsOperation("journal.organize") {
-		failure = newAPIFailure(http.StatusUnprocessableEntity, "contract_violation", "operation is not available for this application", requestID.String())
+		failure := newAPIFailure(http.StatusUnprocessableEntity, "contract_violation", "operation is not available for this application", requestID)
 		return journalcontracts.OrganizeResponse{}, failure
 	}
-	if failure = server.apiRequireManagedEntitlement(ctx, principal, requestID.String()); failure != nil {
+	if failure := server.apiRequireManagedEntitlement(ctx, principal, requestID); failure != nil {
 		return journalcontracts.OrganizeResponse{}, failure
 	}
-	if failure = server.apiRequireConsents(ctx, principal, server.requiredConsentScopes, requestID.String()); failure != nil {
+	if failure := server.apiRequireConsents(ctx, principal, server.requiredConsentScopes, requestID); failure != nil {
 		return journalcontracts.OrganizeResponse{}, failure
 	}
 	transactionID := principal.TransactionID
@@ -100,12 +57,11 @@ func (server *Server) executeJournalAnalysis(ctx context.Context, input journalc
 	}
 	estimatedTokens := journalReservationTokens(input)
 	analysisVersion := server.journalAnalysisVersion
-	ginContext := strictGinContext(ctx)
 	if server.promptConfig != nil {
 		var configErr error
 		ctx, configErr = promptconfig.Freeze(ctx, server.promptConfig)
 		if configErr != nil {
-			failure = newAPIFailure(503, "prompt_config_unavailable", "AI configuration unavailable", requestID.String())
+			failure := newAPIFailure(503, "prompt_config_unavailable", "AI configuration unavailable", requestID)
 			return journalcontracts.OrganizeResponse{}, failure
 		}
 		lite, _, _ := journalprovider.PrepareOrganize(ctx, input, false, journalprovider.Config{})
@@ -113,27 +69,22 @@ func (server *Server) executeJournalAnalysis(ctx context.Context, input journalc
 		estimatedTokens = len(lite.Body) + len(pro.Body) + lite.Parameters.MaxOutputTokens + pro.Parameters.MaxOutputTokens + 2048
 		analysisVersion = lite.Version
 	}
-	if failure = server.operationsFailure(ctx, "journal.organize", requestID.String()); failure != nil {
+	if failure := server.operationsFailure(ctx, "journal.organize", requestID); failure != nil {
 		return journalcontracts.OrganizeResponse{}, failure
 	}
 	lease, err := server.quota.Acquire(ctx, quota.Identity{
 		DeviceID: principal.DeviceID, TransactionID: transactionID,
-		IP: server.ipResolver(ginContext.Request),
+		IP: ip,
 	}, contracts.Operation("journal.organize"), estimatedTokens, "", server.now())
 	if err != nil {
+		var failure *apiFailure
 		if errors.Is(err, quota.ErrExceeded) {
 			server.recordOperationRejection(ctx, "journal.organize", "quota")
 			code, message := journalQuotaExceededResponse(err)
-			failure = newAPIFailure(http.StatusTooManyRequests, code, message, requestID.String())
+			failure = newAPIFailure(http.StatusTooManyRequests, code, message, requestID)
 		} else {
-			failure = newAPIFailure(http.StatusServiceUnavailable, "quota_unavailable", "quota service unavailable", requestID.String())
+			failure = newAPIFailure(http.StatusServiceUnavailable, "quota_unavailable", "quota service unavailable", requestID)
 		}
-		return journalcontracts.OrganizeResponse{}, failure
-	}
-	artifact := contracts.Request{RequestID: input.RequestID, Operation: contracts.Operation("journal.organize")}
-	if err := server.media.Consume(ctx, principal, artifact, contracts.BodySHA256(rawRequestBody(ginContext))); err != nil {
-		lease.Release(0)
-		failure = server.apiAdmissionFailure(err, input.RequestID)
 		return journalcontracts.OrganizeResponse{}, failure
 	}
 	ctx = costcontrol.WithAccess(ctx, principal.KeyID, true)
@@ -141,7 +92,7 @@ func (server *Server) executeJournalAnalysis(ctx context.Context, input journalc
 	if err != nil {
 		if errors.Is(err, costcontrol.ErrProtectionActive) {
 			lease.Release(0)
-			failure = newAPIFailure(http.StatusServiceUnavailable, "ai_paused", "automatic service protection is active", input.RequestID)
+			failure := newAPIFailure(http.StatusServiceUnavailable, "ai_paused", "automatic service protection is active", input.RequestID)
 			return journalcontracts.OrganizeResponse{}, failure
 		}
 		actualTokens := estimatedTokens
@@ -149,7 +100,7 @@ func (server *Server) executeJournalAnalysis(ctx context.Context, input journalc
 			actualTokens = tokens
 		}
 		lease.Release(actualTokens)
-		failure = newAPIFailure(http.StatusBadGateway, "upstream_error", "managed AI provider failed", input.RequestID)
+		failure := newAPIFailure(http.StatusBadGateway, "upstream_error", "managed AI provider failed", input.RequestID)
 		return journalcontracts.OrganizeResponse{}, failure
 	}
 	actualTokens := result.InputTokens + result.OutputTokens
@@ -181,7 +132,7 @@ func (server *Server) executeJournalAnalysis(ctx context.Context, input journalc
 		bookIDs[book.ID] = true
 	}
 	if err := response.Validate(bookIDs); err != nil {
-		failure = newAPIFailure(http.StatusBadGateway, "invalid_model_result", "managed AI returned an invalid result", input.RequestID)
+		failure := newAPIFailure(http.StatusBadGateway, "invalid_model_result", "managed AI returned an invalid result", input.RequestID)
 		return journalcontracts.OrganizeResponse{}, failure
 	}
 	return response, nil

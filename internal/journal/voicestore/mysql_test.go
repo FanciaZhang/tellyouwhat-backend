@@ -16,8 +16,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/attestation"
+	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
 	"github.com/tellyouwhat/backend/internal/journal/voicestore"
+	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 	"github.com/tellyouwhat/backend/internal/testutil"
@@ -44,6 +46,12 @@ func fixture(t *testing.T, count int) (voicestore.Store, *voice.OrganizationServ
 	}
 	store := voicestore.Store{Database: db, Cipher: cipher}
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := mysqlstore.NewPrivacyRepository(db, "journal").RecordConsents(t.Context(), []privacy.Record{
+		{Scope: privacy.ManagedAIScope, DocumentVersion: privacy.JournalCloudAIDocumentVersion, Granted: true,
+			KeyID: p.KeyID, DeviceID: p.DeviceID, RecordedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	service := &voice.OrganizationService{Store: store, Now: func() time.Time { return now }, Authorize: func(context.Context, string) bool { return true },
 		Admit: func(context.Context, voice.OrganizationJob, voice.Snapshot) (func(voice.RewriteResult, error), error) {
 			return func(voice.RewriteResult, error) {}, nil
@@ -381,5 +389,41 @@ func TestMySQLVoiceCancellationBeforeCreateCannotDispatchLater(t *testing.T) {
 	current, err := store.Get(t.Context(), p.KeyID, id)
 	if err != nil || current.Plan != nil || current.State != "cancelled" {
 		t.Fatal("cancelled task regained payload", err)
+	}
+}
+
+func TestMySQLJournalMetadataRevocationFencesWorkerAndReplay(t *testing.T) {
+	store, service, principal, _ := fixture(t, 1)
+	service.ExecuteMetadata = func(context.Context, voice.OrganizationJob) (*journalcontracts.OrganizeResponse, string, string) {
+		t.Fatal("withdrawn job reached model")
+		return nil, "", ""
+	}
+	input := journalcontracts.OrganizeRequest{RequestID: uuid.NewString(), ContractVersion: journalcontracts.ContractVersion,
+		ContentHash: strings.Repeat("a", 64), Title: "journal", Body: "synthetic metadata"}
+	job, err := service.CreateMetadata(t.Context(), principal, input, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := job
+	saved.State, saved.Revision = "running", saved.Revision+1
+	if err := store.Save(t.Context(), saved, job.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := mysqlstore.NewPrivacyRepository(store.Database, "journal").RecordConsents(t.Context(), []privacy.Record{
+		{Scope: privacy.ManagedAIScope, DocumentVersion: privacy.JournalCloudAIDocumentVersion,
+			KeyID: principal.KeyID, DeviceID: principal.DeviceID, RecordedAt: service.Now()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := service.Get(t.Context(), principal.KeyID, input.RequestID)
+	if err != nil || !cancelled.Metadata || cancelled.State != "cancelled" || cancelled.MetadataInput != nil {
+		t.Fatal(cancelled.State, err)
+	}
+	saved.State, saved.Revision = "succeeded", saved.Revision+1
+	if err := store.Save(t.Context(), saved, saved.Revision-1); !errors.Is(err, voice.ErrOrganizationConflict) {
+		t.Fatal("late worker write", err)
+	}
+	if _, err := service.CreateMetadata(t.Context(), principal, input, "127.0.0.1"); !errors.Is(err, privacy.ErrInvalidConsent) {
+		t.Fatal("revoked create", err)
 	}
 }

@@ -92,6 +92,17 @@ func (a RecordingASR) SubmitFile(ctx context.Context, taskID, path string) error
 	return a.submitAudio(ctx, taskID, io.LimitReader(file, info.Size()), info.Size())
 }
 
+func (a RecordingASR) SubmitWAV(ctx context.Context, taskID string, input io.Reader, size int64) error {
+	header := make([]byte, 44)
+	if uuid.Validate(taskID) != nil {
+		return ErrInvalid
+	}
+	if _, err := io.ReadFull(input, header); err != nil || recordingWAVDuration(header, size) <= 0 {
+		return ErrInvalid
+	}
+	return a.submitAudio(ctx, taskID, io.MultiReader(bytes.NewReader(header), io.LimitReader(input, size-44)), size)
+}
+
 // SubmitPCM reuses the recording-import transport while reading bounded encrypted chunks.
 func (a RecordingASR) SubmitPCM(ctx context.Context, taskID string, pcm io.Reader, size int) error {
 	if uuid.Validate(taskID) != nil || size < 2 || size > 1800*32000 || size%2 != 0 {

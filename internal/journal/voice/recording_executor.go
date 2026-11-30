@@ -3,7 +3,9 @@ package voice
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
@@ -17,13 +19,17 @@ type RecordingProvider interface {
 // RecordingExecutor advances a durable job by one provider operation. The
 // authorized request/worker owns scheduling; no goroutine outlives its context.
 // After process restart, a submitting job is queried, never blindly submitted.
-// This accounts for provider spend only; it does not touch voice-minute quota.
+// Uploaded jobs are admitted against the same voice allowance as live dictation.
 type RecordingExecutor struct {
-	Store    *RecordingJobStore
-	Provider RecordingProvider
-	Budget   *costcontrol.Controller
-	AppID    string
-	Price    costcontrol.DurationPrice
+	Store      *RecordingJobStore
+	Provider   RecordingProvider
+	Budget     *costcontrol.Controller
+	AppID      string
+	Price      costcontrol.DurationPrice
+	Authorize  func(context.Context, string) (bool, error)
+	Admit      func(context.Context, string, RecordingJob) error
+	Rewriter   Rewriter
+	DraftUsage func(context.Context, string, string, RewriteResult)
 }
 
 func (e *RecordingExecutor) Process(ctx context.Context, owner, id string) (RecordingJob, error) {
@@ -56,6 +62,18 @@ func (e *RecordingExecutor) advance(ctx context.Context, owner, id string, retry
 	if err != nil {
 		return job, err
 	}
+	if job.State == RecordingCancelled || job.Expired(e.Store.now()) {
+		return job, nil
+	}
+	if e.Authorize != nil && job.owner != "" {
+		allowed, err := e.Authorize(ctx, owner)
+		if err != nil {
+			return job, err
+		}
+		if !allowed {
+			return e.Store.Cancel(owner, id)
+		}
+	}
 	if retryRevision > 0 {
 		if job.Revision != retryRevision {
 			return job, ErrConflict
@@ -84,6 +102,9 @@ func (e *RecordingExecutor) advance(ctx context.Context, owner, id string, retry
 			return job, queryErr
 		}
 	}
+	if job.State == RecordingOrganizing || job.State == RecordingDrafting {
+		return e.finishDraft(ctx, job)
+	}
 	if job.State == RecordingCompleted || job.State == RecordingFailed {
 		return job, nil
 	}
@@ -101,12 +122,21 @@ func (e *RecordingExecutor) advance(ctx context.Context, owner, id string, retry
 			// Admission failure is retryable without reuploading or changing ID.
 			return job, err
 		}
+		if e.Admit != nil && job.owner != "" {
+			if err := e.Admit(ctx, owner, job); err != nil {
+				settleCost(ctx, lease, 0, true, costcontrol.Outcome{})
+				if errors.Is(err, ErrQuota) {
+					return e.Store.Advance(owner, id, job.Revision, RecordingFailed, nil, "voice_quota_exhausted")
+				}
+				return job, err
+			}
+		}
 		job, err = e.Store.Advance(owner, id, job.Revision, RecordingSubmitting, nil, "")
 		if err != nil {
 			settleCost(ctx, lease, 0, true, costcontrol.Outcome{})
 			return job, err
 		}
-		providerErr := e.Provider.SubmitFile(ctx, job.ProviderTaskID, path)
+		providerErr := e.submit(ctx, job, path)
 		// A duration price is a budget estimate, not a provider invoice. Retain
 		// the reservation on an uncertain response, including cancellation.
 		settleCost(ctx, lease, 0, false, costcontrol.Outcome{Success: providerErr == nil})
@@ -148,12 +178,35 @@ func (e *RecordingExecutor) advance(ctx context.Context, owner, id string, retry
 		// provider. No new submission or cost reservation is made here.
 		return job, providerErr
 	}
-	next, err := e.Store.Advance(owner, id, job.Revision, RecordingCompleted, &result, "")
+	state := RecordingCompleted
+	if e.Rewriter != nil && job.draftStyle != "" {
+		state = RecordingOrganizing
+	}
+	next, err := e.Store.Advance(owner, id, job.Revision, state, &result, "")
 	if errors.Is(err, ErrInvalid) {
 		failed, saveErr := e.Store.Advance(owner, id, job.Revision, RecordingFailed, nil, "analysis_invalid_result")
 		return failed, errors.Join(err, saveErr)
 	}
 	return next, err
+}
+
+func (e *RecordingExecutor) submit(ctx context.Context, job RecordingJob, path string) error {
+	if e.Store.cipher == nil || job.wavBytes == 0 {
+		return e.Provider.SubmitFile(ctx, job.ProviderTaskID, path)
+	}
+	provider, ok := e.Provider.(interface {
+		SubmitWAV(context.Context, string, io.Reader, int64) error
+	})
+	if !ok {
+		return ErrInvalid
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	reader := &recordingChunkReader{source: file, cipher: e.Store.cipher, scope: filepath.Base(path[:len(path)-len(".wav")])}
+	return provider.SubmitWAV(ctx, job.ProviderTaskID, reader, job.wavBytes)
 }
 
 var _ RecordingProvider = RecordingASR{}

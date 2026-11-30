@@ -78,6 +78,7 @@ type sharedStorage struct {
 }
 
 type appStorage struct {
+	payloadCipher              *mysqlstore.PayloadCipher
 	voiceCatalog               *readaloud.CatalogStore
 	images                     *illustrationstore.Store
 	voiceOrganizations         *voicestore.Store
@@ -369,6 +370,7 @@ func storageForApp(platform config.PlatformConfig, shared sharedStorage, appConf
 	}
 	jobRepository := mysqlstore.NewJobRepository(shared.database, shared.cipher, appID)
 	storage := appStorage{
+		payloadCipher:      shared.cipher,
 		images:             &illustrationstore.Store{Database: shared.database, Cipher: shared.cipher},
 		voiceOrganizations: &voicestore.Store{Database: shared.database, Cipher: shared.cipher},
 		voiceCatalog:       &readaloud.CatalogStore{DB: shared.database},
@@ -445,6 +447,10 @@ func buildAppHandler(
 		if err != nil {
 			return nil, errors.New("Journal recording storage is unavailable or belongs to another environment")
 		}
+		if storage.payloadCipher == nil {
+			return nil, errors.New("Journal recording storage requires payload encryption")
+		}
+		store.UseCipher(storage.payloadCipher)
 		recordingPrivacy = &journalRecordingPrivacy{store: store, next: storage.privacyCache}
 		storage.privacyCache = recordingPrivacy
 		runRecordingRetention(ctx, store, storage.background, logger)
@@ -614,6 +620,17 @@ func buildAppHandler(
 			Model: model, Config: storage.prompts, LiteMaxCharacters: 6_000, LiteMaxBooks: 24, LiteMaxTags: 80,
 			AnalysisVersion: journalprovider.OrganizationAnalysisVersion,
 		}
+		var organization *voice.OrganizationService
+		if storage.voiceOrganizations != nil {
+			if storage.background == nil || costController == nil || storage.prompts == nil {
+				return nil, errors.New("Journal AI jobs require managed durable storage, policy and budget")
+			}
+			if err := storage.voiceOrganizations.Ready(ctx); err != nil {
+				return nil, errors.New("Journal AI jobs schema unavailable")
+			}
+			organization = &voice.OrganizationService{Store: storage.voiceOrganizations, Prompts: storage.prompts, Now: time.Now}
+			dependencies.JournalVoiceOrganizations = organization
+		}
 		if appConfig.VoiceEnabled {
 			if (appConfig.VoiceASR.APIKey == "" && (appConfig.VoiceASR.AppKey == "" || appConfig.VoiceASR.AccessKey == "")) || appConfig.VoiceModel == "" || len(platform.JobCapabilitySecret) < 32 {
 				return nil, errors.New("voice requires speech credentials, model, and a 32-byte capability secret")
@@ -628,14 +645,8 @@ func buildAppHandler(
 			if storage.prompts != nil {
 				rewriter = voice.ConfiguredRewriter{Next: rewriter, Config: storage.prompts}
 			}
-			if storage.voiceOrganizations != nil {
-				if storage.background == nil || costController == nil || storage.prompts == nil {
-					return nil, errors.New("voice organization requires managed durable storage, policy and budget")
-				}
-				if err := storage.voiceOrganizations.Ready(ctx); err != nil {
-					return nil, errors.New("voice organization schema unavailable")
-				}
-				organization := &voice.OrganizationService{Store: storage.voiceOrganizations, Model: rewriter, Prompts: storage.prompts, Now: time.Now}
+			if organization != nil {
+				organization.Model = rewriter
 				organization.Authorize = func(ctx context.Context, owner string) bool {
 					principal := attestation.Principal{AppID: "journal", KeyID: owner}
 					allowed, err := entitlementChecker.HasManagedSubscription(ctx, principal)
@@ -684,18 +695,17 @@ func buildAppHandler(
 						voiceLogger.Error("voice organization usage record failed")
 					}
 				}
-				dependencies.JournalVoiceOrganizations = organization
-				storage.background.Add(1)
-				go func() { defer storage.background.Done(); organization.Run(ctx) }()
 			}
+			var recordingExecutor *voice.RecordingExecutor
 			if appConfig.JournalRecording != nil && appConfig.JournalRecording.Enabled {
 				if recordingPrivacy == nil || costController == nil {
 					return nil, errors.New("Journal recording dependencies unavailable")
 				}
 				asr := appConfig.VoiceASR
 				asr.URL, asr.ResourceID = "https://openspeech.bytedance.com/api/v3/auc/bigmodel", "volc.seedasr.auc"
-				executor := &voice.RecordingExecutor{Store: recordingPrivacy.store, Provider: voice.RecordingASR{Config: asr}, Budget: costController, AppID: "journal", Price: platform.AICost.JournalSpeech}
-				recordingPrivacy.handler = recordinghttp.New(executor, rewriter, time.Now)
+				recordingExecutor = &voice.RecordingExecutor{Store: recordingPrivacy.store, Provider: voice.RecordingASR{Config: asr}, Rewriter: rewriter, Budget: costController, AppID: "journal", Price: platform.AICost.JournalSpeech}
+				recordingPrivacy.handler = recordinghttp.New(recordingExecutor, rewriter, time.Now)
+				recordingPrivacy.handler.UseUploadSecret([]byte(platform.JobCapabilitySecret))
 				dependencies.JournalRecordings = recordingPrivacy.handler
 			}
 			dependencies.Voice = &voice.Service{Store: storage.voiceStore, Speech: speech, Model: rewriter, Secret: []byte(platform.JobCapabilitySecret), Logger: voiceLogger, Usage: func(ctx context.Context, identity voice.Identity, input, output int) {
@@ -720,6 +730,46 @@ func buildAppHandler(
 				}
 			}
 			dependencies.VoiceEntitlements = voiceEntitlements
+			if recordingExecutor != nil {
+				recordingExecutor.DraftUsage = func(ctx context.Context, owner, id string, result voice.RewriteResult) {
+					if err := storage.usage.Record(ctx, usage.Record{RequestID: id, KeyID: owner,
+						Operation: contracts.Operation("journal.voice"), InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, OccurredAt: time.Now()}); err != nil {
+						voiceLogger.Error("Journal recording draft usage unavailable")
+					}
+				}
+				recordingExecutor.Authorize = func(ctx context.Context, owner string) (bool, error) {
+					principal := attestation.Principal{AppID: "journal", KeyID: owner}
+					allowed, err := entitlementChecker.HasManagedSubscription(ctx, principal)
+					if err != nil || !allowed {
+						return allowed, err
+					}
+					allowed, err = privacyService.HasRequiredConsents(ctx, principal, []string{privacy.ManagedAIScope})
+					if err != nil || !allowed {
+						return allowed, err
+					}
+					return true, platformops.Check(ctx, storage.operations, "journal", "journal.voice.recording")
+				}
+				recordingExecutor.Admit = func(ctx context.Context, owner string, job voice.RecordingJob) error {
+					record, ok, err := voiceEntitlements.Get(ctx, owner)
+					if err != nil {
+						return err
+					}
+					if !ok || !record.ExpiresAt.After(time.Now()) || record.StartedAt.IsZero() {
+						return voice.ErrInvalid
+					}
+					account := record.TransactionID
+					if account == "" && record.Environment == "development" {
+						account = owner
+					}
+					if account == "" {
+						return voice.ErrInvalid
+					}
+					identity := voice.Identity{Owner: record.Environment + ":" + account, KeyID: owner, Anchor: record.StartedAt, ExpiresAt: record.ExpiresAt}
+					return dependencies.Voice.AdmitRecording(ctx, identity, job)
+				}
+				storage.background.Add(1)
+				go func() { defer storage.background.Done(); recordingExecutor.Run(ctx, voiceLogger) }()
+			}
 		}
 		dependencies.JournalOrganizer = organizer
 		dependencies.JournalAnalysisVersion = organizer.AnalysisVersion
@@ -736,7 +786,12 @@ func buildAppHandler(
 			return repository.CheckConsentScopes(ctx, dependencies.AllowedConsentScopes)
 		})
 	}
-	return gateway.New(dependencies).Router(), nil
+	server := gateway.New(dependencies)
+	if organization := dependencies.JournalVoiceOrganizations; organization != nil {
+		storage.background.Add(1)
+		go func() { defer storage.background.Done(); organization.Run(ctx) }()
+	}
+	return server.Router(), nil
 }
 
 func configureHealthConsents(dependencies *gateway.Dependencies) {

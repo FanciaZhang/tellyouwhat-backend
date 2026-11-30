@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -12,6 +13,22 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
 )
+
+func TestRecordingStatusDoesNotWaitForUploadSlots(t *testing.T) {
+	store, err := voice.NewRecordingJobStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(&voice.RecordingExecutor{Store: store}, nil, time.Now)
+	for range cap(h.admission) {
+		h.admission <- struct{}{}
+	}
+	w := httptest.NewRecorder()
+	h.ServeAuthorized(w, httptest.NewRequest(http.MethodGet, Prefix+uuid.NewString(), nil), "owner", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatal("status lookup was blocked by a transfer", w.Code, w.Body.String())
+	}
+}
 
 type gatedPreview struct{ entered, release chan struct{} }
 

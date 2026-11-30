@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
 	"github.com/tellyouwhat/backend/internal/lifecycle"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
@@ -36,6 +37,10 @@ type OrganizationJob struct {
 	Plan                                          *OrganizationPlan
 	Progress                                      OrganizationState
 	Policy                                        *promptconfig.Revision
+	Metadata                                      bool
+	PostMetadata                                  bool
+	MetadataInput                                 *journalcontracts.OrganizeRequest
+	MetadataResult                                *journalcontracts.OrganizeResponse
 }
 
 type OrganizationStore interface {
@@ -47,13 +52,14 @@ type OrganizationStore interface {
 }
 
 type OrganizationService struct {
-	Store     OrganizationStore
-	Model     Rewriter
-	Prompts   *promptconfig.Cache
-	Authorize func(context.Context, string) bool
-	Admit     func(context.Context, OrganizationJob, Snapshot) (func(RewriteResult, error), error)
-	Usage     func(context.Context, string, string, RewriteResult)
-	Now       func() time.Time
+	Store           OrganizationStore
+	Model           Rewriter
+	Prompts         *promptconfig.Cache
+	Authorize       func(context.Context, string) bool
+	Admit           func(context.Context, OrganizationJob, Snapshot) (func(RewriteResult, error), error)
+	Usage           func(context.Context, string, string, RewriteResult)
+	Now             func() time.Time
+	ExecuteMetadata func(context.Context, OrganizationJob) (*journalcontracts.OrganizeResponse, string, string)
 }
 
 func (s *OrganizationService) Create(ctx context.Context, principal attestation.Principal, id, digest string, data []byte, ip string) (OrganizationJob, error) {
@@ -104,6 +110,8 @@ func (s *OrganizationService) Get(ctx context.Context, owner, id string) (Organi
 		job.Revision++
 		job.State = "expired"
 		job.Plan = nil
+		job.MetadataInput = nil
+		job.MetadataResult = nil
 		job.Policy = nil
 		job.Progress = OrganizationState{}
 		if err := s.Store.Save(ctx, job, previous); err != nil {
@@ -135,6 +143,14 @@ func (s *OrganizationService) Retry(ctx context.Context, owner, id string, revis
 }
 
 func (s *OrganizationService) Cancel(ctx context.Context, principal attestation.Principal, id string, revision uint64) (OrganizationJob, error) {
+	return s.cancel(ctx, principal, id, revision, false)
+}
+
+func (s *OrganizationService) CancelMetadata(ctx context.Context, principal attestation.Principal, id string) (OrganizationJob, error) {
+	return s.cancel(ctx, principal, id, 1, true)
+}
+
+func (s *OrganizationService) cancel(ctx context.Context, principal attestation.Principal, id string, revision uint64, metadata bool) (OrganizationJob, error) {
 	owner := principal.KeyID
 	if revision == 0 || s.Now == nil || principal.AppID != "journal" || owner == "" || uuid.Validate(id) != nil {
 		return OrganizationJob{}, ErrInvalid
@@ -145,7 +161,7 @@ func (s *OrganizationService) Cancel(ctx context.Context, principal attestation.
 		if errors.Is(err, ErrOrganizationNotFound) {
 			// An in-flight create must not resurrect a task cancelled before its receipt.
 			now := s.Now()
-			job = OrganizationJob{Principal: principal, ID: id, OwnerID: owner, Digest: strings.Repeat("0", 64), State: "cancelled", Revision: 1, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now}
+			job = OrganizationJob{Principal: principal, ID: id, OwnerID: owner, Digest: strings.Repeat("0", 64), Metadata: metadata, State: "cancelled", Revision: 1, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now}
 			job, err = s.Store.Create(ctx, job)
 			if errors.Is(err, ErrOrganizationConflict) {
 				continue
@@ -155,6 +171,9 @@ func (s *OrganizationService) Cancel(ctx context.Context, principal attestation.
 		if err != nil {
 			return job, err
 		}
+		if job.Metadata != metadata {
+			return OrganizationJob{}, ErrOrganizationNotFound
+		}
 		if job.State == "cancelled" || job.State == "expired" {
 			return job, nil
 		}
@@ -162,6 +181,8 @@ func (s *OrganizationService) Cancel(ctx context.Context, principal attestation.
 		job.Revision++
 		job.State = "cancelled"
 		job.Plan = nil
+		job.MetadataInput = nil
+		job.MetadataResult = nil
 		job.Policy = nil
 		job.Progress = OrganizationState{}
 		job.LeaseUntil = time.Time{}
@@ -184,7 +205,15 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		job.Revision++
 		job.State = "uncertain"
 		job.Problem = "voice_rewrite_interrupted"
+		if job.Metadata {
+			job.Problem = "metadata_execution_interrupted"
+			job.MetadataInput = nil
+			job.Policy = nil
+		}
 		return s.Store.Save(ctx, job, previous)
+	}
+	if job.Metadata {
+		return s.processMetadata(ctx, job)
 	}
 	if job.State != "queued" || job.Plan == nil || s.Now().Before(job.AvailableAt) {
 		return nil

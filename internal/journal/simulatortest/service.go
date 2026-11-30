@@ -165,7 +165,7 @@ func Allowed(method, uri string) bool {
 	switch u.Path {
 	case "/v1/ai/quota":
 		return method == "GET" && u.RawQuery == ""
-	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/organization":
+	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs":
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/privacy/consents":
 		return method == "POST" && u.RawQuery == ""
@@ -173,6 +173,11 @@ func Allowed(method, uri string) bool {
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/journal/read-aloud/allowance":
 		return method == "GET" && (u.RawQuery == "" || u.RawQuery == "purpose=journal" || u.RawQuery == "purpose=preview")
+	}
+	const metadata = "/v1/journal/metadata-jobs/"
+	if suffix, ok := strings.CutPrefix(u.Path, metadata); ok {
+		id, err := uuid.Parse(suffix)
+		return err == nil && id.String() == suffix && u.RawQuery == "" && (method == "GET" || method == "DELETE")
 	}
 	const prefix = "/v1/journal/read-aloud/syntheses/"
 	if !strings.HasPrefix(u.Path, prefix) {
@@ -219,7 +224,7 @@ func (s *Service) Authenticate(ctx context.Context, proof attestation.RequestPro
 	if err != nil {
 		return attestation.Principal{}, err
 	}
-	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" || proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/organization") {
+	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" || proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/metadata-jobs" || strings.HasPrefix(proof.Path, "/v1/journal/metadata-jobs/")) {
 		return attestation.Principal{}, attestation.ErrAuthentication
 	}
 	pk, _ := base64.StdEncoding.DecodeString(c.PublicKey)

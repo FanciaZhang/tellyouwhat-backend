@@ -33,6 +33,8 @@ func (s *Server) organizationPrincipal(ctx context.Context, id uuid.UUID, cancel
 
 func organizationFailure(err error, id string) *apiFailure {
 	switch {
+	case errors.Is(err, privacy.ErrInvalidConsent):
+		return newAPIFailure(403, "invalid_consent", "cloud AI consent is required", id)
 	case errors.Is(err, voice.ErrOrganizationNotFound):
 		return newAPIFailure(404, "voice_organization_not_found", "organization task not found", id)
 	case errors.Is(err, voice.ErrOrganizationExpired):
@@ -50,6 +52,9 @@ func organizationResponse(job voice.OrganizationJob) (journalhttpapi.VoiceOrgani
 	id, err := uuid.Parse(job.ID)
 	if err != nil {
 		return journalhttpapi.VoiceOrganizationTask{}, err
+	}
+	if job.Metadata {
+		return journalhttpapi.VoiceOrganizationTask{}, voice.ErrOrganizationNotFound
 	}
 	result := journalhttpapi.VoiceOrganizationTask{Id: id, InputSHA256: job.Digest, State: journalhttpapi.VoiceOrganizationTaskState(job.State), Revision: int64(job.Revision), ExpiresAt: job.ExpiresAt}
 	if job.Problem != "" {

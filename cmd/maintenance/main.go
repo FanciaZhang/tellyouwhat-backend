@@ -50,6 +50,7 @@ func main() {
 		var recordings *voice.RecordingJobStore
 		recordings, recordingError = voice.NewEnvironmentRecordingJobStore(recordingConfig.Root, os.Getenv("APP_ENV"), func() time.Time { return now })
 		if recordingError == nil {
+			recordings.UseCipher(cipher)
 			recordingError = recordings.Cleanup()
 		}
 	}

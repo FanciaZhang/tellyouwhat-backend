@@ -11,6 +11,7 @@ import (
 
 	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
 	journalprovider "github.com/tellyouwhat/backend/internal/journal/provider"
+	"github.com/tellyouwhat/backend/internal/journal/voice"
 	"github.com/tellyouwhat/backend/internal/platform/appregistry"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
@@ -25,39 +26,78 @@ func (o *frozenJournalOrganizer) Organize(ctx context.Context, _ journalcontract
 	return journalprovider.Result{InputTokens: 10, OutputTokens: 5}, nil
 }
 
-func TestJournalAnalysisPreservesHTTPRequestWithPublishedPrompt(t *testing.T) {
-	for _, path := range []string{"/v1/journal/organization", "/v1/journal/post-organization"} {
-		t.Run(path, func(t *testing.T) {
+const metadataTestID = "19be2f9e-bd92-4699-b561-e3816092114c"
+
+func testMetadataService() *voice.OrganizationService {
+	return &voice.OrganizationService{Store: &organizationStoreFixture{}, Now: time.Now}
+}
+
+func testMetadataRequest(t *testing.T, server *Server, kind, body string, execute bool) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, "/v1/journal/metadata-jobs", `{"`+kind+`":`+body+`}`))
+	if response.Code != http.StatusAccepted || !execute {
+		return response
+	}
+	if err := server.journalVoiceOrganizations.Process(context.Background(), "valid-key", metadataTestID); err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	server.Router().ServeHTTP(response, authorizedRequest(http.MethodGet, "/v1/journal/metadata-jobs/"+metadataTestID, ""))
+	return response
+}
+
+func TestJournalAnalysisPinsPublishedPromptAcrossSubmissionAndExecution(t *testing.T) {
+	for _, kind := range []string{"organization", "postOrganization"} {
+		t.Run(kind, func(t *testing.T) {
 			cache := promptconfig.NewJournalCache(catalogFixture{})
 			if err := cache.Refresh(context.Background(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: 1_000_000, MonthlyTokensPerTransaction: 2_000_000})
 			organizer := &frozenJournalOrganizer{}
+			queue := testMetadataService()
+			queue.Prompts = cache
 			server := New(Dependencies{
 				App:           appregistry.App{ID: appregistry.Journal, AllowedOperationPrefix: "journal."},
 				Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: true},
-				Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), Media: newFakeMediaAuthorizer(),
-				JournalOrganizer: organizer, JournalAnalysisVersion: "test", PromptConfig: cache,
+				Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(),
+				JournalOrganizer: organizer, JournalAnalysisVersion: "test", PromptConfig: cache, JournalVoiceOrganizations: queue,
 			})
-			body := map[string]any{"requestID": "19be2f9e-bd92-4699-b561-e3816092114c", "contentHash": strings.Repeat("a", 64), "title": "", "body": "今天在河边散步。"}
-			if path == "/v1/journal/organization" {
+			body := map[string]any{"requestID": metadataTestID, "contentHash": strings.Repeat("a", 64), "title": "", "body": "今天在河边散步。"}
+			if kind == "organization" {
 				body["contractVersion"] = journalcontracts.ContractVersion
 				body["existingTags"] = []string{}
 				body["rejectedTagNames"] = []string{}
 				body["books"] = []any{}
+			} else {
+				body["generateTitle"], body["illustrationSuggestionsEnabled"] = true, true
 			}
-			if path == "/v1/journal/post-organization" { body["generateTitle"]=true; body["illustrationSuggestionsEnabled"]=true }
-            raw, _ := json.Marshal(body)
-			response := httptest.NewRecorder()
-			server.Router().ServeHTTP(response, authorizedRequest(http.MethodPost, path, string(raw)))
-			if response.Code != http.StatusOK || organizer.revision != "catalog-1" {
+			raw, _ := json.Marshal(body)
+			receipt := testMetadataRequest(t, server, kind, string(raw), false)
+			if receipt.Code != http.StatusAccepted || organizer.revision != "" || !strings.Contains(receipt.Body.String(), `"state":"queued"`) {
+				t.Fatalf("submission ran the provider: %d %s", receipt.Code, receipt.Body)
+			}
+			response := testMetadataRequest(t, server, kind, string(raw), true)
+			if response.Code != http.StatusOK || organizer.revision != "catalog-1" || !strings.Contains(response.Body.String(), `"state":"succeeded"`) {
 				t.Fatalf("status=%d revision=%q body=%s", response.Code, organizer.revision, response.Body)
 			}
-			replay := httptest.NewRecorder()
-			server.Router().ServeHTTP(replay, authorizedRequest(http.MethodPost, path, string(raw)))
-			if replay.Code != http.StatusConflict {
-				t.Fatalf("request admission lost: %d %s", replay.Code, replay.Body)
+			foreign := authorizedRequest(http.MethodGet, "/v1/journal/metadata-jobs/"+metadataTestID, "")
+			foreign.Header.Set("X-Tellyouwhat-Key-ID", "another-owner")
+			response = httptest.NewRecorder()
+			server.Router().ServeHTTP(response, foreign)
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("foreign response: %s", response.Body)
+			}
+			response = httptest.NewRecorder()
+			server.Router().ServeHTTP(response, authorizedRequest(http.MethodDelete, "/v1/journal/metadata-jobs/"+metadataTestID, ""))
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"cancelled"`) ||
+				strings.Contains(response.Body.String(), `"contentHash"`) {
+				t.Fatalf("cancellation response: %s", response.Body)
+			}
+			response = testMetadataRequest(t, server, kind, string(raw), true)
+			if !strings.Contains(response.Body.String(), `"state":"cancelled"`) {
+				t.Fatalf("replay restored cancelled data: %s", response.Body)
 			}
 		})
 	}

@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 func (s *RecordingJobStore) ownerFence(owner string) (string, error) {
@@ -80,4 +83,98 @@ func (s *RecordingJobStore) DeleteOwner(owner string) error {
 		}
 	}
 	return dir.Sync()
+}
+
+func removeRecordingFile(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (s *RecordingJobStore) checkGrant(owner string, issued time.Time) error {
+	fence, err := s.ownerFence(owner)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(fence + ".revoked")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(raw))
+	if err != nil {
+		return err
+	}
+	if !issued.After(at) {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (s *RecordingJobStore) Cancel(owner, id string) (RecordingJob, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return RecordingJob{}, err
+	}
+	defer unlock()
+	path, err := s.prefix(owner, id)
+	if err != nil {
+		return RecordingJob{}, err
+	}
+	return s.cancel(path, owner, id)
+}
+
+func (s *RecordingJobStore) cancel(path, owner, id string) (RecordingJob, error) {
+	job, err := s.read(path)
+	if errors.Is(err, os.ErrNotExist) {
+		job = RecordingJob{ID: id, ProviderTaskID: uuid.NewString(), AudioHash: strings.Repeat("0", 64),
+			owner: owner, createdAt: s.now()}
+	} else if err != nil {
+		return RecordingJob{}, err
+	}
+	if job.State != RecordingCancelled {
+		job.State, job.Result, job.Draft, job.ErrorCode = RecordingCancelled, nil, nil, ""
+		job.UpdatedAt = s.now()
+		job.Revision++
+		if err := s.write(path, job); err != nil {
+			return job, err
+		}
+	}
+	return job, removeRecordingFile(path + ".wav")
+}
+
+// Withdrawal fences previously issued upload credentials without blocking a later grant.
+func (s *RecordingJobStore) Withdraw(owner string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	fence, err := s.ownerFence(owner)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(fence+".revoked", []byte(s.now().UTC().Format(time.RFC3339Nano)), 0600); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return err
+	}
+	prefix := strings.TrimSuffix(filepath.Base(fence), ".deleted") + "-"
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
+		if _, err := s.cancel(filepath.Join(s.root, strings.TrimSuffix(name, ".json")), owner, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

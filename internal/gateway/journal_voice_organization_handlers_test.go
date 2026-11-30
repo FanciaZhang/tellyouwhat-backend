@@ -28,6 +28,12 @@ type organizationStoreFixture struct {
 }
 
 func (f *organizationStoreFixture) Create(_ context.Context, j voice.OrganizationJob) (voice.OrganizationJob, error) {
+	if f.saved && f.job.OwnerID == j.OwnerID && f.job.ID == j.ID {
+		if f.job.Digest != j.Digest || f.job.Metadata != j.Metadata {
+			return voice.OrganizationJob{}, voice.ErrOrganizationConflict
+		}
+		return f.job, nil
+	}
 	f.saved = true
 	f.job = j
 	return j, nil

@@ -285,6 +285,16 @@ func (server *Server) RecordPrivacyConsents(
 		failure = newAPIFailure(http.StatusServiceUnavailable, "privacy_unavailable", "privacy service unavailable", requestID.String())
 		return platformhttpapi.RecordPrivacyConsents503JSONResponse{ServiceUnavailableJSONResponse: platformhttpapi.ServiceUnavailableJSONResponse(failure.platformResponse())}, nil
 	}
+	if server.journalRecordings != nil {
+		for _, consent := range consents {
+			if consent.Scope == privacy.ManagedAIScope && !consent.Granted {
+				if err := server.journalRecordings.Withdraw(principal.KeyID); err != nil {
+					failure = newAPIFailure(http.StatusServiceUnavailable, "privacy_unavailable", "recording cleanup unavailable", requestID.String())
+					return platformhttpapi.RecordPrivacyConsentsdefaultJSONResponse{Body: failure.platformResponse(), StatusCode: failure.status}, nil
+				}
+			}
+		}
+	}
 	if server.readAloudSessions != nil {
 		for _, consent := range consents {
 			if consent.Scope == privacy.JournalReadAloudScope && !consent.Granted {
