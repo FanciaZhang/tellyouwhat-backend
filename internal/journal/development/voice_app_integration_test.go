@@ -212,6 +212,8 @@ func syntheticVoiceAppHandler(t *testing.T, token string, prompts *promptconfig.
 	}
 	var organizations *voice.OrganizationService
 	if len(stores) == 1 {
+		// Creating a durable task checks consent again in the storage transaction.
+		consent = privacy.NewService(mysqlstore.NewPrivacyRepository(stores[0].Database, "journal"), nil, nil, now)
 		registered := attestation.RegisteredKey{KeyID: keyID, DeviceID: deviceID, Environment: "development", PublicKey: []byte("synthetic"), Receipt: []byte("synthetic")}
 		if err := mysqlstore.NewKeyRepository(stores[0].Database, "journal").Register(t.Context(), registered); err != nil {
 			t.Fatal(err)

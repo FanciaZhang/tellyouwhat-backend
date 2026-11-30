@@ -28,6 +28,7 @@ type PolishTarget struct {
 	RetainedText       string            `json:"retainedText"`
 	SourceKeys         []string          `json:"sourceKeys"`
 	SourceOffsets      []int             `json:"sourceOffsets,omitempty"`
+	ReflowGroup        int               `json:"reflowGroup,omitempty"`
 }
 type PolishSelectionContext struct {
 	Opening   string           `json:"opening"`

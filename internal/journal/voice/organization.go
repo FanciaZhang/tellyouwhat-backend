@@ -70,6 +70,7 @@ func (p OrganizationPlan) Validate() error {
 	ids, sources, count, targets := map[string]bool{}, map[string]SourceUtterance{}, 0, 0
 	for _, section := range p.Sections {
 		request := section.Polish
+		rewrite := written && writtenRewritePrompts[section.WritingStyle] != ""
 		if request == nil || request.Lightweight || request.Paused || request.Deferred || section.Identity != nil ||
 			section.RecordingContext != nil || section.Revision < 0 || len(section.Words) > 32 ||
 			len(request.Targets) == 0 || len(request.Context) > 2 || len(request.ReusableContextIDs) > 0 || validateNarrator(request.Narrator) != nil {
@@ -83,7 +84,8 @@ func (p OrganizationPlan) Validate() error {
 			if uuid.Validate(t.ID) != nil || ids[t.ID] || !validPolishStyle(t.Style) ||
 				len(t.Turns) > 512 || len(t.SourceIDs) > 512 ||
 				len(t.SourceKeys) != 0 && len(t.SourceKeys) != len(t.Turns) ||
-				len(t.SourceOffsets) != 0 && len(t.SourceOffsets) != len(t.Turns) {
+				len(t.SourceOffsets) != 0 && len(t.SourceOffsets) != len(t.Turns) ||
+				t.ReflowGroup != 0 && (!rewrite || t.Style != "body" || t.ReflowGroup < 1 || t.ReflowGroup > 1024) {
 				return ErrInvalid
 			}
 			ids[t.ID] = true

@@ -84,6 +84,82 @@ func TestWrittenFinalOrganizationSharesMetadataButKeepsAuthoredParagraphs(t *tes
 	}
 }
 
+func TestWrittenRedraftStylesReflowOnlyPlainProse(t *testing.T) {
+	targets := []PolishTarget{
+		{ID: uuid.NewString(), Text: "开会拖了四十分钟。", Style: "body", ReflowGroup: 1},
+		{ID: uuid.NewString(), Text: "小梁的袖口湿了。", Style: "body", ReflowGroup: 1},
+		{ID: uuid.NewString(), Text: "回家\n以后", Style: "heading2"},
+		{ID: uuid.NewString(), Text: "撑开伞晾的时候有点想哭。", Style: "body", ReflowGroup: 4},
+	}
+	plan := OrganizationPlan{Version: FinalOrganizationVersion, Source: writtenOrganizationSource,
+		Sections: []Snapshot{{Polish: &PolishRequest{Targets: targets}}}, Metadata: &FinalOrganizationContext{}}
+	policy := promptconfig.Defaults("lite", "pro", "voice", 90)["journal"].Journal
+	for _, style := range []WritingStyle{"rewrite-scene", "rewrite-reverse", "rewrite-detail", "rewrite-reflection", "rewrite-conversation", "rewrite-letter"} {
+		t.Run(string(style), func(t *testing.T) {
+			plan.Sections[0].WritingStyle = style
+			if err := plan.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := prepareFinalOrganization(plan, false, nil, policy, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload struct{ Instructions, Input string }
+			var input struct{ Sections [][]finalOrganizationTarget }
+			if err := json.Unmarshal(prepared.Body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(payload.Input), &input); err != nil {
+				t.Fatal(err)
+			}
+			if selected := writtenRewritePrompts[style]; selected == "" ||
+				!strings.Contains(payload.Instructions, selected) ||
+				!strings.Contains(payload.Instructions, finalWrittenRedraftInstructions) ||
+				strings.Contains(payload.Instructions, finalWrittenInstructions) ||
+				strings.Contains(payload.Instructions, finalOrganizationInstructions) ||
+				!strings.Contains(string(prepared.Body), `"checks":{`) || !strings.Contains(payload.Instructions, writtenRewriteExample) {
+				t.Fatal("redraft prompt did not select the requested approach independently of speech and proofreading")
+			}
+			if got := input.Sections[0]; len(got) != 3 || !got[0].Reflow ||
+				got[0].Current != targets[0].Text+"\n\n"+targets[1].Text ||
+				got[1].Reflow || got[1].Current != targets[2].Text || !got[2].Reflow {
+				t.Fatalf("wrong authored layout: %+v", got)
+			}
+		})
+	}
+	groups := []finalOrganizationGroup{
+		{Target: "T1", Paragraphs: []PolishParagraph{{Text: "小梁的袖口湿了，我晚散了四十分钟。"}}},
+		{Target: "T2", Paragraphs: []PolishParagraph{{Text: "回家\n以后"}}},
+		{Target: "T3", Paragraphs: []PolishParagraph{{Text: "我把伞撑开晾着。\n\n有点想哭。"}}},
+	}
+	decode := func() (*FinalOrganizationResult, error) {
+		raw, err := json.Marshal(map[string]any{"groups": groups, "title": "雨夜"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decodeFinalOrganization(string(raw), plan, false, nil)
+	}
+	result, err := decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paragraphs := result.Revisions[0].Paragraphs
+	if len(paragraphs) != 4 || !slices.Equal(paragraphs[0].TargetIDs, []string{targets[0].ID, targets[1].ID}) ||
+		paragraphs[1].Style != "heading2" || !slices.Equal(paragraphs[1].TargetIDs, []string{targets[2].ID}) ||
+		paragraphs[2].Text != "我把伞撑开晾着。" || paragraphs[3].Text != "有点想哭。" ||
+		!slices.Equal(paragraphs[3].TargetIDs, []string{targets[3].ID}) {
+		t.Fatalf("wrong rewritten layout: %+v", paragraphs)
+	}
+	groups[1].Paragraphs = append(groups[1].Paragraphs, PolishParagraph{Text: "多出来的一段"})
+	if _, err := decode(); err == nil {
+		t.Fatal("allowed reflow on a protected heading")
+	}
+	plan.Sections[0].WritingStyle = writtenProofreadStyle
+	if err := plan.Validate(); err == nil {
+		t.Fatal("allowed reflow with proofreading")
+	}
+}
+
 func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T) {
 	turns := make([]string, 46)
 	for i := range turns {
