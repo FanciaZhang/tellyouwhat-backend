@@ -601,6 +601,13 @@ with dev.test_operations_transition(r,revision):pass
                            ('HEALTH_APP_STORE_PRIVATE_KEY_PATH', '/production/key.p8'), ('PLATFORM_APPS', 'health,birthday')]:
             with self.subTest(key=key), self.assertRaises(OperationError):
                 dev.validate_storekit({**app, key:value}, 'HEALTH')
+        detached = {**app, 'PLATFORM_APPS': 'health,journal,birthday'}
+        with self.assertRaises(OperationError):
+            dev.validate_storekit(detached, 'HEALTH', isolated=True)
+        detached['HEALTH_APP_STORE_PRIVATE_KEY_PATH'] = dev.STOREKIT_KEY_TARGET
+        dev.validate_storekit(detached, 'HEALTH', isolated=True)
+        with self.assertRaises(OperationError):
+            dev.validate_storekit(detached, 'HEALTH')
 
     def test_selected_source_rejects_mixed_identity_credentials_and_configuration(self):
         self.assertEqual(dev.selection(self.runtime, self.source)[2], ['0001_example.sql'])
@@ -989,7 +996,7 @@ with dev.test_operations_transition(r,revision):pass
         result = self.update()
         self.assertEqual(result['previous']['source'], self.old_source)
         self.assertEqual(dev.admin.settings(self.old_folder)['ADMIN_APPS'], 'journal')
-        self.assertEqual(dev.admin.settings(self.folder)['ADMIN_APPS'], 'health,journal,birthday,albums')
+        self.assertEqual(dev.admin.settings(self.folder)['ADMIN_APPS'], 'health,journal,birthday')
         with self.assertRaisesRegex(OperationError, 'narrow'):
             dev.admin.require_transition(self.folder, self.old_folder)
 

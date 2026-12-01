@@ -61,19 +61,28 @@ HEALTH_SETTINGS = HEALTH_ENDPOINTS | {'HEALTH_APPLE_BUNDLE_ID', 'HEALTH_APPLE_TE
 STOREKIT_FIELDS = {'APP_STORE_ENV', 'APP_STORE_ISSUER_ID', 'APP_STORE_KEY_ID',
                   'APP_STORE_PRIVATE_KEY_PATH', 'APP_STORE_ROOT_PEM_PATH', 'APP_STORE_APP_APPLE_ID'}
 STOREKIT_SETTINGS = {prefix + '_' + key for prefix in ('HEALTH', 'JOURNAL') for key in STOREKIT_FIELDS}
+STOREKIT_OVERLAY = 'compose.platform-storekit-test.yaml'
+STOREKIT_OVERLAY_SHA256 = '988fa558df167a744ecd833e70781bbefd0b72c2f14b23150c62598a261d0f47'
+STOREKIT_KEY = Path('/opt/tellyouwhat/platform-test/secrets/storekit.p8')
+STOREKIT_KEY_TARGET = '/platform-test-storekit.p8'
 HEALTH_SETTINGS |= {k for k in STOREKIT_SETTINGS if k.startswith('HEALTH_')}
 
-def validate_storekit(app, prefix, source=None):
+def validate_storekit(app, prefix, source=None, *, isolated=False):
     values = {k: app.get(prefix + '_' + k) for k in STOREKIT_FIELDS}
     if not any(v is not None for v in values.values()):
         return  # Retained selections used server development grants.
     # Read the exact retained rollback selection; new selections require the verified key.
     expected = {'APP_STORE_ENV': 'Sandbox', 'APP_STORE_ISSUER_ID': '1f4f7f07-26b1-4226-9518-5bd19f8440b8',
-                'APP_STORE_KEY_ID': ('4TVBWNCPNR' if source == '0a6a8acd32414df5d55186c4a4f30e42f87f0b5e' else 'YTX5GYG2Z5'), 'APP_STORE_PRIVATE_KEY_PATH': '/album-secrets/album-app-store.p8',
+                'APP_STORE_KEY_ID': ('4TVBWNCPNR' if source == '0a6a8acd32414df5d55186c4a4f30e42f87f0b5e' else 'YTX5GYG2Z5'),
+                'APP_STORE_PRIVATE_KEY_PATH': STOREKIT_KEY_TARGET if isolated else '/album-secrets/album-app-store.p8',
                 'APP_STORE_ROOT_PEM_PATH': '/config/apple-app-store-roots.pem',
                 'APP_STORE_APP_APPLE_ID': {'HEALTH': '6824089036', 'JOURNAL': '6824089154'}[prefix]}
-    if values != expected or 'albums' not in app.get('PLATFORM_APPS', '').split(','):
+    if values != expected or isolated == ('albums' in app.get('PLATFORM_APPS', '').split(',')):
         raise OperationError('development StoreKit must use the reviewed Sandbox app and mounted key')
+
+
+def storekit_selected(folder):
+    return (folder / STOREKIT_OVERLAY).exists()
 
 
 def applications(folder):
@@ -84,7 +93,8 @@ def selection_files(folder):
     return {**FILES, **(albums.FILES if albums.selected(folder) else {}),
             **(albums.WORKER_FILES if albums.worker_selected(folder) else {}),
             **(journal.READ_ALOUD_FILES if journal.read_aloud_selected(folder) else {}),
-            **(admin.FILES if admin.selected(folder) else {})}
+            **(admin.FILES if admin.selected(folder) else {}),
+            **({STOREKIT_OVERLAY: 4096} if storekit_selected(folder) else {})}
 
 
 def running_services(folder):
@@ -154,6 +164,12 @@ def selection(runtime, source):
         journal.validate_read_aloud_overlay(folder, archive)
         admin.validate(folder, compose, archive)
         albums.validate_worker(folder, compose, archive)
+        if storekit_selected(folder):
+            overlay = (folder / STOREKIT_OVERLAY).read_bytes()
+            if (STOREKIT_OVERLAY not in names or archive.extractfile(STOREKIT_OVERLAY).read() != overlay
+                    or hashlib.sha256(overlay).hexdigest() != STOREKIT_OVERLAY_SHA256
+                    or not any(app.get(k) == STOREKIT_KEY_TARGET for k in STOREKIT_SETTINGS)):
+                raise OperationError('platform test StoreKit mount differs from the reviewed source')
         config = archive.extractfile('internal/config/platform.go') if 'internal/config/platform.go' in names else None
         explicit_apps = config is not None and b'"PLATFORM_APPS"' in config.read()
         # Retained recovery selections must be validated using their own configuration contract.
@@ -195,7 +211,7 @@ def selection(runtime, source):
     elif any(k.startswith('JOURNAL_') for k in app):
         raise OperationError('Journal credentials require its explicit test application selection')
     for prefix in ('HEALTH', 'JOURNAL'):
-        validate_storekit(app, prefix, source)
+        validate_storekit(app, prefix, source, isolated=storekit_selected(folder))
     albums.validate(folder, app, compose)
     if albums.selected(folder) and not recording.available(folder):
         raise OperationError('Albums admission requires the reviewed shared test topology')
@@ -207,7 +223,8 @@ def compose(folder, *args):
             '-f', str(folder / 'compose.platform-test.yaml'),
             *(['-f', str(folder / albums.OVERLAY)] if albums.selected(folder) else []),
             *(['-f', str(folder / journal.READ_ALOUD_OVERLAY)] if journal.read_aloud_selected(folder) else []),
-            *(['-f', str(folder / admin.OVERLAY)] if admin.selected(folder) else []), *args]
+            *(['-f', str(folder / admin.OVERLAY)] if admin.selected(folder) else []),
+            *(['-f', str(folder / STOREKIT_OVERLAY)] if storekit_selected(folder) else []), *args]
 
 
 def ready(folder=None):
@@ -273,6 +290,11 @@ def verify_running(runtime, folder, source, label):
             admin.verify(running, folder)
         else:
             journal.verify_read_aloud(running, folder, service)
+        mounts = [m for m in running.get('Mounts', []) if m.get('Destination') == STOREKIT_KEY_TARGET]
+        expected_mount = service == 'gateway' and storekit_selected(folder)
+        if len(mounts) != int(expected_mount) or any(
+                m.get('Type') != 'bind' or m.get('RW') is not False or m.get('Source') != str(STOREKIT_KEY) for m in mounts):
+            raise OperationError('platform test StoreKit key escaped its read-only gateway mount')
         if albums.selected(folder):
             if service == 'gateway':
                 albums.verify_gateway(running, folder)
@@ -397,7 +419,9 @@ def update_configuration(runtime, source, previous_source, folder, record):
     recording.require_transition(old, folder)
     admin.require_transition(old, folder)
     before_apps, after_apps = applications(old), applications(folder)
-    if not set(before_apps) <= set(after_apps):
+    retiring_albums = (before_apps == ['health', 'journal', 'birthday', 'albums']
+                       and after_apps == ['health', 'journal', 'birthday'])
+    if not retiring_albums and not set(before_apps) <= set(after_apps):
         raise OperationError('platform test update cannot silently disable an existing application')
     permitted = {'BIRTHDAY_DEV_ACTIVATION_SECRET', 'BIRTHDAY_ALLOWED_APP_BUILDS', 'HEALTH_ALLOWED_APP_BUILDS',
                  'BIRTHDAY_AI_ENABLED', 'BIRTHDAY_AI_ONLY', 'PLATFORM_APPS'}
@@ -411,6 +435,9 @@ def update_configuration(runtime, source, previous_source, folder, record):
     compose_changes = {'PLATFORM_TEST_ENV_FILE', 'PLATFORM_TEST_IMAGE_TAG'}
     if admin.selected(folder):
         compose_changes.add('PLATFORM_TEST_ADMIN_ENV_FILE')
+    if retiring_albums:
+        permitted |= set(albums.REGISTRY)
+        compose_changes |= albums.COMPOSE_KEYS
     if 'albums' in after_apps:
         compose_changes.add('PLATFORM_ALBUM_ENV_FILE')
         compose_changes.add('PLATFORM_ALBUM_WORKER_ENV_FILE')
@@ -464,7 +491,8 @@ def update_configuration(runtime, source, previous_source, folder, record):
         atomic_json(state_path, previous)
     activation_started = False
     try:
-        if photo_fence:
+        if photo_fence or (retiring_albums and albums.worker_selected(old)):
+            activation_started = retiring_albums
             albums.stop_worker(runtime)
         if pending_migration:
             # Keep APIs available; photo writers have drained before either database is changed.
@@ -485,11 +513,13 @@ def update_configuration(runtime, source, previous_source, folder, record):
                         'album_migrations': len(album_names), 'album_latest_migration': album_names[-1]}
             atomic_json(state_path, previous)
         activation_started = True
-        if albums.worker_selected(folder) or albums.worker_selected(old):
+        if albums.worker_selected(folder) or (albums.worker_selected(old) and not retiring_albums):
             albums.start_worker(runtime, folder)
         runtime.execute('platform-test-update-start', compose(folder, 'up', '-d', '--no-build', '--no-deps', *running_services(folder)), timeout=120)
         ready(folder)
         verify_running(runtime, folder, source, 'platform-test-update-check')
+        if retiring_albums:
+            previous = {k: v for k, v in previous.items() if not k.startswith('album_')}
         previous = {k: v for k, v in previous.items() if k != 'album_worker_transition'}
         result = {**previous, 'source': source, 'release': str(folder), 'files': record['files'],
                   'apps': after_apps,

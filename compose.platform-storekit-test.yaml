@@ -1,0 +1,8 @@
+services:
+  gateway:
+    volumes:
+      - type: bind
+        source: /opt/tellyouwhat/platform-test/secrets/storekit.p8
+        target: /platform-test-storekit.p8
+        read_only: true
+        bind: {create_host_path: false}

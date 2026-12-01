@@ -457,6 +457,34 @@ def publish(runtime, state):
                    acceptance="internal", deployment=state["phase"], proxyRevision=state.get("proxyRevision"))
 
 
+def retire_albums_route(runtime):
+    state = read_state(runtime)
+    if not state or state.get('phase') != 'STABLE' or state.get('candidate'):
+        raise OperationError('wait for the shared production release to settle')
+    from ops_albums import selected
+    slots = {k: state[k] for k in ('current', 'previous') if state.get(k)}
+    if any(selected(read_environment(slot_path(runtime, slot) / '.env.production')) for slot in slots.values()):
+        raise OperationError('an Albums route is still part of a shared release')
+    if any('proxy' not in slot for slot in slots.values()):
+        raise OperationError('current and rollback routes must have recorded proxy selections')
+    assert_route(slots['current'])
+    live = capture_proxy(runtime)
+    if slots['current']['proxy'].get('legacyAlbums') != live['legacyAlbums']:
+        raise OperationError('legacy Albums route differs from the active release record')
+    retired = {k: {**slot, 'proxy': {**slot['proxy'], 'legacyAlbums': None}} for k, slot in slots.items()}
+    revision = switch_proxy(runtime, retired['current'])
+    try:
+        if 'api.albums.tellyouwhat.cn' in proxy_hosts(proxy_config()):
+            raise OperationError('legacy Albums hostname remains active')
+        require_ready(runtime, retired['current'], 1)
+        write_state(runtime, state, **retired, proxyRevision=revision)
+    except Exception:
+        switch_proxy(runtime, slots['current'])
+        raise
+    publish(runtime, state)
+    return runtime.record('albums-route-retirement', passed=True, source=retired['current']['tag'])
+
+
 def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
     from disruptive_release import capacity_check, clear_offer
     from release import validate

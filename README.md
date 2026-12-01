@@ -92,3 +92,5 @@ CI 先核对验证证据，再并行执行需要的 Go、运维和 Swift 契约�
 ## 相册旧服务
 
 相册 API、媒体 Worker 和专用 CI 已退役。已有服务的迁移记录、备份和回滚校验继续按登记版本处理。若共享网关仍在承载相册，发布预检会阻止新版本覆盖该网关。旧服务按保存的源码、镜像和配置恢复，旧 COS 恢复传输工具可从退役前的 `21c3bc69` 构建。详见[相册运维说明](deploy/albums/README.md)。
+
+退役旧独立生产入口使用 `deploy/tencent/release.py retire-albums-route`，同时清理当前与回滚版本的 Caddy 选择。共享测试退役时，先将健康和手记使用的 Sandbox StoreKit 密钥迁入 `/opt/tellyouwhat/platform-test/secrets/storekit.p8`，以只读方式挂载给网关。验证仅启用健康、手记、生日的登记版本后，再使用 `test_routes.py --enable health journal birthday --admin --retire-albums` 删除测试入口。

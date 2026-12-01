@@ -259,7 +259,7 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["deploy", "bootstrap", "maintain", "recover"])
+    parser.add_argument("action", choices=["deploy", "bootstrap", "maintain", "recover", "retire-albums-route"])
     parser.add_argument("--backend-dir", default=os.getenv("TELLYOUWHAT_BACKEND_DIR", "/opt/tellyouwhat/backend"))
     parser.add_argument("--tag")
     parser.add_argument("--registry")
@@ -290,6 +290,9 @@ def main():
                 except (OperationError, OSError) as error:
                     result["cleanup"] = {"passed": False, "error": str(error)}
                     runtime.record("release_cleanup", passed=False, tag=args.tag, error=str(error))
+            elif args.action == "retire-albums-route":
+                from blue_green import retire_albums_route
+                result = retire_albums_route(runtime)
             else:
                 import blue_green
                 result = blue_green.adopt(runtime) if args.action == "bootstrap" else getattr(blue_green, args.action)(runtime, attempts)
