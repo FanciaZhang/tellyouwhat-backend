@@ -10,7 +10,7 @@ on:
         required: true
         default: health
         type: choice
-        options: [health, backup, restore, maintenance, providers, rollback]
+        options: [health, backup, restore, maintenance, providers]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 25
     environment: production
     concurrency:
-      group: backend-production
+      group: ${{ (github.event_name == 'schedule' || inputs.operation == 'health') && 'backend-health' || 'backend-production' }}
       cancel-in-progress: false
     steps:
       - name: Configure pinned SSH connection
@@ -42,12 +42,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$OPERATION" in
-            health|backup|restore|maintenance|providers) script=operations.py ;;
-            rollback) script=release.py ;;
+            health|backup|restore|maintenance|providers) ;;
             *) exit 2 ;;
           esac
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            "$DEPLOY_USER@$DEPLOY_HOST" python3 "/opt/tellyouwhat/backend/deploy/tencent/$script" "$OPERATION" | tee "$RUNNER_TEMP/operation.json"
+            "$DEPLOY_USER@$DEPLOY_HOST" python3 "/opt/tellyouwhat/backend/deploy/tencent/operations.py" "$OPERATION" | tee "$RUNNER_TEMP/operation.json"
           cat "$RUNNER_TEMP/operation.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Report failed operational check
         if: failure()

@@ -15,7 +15,6 @@ import tempfile
 import time
 
 from ops_common import OperationError, Runtime, read_environment, compose_command, install_operations
-from ops_backup import create_backup, verify_backup
 from ops_artifacts import cleanup
 
 
@@ -202,15 +201,9 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
     require_continuity(runtime.config, config)
     require_disk_space(runtime)
     prepare(runtime, config)
-    backup = create_backup(runtime, scope='production')
-    verify_backup(runtime, runtime.backups / backup["filename"])
-    runtime.record("release_backup", tag=tag, registry=registry, source_run=source_run,
-                   filename=backup["filename"], sha256=backup["sha256"])
     if strategy == "disruptive":
         from disruptive_release import deploy as disruptive_deploy
         return disruptive_deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run, confirmation)
-    if strategy != "blue-green":
-        raise OperationError("unsupported release strategy")
     from blue_green import read_state, deploy as slot_deploy
     if read_state(runtime):
         return slot_deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run)
@@ -264,29 +257,9 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
         raise OperationError("deployment failed; " + ("previous healthy version restored" if recovered else "inspect private release diagnostics")) from error
 
 
-def rollback(runtime, attempts):
-    from blue_green import read_state, rollback as slot_rollback
-    if read_state(runtime):
-        return slot_rollback(runtime, attempts)
-    record = json.loads((runtime.state / "release.json").read_text())
-    previous = record.get("previous")
-    if not previous:
-        raise OperationError("no verified previous release is available")
-    current = record["current"]
-    require_automation_compatibility(current, previous)
-    from ops_recording import require_continuity
-    require_continuity(runtime.config, read_environment(runtime.root / previous['snapshot'] / '.env.production'))
-    try:
-        recover(runtime, previous, attempts)
-    except Exception:
-        recover(runtime, current, attempts)
-        raise
-    return {"passed": True, **runtime.record("release", current=previous, previous=current, acceptance="internal", rolled_back=True)}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["deploy", "rollback", "bootstrap", "maintain", "recover"])
+    parser.add_argument("action", choices=["deploy", "bootstrap", "maintain", "recover"])
     parser.add_argument("--backend-dir", default=os.getenv("TELLYOUWHAT_BACKEND_DIR", "/opt/tellyouwhat/backend"))
     parser.add_argument("--tag")
     parser.add_argument("--registry")
@@ -303,7 +276,7 @@ def main():
             raise OperationError("READINESS_ATTEMPTS must be positive")
         runtime = Runtime(args.backend_dir)
         lock_wait = 0 if args.action == "maintain" else 600
-        # Reconciliation never migrates data; it must continue during backups and cleanup.
+        # Reconciliation never migrates data; it must continue during scheduled operations.
         operations_lock = contextlib.nullcontext() if args.action == "maintain" else runtime.lock(wait_seconds=lock_wait)
         with operations_lock, runtime.lock("deployment", wait_seconds=lock_wait):
             runtime.refresh()
@@ -317,8 +290,6 @@ def main():
                 except (OperationError, OSError) as error:
                     result["cleanup"] = {"passed": False, "error": str(error)}
                     runtime.record("release_cleanup", passed=False, tag=args.tag, error=str(error))
-            elif args.action == "rollback":
-                result = rollback(runtime, attempts)
             else:
                 import blue_green
                 result = blue_green.adopt(runtime) if args.action == "bootstrap" else getattr(blue_green, args.action)(runtime, attempts)

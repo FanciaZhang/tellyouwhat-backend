@@ -49,7 +49,7 @@ func TestCostBudgetSurvivesRestartAndResetsByCalendarMonth(t *testing.T) {
 }
 func TestUnsettledCostRemainsChargedAfterRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cost.json")
-	now := time.Now()
+	now := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	limits := costcontrol.Limits{MonthlyBudgetNanos: 100, MaxConcurrent: 2, LeaseDuration: time.Minute}
 	store, _ := NewFileCostStore(path, limits.MonthlyBudgetNanos, now)
 	c, _ := costcontrol.New(store, limits, func() time.Time { return now })

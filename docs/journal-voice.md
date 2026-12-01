@@ -307,10 +307,8 @@ only after physical-device background/offline acceptance and the cost gate.
   checks the ready frame and rejection of a reused ticket. iOS carries the same
   generated public contract.
 - The gateway-only App Attest hotfix override was retired. The deployment record
-  in `.operations/release.json` points to a complete rollback image set that
-  preserves that previous assertion fix. From `/opt/tellyouwhat/backend`, use
-  `python3 deploy/tencent/release.py rollback` to restore it. This restores the
-  pre-voice code; the additive database column is retained.
+  in `.operations/release.json` recorded the previous image set with that
+  assertion fix. Current releases use the [blue-green runbook](single-host-blue-green-runbook.md).
 - The public IP HTTPS readiness check passes. The existing `api-key-journalpp`
   speech credential is now configured as `JOURNAL_SPEECH_API_KEY` on the server,
   and the existing Ark key and Pro model supply diary rewriting. No new key or

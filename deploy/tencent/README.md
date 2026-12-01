@@ -68,7 +68,7 @@ production Environment 可用同名变量 `JOURNAL_TTS_MONTHLY_CHARACTERS` 覆�
 `JOURNAL_TTS_PROBE_DAILY_CHARACTERS` 和已有项目费用保护共同限制。
 部署器将受保护 Secret 写为 `.journal-read-aloud/<版本>.txt`，所有者为 UID 65532、权限 0600，
 只读挂载给 gateway 和 admin；配置自动记录主机与容器路径，不把密钥值写进运行环境。
-版本文件保留给活动与回滚配置，不作为缓存删除；失败、取消和重试清理本次暂存副本。
+版本文件保留给活动槽和失败恢复，不作为缓存删除；失败、取消和重试清理本次暂存副本。
 未启用时挂载 `/dev/null`，原有服务无需新增凭据。缺失凭据、混用开发路径或额度无效会拒绝发布。
 
 目录必须在正式后台通过真实合成验证后发布，测试环境的目录与验证证据不自动写入正式数据库。
@@ -77,22 +77,17 @@ production Environment 可用同名变量 `JOURNAL_TTS_MONTHLY_CHARACTERS` 覆�
 
 ## 4. CI/CD flow
 
-Pull Request 与 `main` push 会执行：
+Pull Request 验证准确 head。需要执行的 Go/MySQL/Redis、运维和 Swift 契约检查并行运行。
+`main` 同时构建 gateway、worker、admin、adminctl、migrate 和 maintenance 六个提交 SHA 镜像。
+相同输入已通过时复用验证证据，相同提交已有经过验证的镜像时复用构建结果。
 
-1. 使用独立 MySQL 8.4、Redis 8 的 Go 测试、`go vet`、所有命令构建、OpenAPI 生成一致性检查和 Swift contract 测试；
-2. gateway、worker、admin、adminctl、migrate、maintenance 六个容器镜像构建；
-3. 非 PR 构建发布提交 SHA 和 `main` 标签到 GHCR；
-4. 仅当 production gate 开启或手动选择部署阶段时，将 Compose、Caddyfile、部署脚本、生产环境与四个 Apple 私钥上传到独立候选目录；
-5. 创建加密数据库备份，拉取绑定提交 SHA 的镜像集并运行迁移，保存旧配置后再切换 gateway、worker、admin，验证本次启用的 App、Worker 和管理后台；
-6. 完整公网发布再启动 Caddy，由独立的 `verify-public` job 从受保护部署配置生成检查目标，验证所有启用 App 及管理后台的真实 DNS、可信 TLS、HTTP 200 和各自就绪响应（相册为 `code: ok`，其他入口为 `status: ready`）。
+生产发布等待检查和镜像就绪，再一次上传 Compose、Caddyfile、部署脚本和受保护配置包。
+服务器使用镜像摘要，按顺序迁移、检查候选并切流。选择 `public` 时同一作业接着验证
+已启用 App 和管理后台的公网 HTTPS。
 
-构建缓存按服务名隔离。GitHub Actions 缓存导出最多等待两分钟，使用 BuildKit 的 `ignore-error=true` 将缓存写入失败降为非阻断结果；后续构建可以重新生成缓存。此设置仅作用于缓存导出，编译、测试、镜像导出和 GHCR 上传失败仍会阻止部署，不对整个构建任务设置 `continue-on-error`。参数语义见 [Docker 缓存文档](https://docs.docker.com/build/cache/backends/gha/)。
-
-未初始化蓝绿状态的单机部署使用 `docker compose up -d` 替换每个服务的唯一容器，存在停止旧进程到新进程就绪的不可用窗口。Gateway 最多等待约 20 秒完成正在处理的请求，随后还需要新进程启动；长连接可能中断。就绪检查和失败回滚用于确认、恢复服务，不提供零停机保证。备份和拉取镜像在切换容器前执行，其耗时不等于接口中断时长。
-
-初始化后默认使用蓝绿发布；CPU 或内存不足时只提供人工中断入口，不自动停止现有服务。`Backend Disruptive Deployment` 要求核对失败运行、完整版本及本次中断确认，复用已验证镜像。正常发布与人工中断共用部署工作流、生产环境、备份和主机锁。资源预算、首次启用和恢复步骤见 [单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)。
-
-每次部署保留迁移前的加密数据库备份。备份使用 `mysqldump --single-transaction --quick` 在线读取，不主动停止应用；仍会消耗数据库读资源。备份只保留恢复策略允许的后台控制数据，其余表仅保存结构。数据库迁移可能改变结构或数据，回退镜像不能代替数据恢复。纯代码发布并非一定需要新的备份，但当前统一备份策略保留发布前恢复基线；如改为按需备份，应根据目标数据库实际待执行的迁移与最近有效备份判定，不能仅根据 Git diff 跳过。
+初始化后默认使用蓝绿发布。容量不足时由当前版本继续服务，人工中断入口仍需确认。
+未初始化的单机容器替换可能中断连接。候选发布失败时恢复原运行选择，已完成的发布通过新版本修复。
+正常发布无需执行新的备份。定时加密备份和隔离恢复单独运行。见 [单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)。
 
 手动运行仅允许 `main` 分支，`deployment` 输入有三个值：
 
@@ -140,7 +135,7 @@ curl -fsS http://127.0.0.1:18081/healthz
 curl -fsS -H 'Host: admin.tellyouwhat.cn' http://127.0.0.1:18082/readyz
 ```
 
-`PUBLIC_PROXY_MODE=docker` 由 Compose 中的 Caddy 管理公网 80/443。服务器已有原生 Caddy 或其他代理时，设置 `PUBLIC_PROXY_MODE=external`，发布流程保留现有代理，只更新和验证内部服务；独立的 `verify-public` job 仍须通过本次启用的所有 App 及管理后台 HTTPS 入口的验收。
+`PUBLIC_PROXY_MODE=docker` 由 Compose 中的 Caddy 管理公网 80/443。服务器已有原生 Caddy 或其他代理时，设置 `PUBLIC_PROXY_MODE=external`，发布流程保留现有代理，只更新和验证内部服务；选择 `public` 时，部署作业还会验证所有启用的 App 和管理后台的 HTTPS 入口。
 
 首次接入原生 Caddy 的健康/手记基础模板为 [`Caddyfile.external`](../single-server/Caddyfile.external)。蓝绿发布从候选配置生成全部启用 App 的站点，共享所选网关端口；管理后台使用对应槽位的独立端口。代理不读取完整环境文件，只渲染域名和证书联系方式。切换前验证包含其他站点的完整配置，切换后检查每个 App 域名实际只指向所选网关；测试与 OTA 入口不随正式槽位改变。
 
@@ -174,7 +169,7 @@ docker compose --env-file /opt/tellyouwhat/backend/.env.production \
 
 定时任务以后端部署目录的非 root 所有者运行。systemd 在任务启动时通过 `LoadCredential` 提供只读配置副本，并将 `TELLYOUWHAT_ENV_FILE` 指向该副本；Python 运行参数和 Compose 的容器 `env_file` 使用同一份配置。仅运行此定时服务时，原 `.env.production` 可为 `root:root 0600`。需要支持服务凭据的 systemd；当前服务器为版本 255。机制见 [systemd 服务凭据](https://systemd.io/CREDENTIALS/)。
 
-直接 SSH 运维和发布由 `PRODUCTION_USER` 执行，需要该用户读取生产配置，并能够写入镜像版本、运行文件及 `.operations`。此模式下 `.env.production` 应归部署用户所有，保持 `0600`；部署记录、`.releases` 及当前和上一个回滚快照也须由同一用户访问。环境文件和密钥不应放宽为其他用户可读。修复历史 root 部署的归属偏差时，仅调整已核实的运行配置、记录和对应快照，保留内容、现有文件权限及容器密钥组，不对整个部署目录递归修改。
+直接 SSH 运维和发布由 `PRODUCTION_USER` 执行，需要该用户读取生产配置，并能够写入镜像版本、运行文件及 `.operations`。此模式下 `.env.production` 应归部署用户所有，保持 `0600`；部署记录、`.releases` 及发布恢复快照也须由同一用户访问。环境文件和密钥不应放宽为其他用户可读。修复历史 root 部署的归属偏差时，仅调整已核实的运行配置、记录和对应快照，保留内容、现有文件权限及容器密钥组，不对整个部署目录递归修改。
 
 更新 `compose.production.yaml`、`ops_common.py` 与 `install-operations.sh` 后，重新执行 `deploy/tencent/install-operations.sh` 安装定时服务。保留服务器已有时区挂载和其他运行配置，按修复范围替换。核验应包含非 root 服务的配置读取、`docker compose config --quiet`、真实加密备份与隔离恢复演练；仅有 timer 列表不能证明任务执行成功。
 
@@ -199,14 +194,6 @@ gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main
 
 `restore` 校验备份的 HMAC、文件摘要、表集合和每张表的行数，导入临时 MySQL 容器的 tmpfs；该容器无网络和生产数据库挂载，结束后删除。`providers` 使用少量合成文本和图片验证 TOS 私有读写及 Health/Journal 方舟模型，不执行用户购买或修改真实权益。
 
-镜像及配置回滚：
-
-```sh
-gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f operation=rollback
-```
-
-回滚仅恢复上一版已验证的代码与运行配置，不回退数据库迁移。迁移必须保持前后版本兼容；涉及破坏性 schema 变更时应另行准备数据迁移与恢复方案。前一版恢复失败时，会重新启动当前版并检查就绪。再次执行回滚可以切回刚才的版本。每次成功的发布记录均包含两版的准确 SHA。
-
 托管 MySQL 与 Redis 不属于 Compose 项目，更新或清理应用容器不会删除数据库。服务器重启后 Docker 自动启动三个应用容器，systemd 恢复定时任务。依赖故障应由就绪检查报错并保留失败任务的重试状态；不要用删除数据库或清空队列处理依赖故障。
 
 首次管理员创建与应急恢复命令见 [`../single-server/README.md`](../single-server/README.md)。
@@ -218,5 +205,5 @@ gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main
 由 `PRODUCTION_ENV_FILE` 中的 `AI_CONFIG_WRITES_ENABLED`、
 `AI_ENDPOINT_WRITES_ENABLED` 控制，默认关闭。发布流水线自动安装 UID 65532、
 0600 的独立版本凭证并加载 admin 专属 Compose 挂载；共享 `.env.production`
-只记录路径。回滚恢复原挂载路径和写入开关。不要手工把 AK/SK 放进环境文件
+只记录路径。切流失败时恢复原挂载路径和写入开关。不要手工把 AK/SK 放进环境文件
 或现有的共享 `secrets/` 目录。

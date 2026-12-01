@@ -16,11 +16,6 @@ on:
         type: string
         default: ''
 
-    outputs:
-      public_targets:
-        description: Public readiness targets from the deployed protected configuration
-        value: ${{ jobs.deploy.outputs.public_targets }}
-
 permissions:
   contents: read
   packages: read
@@ -34,8 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: production
-    outputs:
-      public_targets: ${{ steps.public_targets.outputs.targets }}
     concurrency:
       group: backend-production
       cancel-in-progress: false
@@ -112,25 +105,27 @@ jobs:
           DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
         run: |
+          set -euo pipefail
           test -n "$DEPLOY_HOST"
           test -n "$DEPLOY_USER"
-          remote_stage="/opt/tellyouwhat/backend/.incoming-${GITHUB_SHA}"
-          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" "install -d -m 700 '$remote_stage/secrets' '$remote_stage/deploy/single-server' '$remote_stage/deploy/tencent'"
-          scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes compose.production.yaml compose.ark-management.yaml compose.journal-recording.yaml "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/"
-          scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes deploy/single-server/Caddyfile deploy/single-server/Caddyfile.external "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/deploy/single-server/"
-          operations_scripts=(deploy/tencent/deploy-production.sh deploy/tencent/readiness.sh deploy/tencent/install-operations.sh)
+          umask 077
+          bundle=$(mktemp -d "$RUNNER_TEMP/tellyouwhat-release.XXXXXX")
+          trap 'rm -rf -- "$bundle"' EXIT
+          mkdir -p "$bundle/secrets" "$bundle/deploy/single-server" "$bundle/deploy/tencent"
+          cp compose.production.yaml compose.ark-management.yaml compose.journal-recording.yaml "$bundle/"
+          cp deploy/single-server/Caddyfile deploy/single-server/Caddyfile.external "$bundle/deploy/single-server/"
+          cp deploy/tencent/{deploy-production.sh,readiness.sh,install-operations.sh} "$bundle/deploy/tencent/"
           for script in deploy/tencent/*.py; do
-            if [[ "$script" != *_test.py ]]; then operations_scripts+=("$script"); fi
+            if [[ "$script" != *_test.py ]]; then cp "$script" "$bundle/deploy/tencent/"; fi
           done
-          scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "${operations_scripts[@]}" "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/deploy/tencent/"
-          scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$RUNNER_TEMP/.env.production" "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/.env.production"
-          scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8 "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/secrets/"
-          if test -f "$RUNNER_TEMP/ark-management.json"; then
-            scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$RUNNER_TEMP/ark-management.json" "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/ark-management.json"
-          fi
-          if test -f "$RUNNER_TEMP/journal-tts-api-key.txt"; then
-            scp -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$RUNNER_TEMP/journal-tts-api-key.txt" "$DEPLOY_USER@$DEPLOY_HOST:$remote_stage/journal-tts-api-key.txt"
-          fi
+          cp "$RUNNER_TEMP/.env.production" "$bundle/"
+          cp "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8 "$bundle/secrets/"
+          for name in ark-management.json journal-tts-api-key.txt; do
+            if test -f "$RUNNER_TEMP/$name"; then cp "$RUNNER_TEMP/$name" "$bundle/"; fi
+          done
+          remote_stage="/opt/tellyouwhat/backend/.incoming-${GITHUB_SHA}"
+          tar -C "$bundle" -czf - . | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "umask 077; test ! -L '$remote_stage' && install -d -m 700 '$remote_stage' && tar --no-same-owner --no-same-permissions -xzf - -C '$remote_stage'"
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$remote_stage" <<'REMOTE'
           set -euo pipefail
           stage="$1"
@@ -180,6 +175,13 @@ jobs:
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
         run: |
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash /opt/tellyouwhat/backend/deploy/tencent/install-operations.sh
+      - name: Verify all public runtimes
+        if: inputs.acceptance == 'public'
+        env:
+          PUBLIC_TARGETS: ${{ steps.public_targets.outputs.targets }}
+        run: |
+          bash deploy/tencent/verify-public.sh "$PUBLIC_TARGETS"
+          printf 'Public HTTPS verified for %s across all selected Apps and admin.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Clean temporary Journal TTS credential
         if: always()
         env:

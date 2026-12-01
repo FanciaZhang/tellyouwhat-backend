@@ -76,7 +76,7 @@ class BlueGreenTests(unittest.TestCase):
                     "environment": {"TELLYOUWHAT_DEPLOYMENT_SLOT": slot}, "mem_limit": limit * 1024**2,
                     "ports": [{"host_ip": "127.0.0.1", "published": str(port)}]}
             return json.dumps(value).encode()
-        if label in ("slot-start", "slot-rollback-start") and not self.processes.get(slot):
+        if label == "slot-start" and not self.processes.get(slot):
             self.processes[slot] = self.processes_for(slot)
         if label == "slot-running":
             return "\n".join(self.processes.get(slot, {})).encode()
@@ -182,8 +182,7 @@ class BlueGreenTests(unittest.TestCase):
         self.assertTrue(all(v["backgroundEnabled"] for v in self.processes["legacy"].values()))
         self.assertNotIn(("legacy", "stop"), self.events)
         self.drain()
-        with self.assertRaisesRegex(OperationError, "never passed"):
-            bg.rollback(self.runtime, 1)
+        self.assertFalse(bg.read_state(self.runtime)["previous"]["healthy"])
 
     def test_candidate_readiness_failure_does_not_cancel_old_work(self):
         self.processes["legacy"]["worker"]["http"] = 1
@@ -209,16 +208,13 @@ class BlueGreenTests(unittest.TestCase):
         self.assertTrue(all(v["backgroundEnabled"] for v in self.processes["legacy"].values()))
         self.assertFalse(any(v["backgroundEnabled"] for v in self.processes["green"].values()))
 
-    def test_rollback_and_restart_reconciliation(self):
+    def test_active_slot_resumes_after_restart(self):
         self.deploy()
         self.drain()
-        result = bg.rollback(self.runtime, 1)
-        self.assertEqual(result["current"]["slot"], "legacy")
-        self.assertEqual(self.route, "legacy")
-        self.processes["legacy"] = self.processes_for("legacy")
+        self.processes["green"] = self.processes_for("green")
         bg.maintain(self.runtime)
-        self.assertTrue(all(v["httpEnabled"] and v["backgroundEnabled"] for v in self.processes["legacy"].values()))
-        self.assertFalse(any(v["backgroundEnabled"] for v in self.processes["green"].values()))
+        self.assertEqual(self.route, "green")
+        self.assertTrue(all(v["httpEnabled"] and v["backgroundEnabled"] for v in self.processes["green"].values()))
 
     def test_proxy_mismatch_and_shared_data_changes_fail_before_mutation(self):
         self.route = "green"

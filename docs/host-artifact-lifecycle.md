@@ -81,11 +81,9 @@ Activation requires authenticated platform and full Albums backups, builds befor
 
 ## Backups and deployment
 
-The release entry point holds the operations lock across backup authentication and migration and records backup filename/hash against the exact release and source run. A failed export, authentication, COS upload or readback blocks migration. The lightweight slot reconciler uses only the deployment lock, so it can continue during a scheduled backup. Backup, maintenance and restore jobs wait up to 10 minutes and retry bounded failures twice at two-minute intervals.
+Normal releases hold the operations lock for migration and activation. Scheduled whole-host backups run independently, with separate offsite and restore receipts. The slot reconciler uses only the deployment lock so it can continue during a scheduled backup. Backup, maintenance and restore jobs wait up to 10 minutes and retry bounded failures twice at two-minute intervals.
 
-Production releases use a production-only checkpoint: the shared production SQL policy, current/previous runtimes and any registered production Albums storage remain covered. Independent test, development and Apple-delivery checkpoints and test-routing validation belong to the scheduled whole-host backup. A broken independent test selection cannot block a production application checkpoint. Production checkpoint and offsite receipts are separate from daily backup receipts, so deployment cannot hide a failed scheduled backup.
-
-`ops_common.install_operations` updates shared operations tooling while retaining registered test producers' `platform_test_*.py` and `test_routes.py` in place. Production deployment also verifies the five shared operations modules against the authenticated registered test source before materialization and again under the operations lock before backup. A different installed or candidate toolchain is rejected; publishing unrelated business images cannot downgrade recovery tools. Production packaging never assembles a mixed staged toolchain or replaces those independently installed readers. Test producers must use a reviewed source compatible with the installed shared operations API; earlier development branches do not authorize replacing shared backup policy.
+`ops_common.install_operations` updates shared operations tooling while retaining registered test producers' `platform_test_*.py` and `test_routes.py` in place. Production deployment also verifies the five shared operations modules against the authenticated registered test source before materialization and again under the operations lock before activation. A different installed or candidate toolchain is rejected; publishing unrelated business images cannot downgrade recovery tools. Production packaging never assembles a mixed staged toolchain or replaces those independently installed readers. Test producers must use a reviewed source compatible with the installed shared operations API; earlier development branches do not authorize replacing shared backup policy.
 
 Database export keeps every table schema and only the established control-plane row allowlist. It does not reintroduce App identities, consent, entitlements, AI/media tasks or private App data. See `data-retention.md` for the independent native-database snapshot boundary. Production database restoration is never automatic.
 
@@ -101,7 +99,7 @@ To bootstrap an empty recovery host, install the reviewed operations source and 
 
 - Actual filesystem recovery and unchanged live services.
 - Protected current/previous image and configuration references survive cleanup.
-- Failed backup blocks migration; failed activation keeps prior artifacts and recovers its service.
+- Failed activation keeps prior artifacts and recovers the previously active service.
 - Fresh backup/maintenance and an isolated restore pass; offsite success requires remote readback.
 - Verify two consecutive scheduled daily backup/maintenance runs after the fix. A manual `systemctl start` is not scheduled-run evidence.
 - Native cloud snapshots are verified independently for schedule, retention and actual successful records. A successful local drill is not proof of a native cloud snapshot restore.

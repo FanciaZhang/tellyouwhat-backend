@@ -444,13 +444,14 @@ def update_configuration(runtime, source, previous_source, folder, record):
     photo_fence = 'albums' in after_apps and photo_worker_transition(old, folder)
     if photo_fence and not albums.worker_selected(folder):
         raise OperationError('photo writer migration requires its matching selected media worker')
-    from ops_backup import create_backup, verify_backup
-    snapshot = create_backup(runtime)
-    manifest = verify_backup(runtime, runtime.backups / snapshot['filename'])
-    if not manifest.get('recovery_platform_test'):
-        raise OperationError('platform test update requires an authenticated offsite recovery selection')
-    if 'albums' in after_apps and not manifest.get('recovery_albums_development'):
-        raise OperationError('Albums shared API admission requires its full authenticated development backup')
+    snapshot = None
+    if 'albums' in after_apps and ('albums' not in before_apps or photo_fence or (album_schema and album_schema[2])
+                                  or (albums.worker_selected(folder) and not albums.worker_selected(old))):
+        from ops_backup import create_backup, verify_backup
+        snapshot = create_backup(runtime)
+        manifest = verify_backup(runtime, runtime.backups / snapshot['filename'])
+        if not manifest.get('recovery_platform_test') or not manifest.get('recovery_albums_development'):
+            raise OperationError('Albums admission or migration requires its full authenticated development backup')
     recording.prepare(runtime, folder)
     journal.prepare_read_aloud(runtime, folder)
     runtime.execute('platform-test-compose', compose(folder, 'config', '--quiet'))
@@ -493,7 +494,11 @@ def update_configuration(runtime, source, previous_source, folder, record):
         result = {**previous, 'source': source, 'release': str(folder), 'files': record['files'],
                   'apps': after_apps,
                   'previous': {k: v for k, v in previous.items() if k != 'previous'},
-                  'pre_update_backup': snapshot['filename'], 'real_app_attest_verified': False}
+                  'real_app_attest_verified': False}
+        if snapshot:
+            result['pre_update_backup'] = snapshot['filename']
+        else:
+            result.pop('pre_update_backup', None)
         atomic_json(state_path, result)
         return result
     except Exception:

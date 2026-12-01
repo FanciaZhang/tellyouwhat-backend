@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from ops_common import OperationError, Runtime, read_environment
-from release import KEY_FILES, copy_runtime, deploy, rollback, internally_ready, validate, probe, public_targets
+from release import KEY_FILES, copy_runtime, deploy, internally_ready, validate, probe, public_targets
 
 
 class ReleaseRecoveryTests(unittest.TestCase):
@@ -25,11 +25,6 @@ class ReleaseRecoveryTests(unittest.TestCase):
         for name in KEY_FILES:
             (self.root / "secrets" / name).write_text("old key")
         self.runtime = Runtime(self.root)
-        for target, value in (("release.create_backup", {"filename": "fixture.enc", "sha256": "fixture"}),
-                              ("release.verify_backup", {})):
-            mock = patch(target, return_value=value)
-            mock.start()
-            self.addCleanup(mock.stop)
         self.bundle = self.root / ".incoming-new"
         copy_runtime(self.root, self.bundle)
         (self.bundle / "deploy/tencent").mkdir(parents=True)
@@ -39,18 +34,17 @@ class ReleaseRecoveryTests(unittest.TestCase):
         for name in KEY_FILES:
             (self.bundle / "secrets" / name).write_text("new key")
 
-    def test_first_recording_enable_is_rejected_before_backup_or_host_changes(self):
+    def test_first_recording_enable_is_rejected_before_host_changes(self):
         with (self.bundle / '.env.production').open('a') as output:
             output.write('JOURNAL_RECORDING_ENABLED=true\n'
                          'JOURNAL_RECORDING_ROOT=/opt/tellyouwhat/journal-recordings/production\n')
-        with patch.object(self.runtime, 'execute') as execute, patch('release.create_backup') as backup:
+        with patch.object(self.runtime, 'execute') as execute:
             with self.assertRaisesRegex(OperationError, 'compatible rollback'):
                 deploy(self.runtime, 'new', 'registry/app', 'internal', str(self.bundle), 1)
         execute.assert_not_called()
-        backup.assert_not_called()
 
     def test_release_cannot_enable_or_replace_a_shared_albums_gateway(self):
-        with patch.object(self.runtime, 'execute') as execute, patch('release.create_backup') as backup:
+        with patch.object(self.runtime, 'execute') as execute:
             with patch.dict(self.runtime.config, PLATFORM_APPS='health, journal, albums'):
                 with self.assertRaisesRegex(OperationError, 'cannot serve Albums'):
                     deploy(self.runtime, 'new', 'registry/app', 'internal', str(self.bundle), 1)
@@ -59,16 +53,6 @@ class ReleaseRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(OperationError, 'cannot serve Albums'):
                 deploy(self.runtime, 'new', 'registry/app', 'internal', str(self.bundle), 1)
         execute.assert_not_called()
-        backup.assert_not_called()
-
-    def test_recording_unaware_rollback_is_rejected_before_recovery(self):
-        self.runtime.config['JOURNAL_RECORDING_ROOT'] = '/opt/tellyouwhat/journal-recordings/production'
-        (self.runtime.state / 'release.json').write_text(json.dumps({
-            'current': {}, 'previous': {'snapshot': str(self.bundle.relative_to(self.root))}}))
-        with patch('release.recover') as recover:
-            with self.assertRaisesRegex(OperationError, 'remain mounted'):
-                rollback(self.runtime, 1)
-        recover.assert_not_called()
 
     def test_birthday_readiness_uses_candidate_port_and_every_host(self):
         config = dict(self.runtime.config, PLATFORM_APPS="health, journal, birthday",
@@ -152,10 +136,6 @@ class ReleaseRecoveryTests(unittest.TestCase):
             return b""
         with patch.object(self.runtime, "execute", side_effect=execute), patch("release.internally_ready", return_value=True):
             self.run_deploy()
-        with patch.object(self.runtime, "execute") as execute:
-            with self.assertRaisesRegex(OperationError, "automatic protection"):
-                rollback(self.runtime, 1)
-            execute.assert_not_called()
         self.assertEqual(read_environment(self.root / ".env.production")["IMAGE_TAG"], "new")
         with patch.object(self.runtime, "execute", return_value=b"<no value>\n" * 4) as execute, patch("release.require_disk_space"):
             with self.assertRaisesRegex(OperationError, "automatic protection"):
@@ -172,22 +152,18 @@ class ReleaseRecoveryTests(unittest.TestCase):
                 self.run_deploy()
         self.assert_old_runtime()
 
-    def test_failed_backup_blocks_pull_migration_and_activation(self):
-        with patch("release.create_backup", side_effect=OperationError("backup unavailable")), \
-                patch.object(self.runtime, "execute") as execute:
-            with self.assertRaisesRegex(OperationError, "backup unavailable"):
-                self.run_deploy()
-        execute.assert_not_called()
-        self.assert_old_runtime()
+    def test_deploy_runs_migration_and_activates_without_creating_a_backup(self):
+        with patch("ops_backup.create_backup", side_effect=AssertionError("release attempted a backup")), \
+                patch.object(self.runtime, "execute", return_value=b"") as execute, \
+                patch("release.internally_ready", return_value=True):
+            result = self.run_deploy()
+        labels = [call.args[0] for call in execute.call_args_list]
+        self.assertLess(labels.index("release-migrate"), labels.index("release-activate"))
+        self.assertEqual(result["current"]["tag"], "new")
+        self.assertFalse((self.runtime.state / "release_backup.json").exists())
+        self.assertFalse(self.bundle.exists())
 
-    def test_backup_integrity_failure_blocks_migration(self):
-        with patch("release.verify_backup", side_effect=OperationError("content verification failed")), \
-                patch.object(self.runtime, "execute") as execute:
-            with self.assertRaisesRegex(OperationError, "content verification failed"):
-                self.run_deploy()
-        execute.assert_not_called()
-
-    def test_low_space_blocks_backup_and_deployment(self):
+    def test_low_space_blocks_deployment(self):
         from release import require_disk_space
         from types import SimpleNamespace
         with patch("release.shutil.disk_usage", return_value=SimpleNamespace(free=7 * 1024**3, total=40 * 1024**3)):
@@ -204,18 +180,7 @@ class ReleaseRecoveryTests(unittest.TestCase):
         self.assertEqual(activations, ["new", "old"])
         self.assertTrue(json.loads((self.runtime.state / "release_failure.json").read_text())["previous_restored"])
 
-    def test_successful_release_can_roll_back_and_return_forward(self):
-        with patch.object(self.runtime, "execute", return_value=b""), patch("release.internally_ready", return_value=True):
-            self.run_deploy()
-            self.assertFalse(self.bundle.exists())
-            result = rollback(self.runtime, 1)
-            self.assertEqual(result["current"]["tag"], "old")
-            self.assert_old_runtime()
-            result = rollback(self.runtime, 1)
-            self.assertEqual(result["current"]["tag"], "new")
-            self.assertEqual(read_environment(self.root / ".env.production")["RELEASE_VALUE"], "new")
-
-    def test_ark_mount_is_used_by_candidate_activation_and_restored_on_rollback(self):
+    def test_ark_mount_is_used_by_candidate_and_removed_on_failed_activation(self):
         credential = self.root / 'isolated-credential.json'
         credential.write_text('{"accessKey":"fixture","secretKey":"fixture"}')
         credential.chmod(0o600)
@@ -236,31 +201,17 @@ class ReleaseRecoveryTests(unittest.TestCase):
             return info
 
         with patch.object(Path, 'stat', stat), patch.object(self.runtime, 'execute', return_value=b'') as execute, \
-                patch('release.internally_ready', return_value=True):
-            self.run_deploy()
-            calls = [(call.args[0], call.args[1]) for call in execute.call_args_list]
-            for label in ('release-config', 'release-migrate', 'release-activate'):
-                command = next(command for name, command in calls if name == label)
-                self.assertTrue(any(item.endswith('/compose.ark-management.yaml') for item in command))
-            execute.reset_mock()
-            rollback(self.runtime, 1)
-            command = next(call.args[1] for call in execute.call_args_list if call.args[0] == 'release-activate')
-            self.assertFalse(any(item.endswith('/compose.ark-management.yaml') for item in command))
-            self.assertNotIn('AI_ENDPOINT_WRITES_ENABLED', read_environment(self.root / '.env.production'))
-            execute.reset_mock()
-            rollback(self.runtime, 1)
-            command = next(call.args[1] for call in execute.call_args_list if call.args[0] == 'release-activate')
+                patch('release.internally_ready', side_effect=[True, False, True]):
+            with self.assertRaisesRegex(OperationError, "previous healthy version restored"):
+                self.run_deploy()
+        calls = [(call.args[0], call.args[1]) for call in execute.call_args_list]
+        for label in ('release-config', 'release-migrate', 'release-activate'):
+            command = next(command for name, command in calls if name == label)
             self.assertTrue(any(item.endswith('/compose.ark-management.yaml') for item in command))
+        restored = [command for name, command in calls if name == 'release-activate'][-1]
+        self.assertFalse(any(item.endswith('/compose.ark-management.yaml') for item in restored))
+        self.assertNotIn('AI_ENDPOINT_WRITES_ENABLED', read_environment(self.root / '.env.production'))
         self.assertTrue(credential.exists())
-
-    def test_rollback_failure_restores_current_healthy_release(self):
-        with patch.object(self.runtime, "execute", return_value=b""), patch("release.internally_ready", return_value=True):
-            self.run_deploy()
-        with patch.object(self.runtime, "execute", return_value=b""), patch("release.internally_ready", side_effect=[False, True]):
-            with self.assertRaisesRegex(OperationError, "readiness verification"):
-                rollback(self.runtime, 1)
-        self.assertEqual(read_environment(self.root / ".env.production")["IMAGE_TAG"], "new")
-        self.assertEqual(json.loads((self.runtime.state / "release.json").read_text())["current"]["tag"], "new")
 
 
 if __name__ == "__main__":

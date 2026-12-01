@@ -13,6 +13,8 @@ import zipfile
 
 SERVICES = ('gateway', 'worker', 'admin', 'adminctl', 'migrate', 'maintenance')
 COMMON = {'.github/workflows/backend.yml', 'scripts/ci_evidence.py', 'go.mod', 'go.sum'}
+CHECK_SCOPES = {'go': {'full'}, 'ops': {'full'}, 'swift': {'full', 'swift'}}
+FAILED = {'failure', 'cancelled', 'timed_out'}
 
 
 def git(*args):
@@ -69,16 +71,14 @@ def select_evidence(repo, commit, image, runs, current_run):
             if keys['full'] != expected['full'] and not trusted_main:
                 scopes = []
             if not scopes and (result['images'] or source != commit) and not (
-                    matching and run.get('conclusion') in ('failure', 'cancelled', 'timed_out')):
+                    matching and run.get('conclusion') in FAILED):
                 continue
             jobs = json.loads(api(f'repos/{repo}/actions/runs/{run["id"]}/jobs?per_page=100'))['jobs']
             verification = next((job for job in jobs if job['name'] == 'verify'), {})
-            if verification.get('conclusion') == 'failure':
-                failed = [step['name'] for step in verification.get('steps', []) if step.get('conclusion') == 'failure']
-                affected = {'Test with MySQL and Redis': {'full'},
-                            'Run swift test --package-path Contracts/HTTP': {'full', 'swift'}}
-                for name in failed or ['unknown']:
-                    blocked.update(affected.get(name, set(keys)) & set(matching))
+            failed = set().union(*(CHECK_SCOPES.get(job['name'], set())
+                                     for job in jobs if job.get('conclusion') in FAILED))
+            if failed or verification.get('conclusion') in FAILED:
+                blocked.update((failed or set(keys)) & set(matching))
                 continue
             if verification.get('conclusion') != 'success':
                 continue
@@ -93,9 +93,7 @@ def select_evidence(repo, commit, image, runs, current_run):
                 continue
             for scope in scopes:
                 result[scope] = str(run['id'])
-            published = trusted_main
-            # Non-release checks reuse build results; production requires published main images.
-            if (source == commit and (published or os.getenv('GITHUB_REF') != 'refs/heads/main')
+            if (source == commit and trusted_main
                     and {f'container ({name})' for name in SERVICES}.issubset(
                         job['name'] for job in jobs if job['conclusion'] == 'success')):
                 result['images'] = str(run['id'])
@@ -112,9 +110,13 @@ def main():
     if sys.argv[1] == 'record':
         if git('status', '--porcelain', '--untracked-files=no').strip():
             raise SystemExit('Verification changed tracked source; refusing a receipt.')
-        Path(sys.argv[2]).write_text(json.dumps({'version': 1, 'commit': commit, 'image': image,
+        planned = os.getenv('CI_PLANNED_IMAGE', image)
+        if planned.endswith(':') or any(runner != planned for runner in os.getenv('CI_TEST_IMAGES', '').split()):
+            print('Checks passed on different runner images; skipping the reusable receipt.')
+            return
+        Path(sys.argv[2]).write_text(json.dumps({'version': 1, 'commit': commit, 'image': planned,
                                                'reused_from': {scope: os.getenv('CI_REUSED_' + scope.upper(), '') for scope in ('full', 'swift')},
-                                               'keys': fingerprints(commit, image)}, sort_keys=True) + '\n')
+                                               'keys': fingerprints(commit, planned)}, sort_keys=True) + '\n')
         return
     base = os.getenv('PR_BASE_SHA')
     if base and (not re.fullmatch('[a-f0-9]{40}', base) or subprocess.run(
@@ -132,6 +134,7 @@ def main():
     except (subprocess.CalledProcessError, KeyError, OSError, ValueError):
         print('Prior verification could not be authenticated; running the checks.')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        output.write(f'runner={image}\n')
         for key, value in result.items():
             output.write(f'{key}={value}\n')
     print(json.dumps({'verification_source_runs': result}, sort_keys=True))

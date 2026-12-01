@@ -21,6 +21,23 @@ class EvidenceTests(unittest.TestCase):
                 main()
             self.assertFalse(output.exists())
 
+    def test_receipt_requires_all_executed_checks_to_match_the_planner_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'receipt.json'
+            with patch.object(sys, 'argv', ['ci_evidence.py', 'record', str(output)]), patch(
+                    'ci_evidence.git', side_effect=[b'a' * 40, b'', b'']), patch.dict(
+                    os.environ, CI_PLANNED_IMAGE='ubuntu:1', CI_TEST_IMAGES='ubuntu:2 ubuntu:1'):
+                main()
+            self.assertFalse(output.exists())
+            with patch.object(sys, 'argv', ['ci_evidence.py', 'record', str(output)]), patch(
+                    'ci_evidence.git', side_effect=[b'a' * 40, b'', b'']), patch.dict(
+                    os.environ, ImageOS='ubuntu', ImageVersion='3', CI_PLANNED_IMAGE='ubuntu:1', CI_TEST_IMAGES='ubuntu:1 ubuntu:1'):
+                main()
+            record = json.loads(output.read_text())
+            self.assertEqual(record['image'], 'ubuntu:1')
+            with patch('ci_evidence.git', return_value=b''):
+                self.assertEqual(record['keys'], fingerprints('a' * 40, 'ubuntu:1'))
+
     def test_changed_tree_component_reuse_requires_a_main_source(self):
         current = dict(full='new', swift='same')
         previous = dict(full='old', swift='same')
@@ -66,10 +83,7 @@ class EvidenceTests(unittest.TestCase):
             with patch.dict(run['head_repository'], full_name='untrusted/fork'):
                 self.assertFalse(any(select_evidence('owner/repo', commit, 'runner', [run], 20).values()))
             with patch.dict(run, event='pull_request', head_branch='feature/example'):
-                with patch.dict(os.environ, GITHUB_REF='refs/heads/main'):
-                    self.assertEqual(select_evidence('owner/repo', commit, 'runner', [run], 20)['images'], '')
-                with patch.dict(os.environ, GITHUB_REF='refs/heads/feature/example'):
-                    self.assertEqual(select_evidence('owner/repo', commit, 'runner', [run], 20)['images'], '10')
+                self.assertEqual(select_evidence('owner/repo', commit, 'runner', [run], 20)['images'], '')
             with patch.dict(run, event='workflow_dispatch', head_branch='main'), patch.dict(os.environ, GITHUB_REF='refs/heads/main'):
                 self.assertEqual(select_evidence('owner/repo', commit, 'runner', [run], 20)['images'], '')
 
@@ -87,7 +101,7 @@ class EvidenceTests(unittest.TestCase):
         commit = 'a' * 40
         keys = dict(full='full', swift='swift')
         run = dict(head_sha=commit, status='completed', event='pull_request', head_repository={'full_name': 'owner/repo'})
-        failed = {'jobs': [{'name': 'verify', 'conclusion': 'failure', 'steps': [{'name': 'Test with MySQL and Redis', 'conclusion': 'failure'}]}]}
+        failed = {'jobs': [{'name': 'verify', 'conclusion': 'failure'}, {'name': 'go', 'conclusion': 'failure'}]}
         passed = {'jobs': [{'name': 'verify', 'conclusion': 'success'}]}
         record = dict(version=1, commit=commit, image='runner', keys=keys)
         with patch('ci_evidence.fingerprints', return_value=keys), patch('ci_evidence.subprocess.run'), patch(
@@ -102,7 +116,7 @@ class EvidenceTests(unittest.TestCase):
         common = dict(status='completed', head_repository={'full_name': 'owner/repo'})
         runs = [{**common, 'id': 11, 'head_sha': 'b' * 40, 'event': 'pull_request', 'conclusion': 'failure'},
                 {**common, 'id': 10, 'head_sha': 'c' * 40, 'event': 'push', 'head_branch': 'main'}]
-        failed = {'jobs': [{'name': 'verify', 'conclusion': 'failure', 'steps': [{'name': 'Run swift test --package-path Contracts/HTTP', 'conclusion': 'failure'}]}]}
+        failed = {'jobs': [{'name': 'verify', 'conclusion': 'failure'}, {'name': 'swift', 'conclusion': 'failure'}]}
         passed = {'jobs': [{'name': 'verify', 'conclusion': 'success'}]}
         record = dict(version=1, commit='c' * 40, image='runner', keys=main_keys)
         with patch('ci_evidence.fingerprints', side_effect=[current, pr_keys, main_keys]), patch('ci_evidence.subprocess.run'), patch(

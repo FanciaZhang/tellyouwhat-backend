@@ -71,8 +71,6 @@ sys.argv = sys.argv[1:]
 sys.path.insert(0, str(Path(sys.argv[0]).parent))
 import release
 with patch('release.require_disk_space'), \
-     patch('release.create_backup', return_value={'filename':'fixture.enc','sha256':'fixture'}), \
-     patch('release.verify_backup'), \
      patch('release.cleanup', return_value={'passed':True,'completed_at':0}):
     raise SystemExit(release.main())
 PY

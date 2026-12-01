@@ -534,39 +534,6 @@ def recover(runtime, attempts):
     return {"passed": True, "deployment": "DRAINING", "current": target}
 
 
-def rollback(runtime, attempts):
-    state = read_state(runtime)
-    if state["phase"] not in ("STABLE", "DRAINING") or not state.get("previous"):
-        raise OperationError("no compatible slot is available for rollback")
-    assert_route(state["current"])
-    candidate = state["previous"]
-    if not candidate.get("healthy"):
-        raise OperationError("previous slot never passed readiness verification")
-    from ops_recording import require_continuity
-    require_continuity(read_environment(slot_path(runtime, state['current']) / '.env.production'),
-                       read_environment(slot_path(runtime, candidate) / '.env.production'))
-    from ops_albums import require_resources
-    candidate_root = slot_path(runtime, candidate)
-    require_resources(runtime, candidate_root, read_environment(candidate_root / '.env.production'))
-    if not running(runtime, candidate):
-        from ops_albums import selected
-        resource_check(runtime, candidate["slot"], 512 if selected(runtime.config) or selected(read_environment(candidate_root / ".env.production")) else 384)
-    # A retired legacy slot occupies blue ports and cannot be restarted after
-    # blue is adopted. Use a lifecycle-capable slot snapshot instead.
-    if candidate["slot"] == "legacy" and state["current"]["slot"] == "blue":
-        raise OperationError("legacy rollback slot conflicts with active blue ports")
-    runtime.execute("slot-rollback-start", compose(runtime, candidate, "up", "-d", "--no-build", *SERVICES), timeout=180)
-    require_ready(runtime, candidate, attempts)
-    previous = state["current"]
-    write_state(runtime, state, phase="READY", candidate=candidate)
-    try:
-        activate(runtime, state, candidate, attempts)
-    except Exception:
-        write_state(runtime, state, phase="RECOVERY_REQUIRED", recovery_target=previous, candidate=candidate)
-        raise
-    return {"passed": True, "deployment": "DRAINING", "current": candidate}
-
-
 def maintain(runtime, attempts=1):
     state = read_state(runtime)
     if not state:

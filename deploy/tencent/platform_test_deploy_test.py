@@ -786,11 +786,11 @@ with dev.test_operations_transition(r,revision):pass
                       'recovery_albums_development': {'state.json': 'verified'} if albums_backup else {}}):
             return dev.activate(self.runtime, self.source, self.old_source)
 
-    def test_enrollment_update_backs_up_and_preserves_database_and_matched_rollback(self):
+    def test_normal_update_uses_no_backup_and_preserves_existing_database(self):
         self.prepare_update()
-        result = self.update()
+        result = self.update(backup_error=AssertionError('normal update attempted a backup'))
         self.assertEqual(result['previous'], self.previous)
-        self.assertEqual(result['pre_update_backup'], 'verified-checkpoint')
+        self.assertNotIn('pre_update_backup', result)
         commands = [c.args[1] for c in self.runtime.execute.call_args_list]
         starts = [c for c in commands if 'up' in c]
         self.assertEqual(len(starts), 1)
@@ -812,16 +812,12 @@ with dev.test_operations_transition(r,revision):pass
         self.assertEqual(result['apps'], ['birthday'])
         self.assertEqual(result['previous'], self.previous)
 
-    def test_update_rejects_changed_credentials_and_backup_failure_before_build(self):
+    def test_update_rejects_changed_credentials_before_build(self):
         self.prepare_update()
         self.app['BIRTHDAY_ARK_API_KEY'] = 'changed-provider'
         self.save()
         with self.assertRaisesRegex(OperationError, 'unrelated configuration'):
             self.update()
-        self.app.pop('BIRTHDAY_ARK_API_KEY')
-        self.save()
-        with self.assertRaisesRegex(OperationError, 'backup failed'):
-            self.update(backup_error=OperationError('backup failed'))
         self.assertFalse(any(c.args[0].startswith('platform-test-build') for c in self.runtime.execute.call_args_list))
 
     def test_failed_update_restores_old_configuration_without_replacing_state(self):
