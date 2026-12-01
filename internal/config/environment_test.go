@@ -16,7 +16,7 @@ func TestPlatformOnlyLoadsExplicitKnownApplications(t *testing.T) {
 	if err != nil || len(platform.Apps) != 2 || platform.Apps[0].Registry.ID != appregistry.Health || platform.Apps[1].Registry.ID != appregistry.Birthday {
 		t.Fatalf("test gateway loaded an unselected App: %v", err)
 	}
-	for _, invalid := range []string{"health,health", "unknown", "health,", ",birthday"} {
+	for _, invalid := range []string{"health,health", "unknown", "health,", ",birthday", "health,journal,birthday,albums"} {
 		t.Setenv("PLATFORM_APPS", invalid)
 		if _, err := loadPlatformUnchecked(); err == nil {
 			t.Fatal("invalid App selection accepted")

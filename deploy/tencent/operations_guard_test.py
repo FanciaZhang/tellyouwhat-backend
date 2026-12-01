@@ -19,7 +19,7 @@ class OperationsGuardTests(unittest.TestCase):
                 root, bundle, registered = (base / n for n in ('host', 'candidate', 'registered'))
                 for path in (root / 'deploy/tencent', bundle / 'deploy/tencent', registered, root / '.operations'):
                     path.mkdir(parents=True)
-                runtime = SimpleNamespace(root=root, state=root / '.operations')
+                runtime = SimpleNamespace(root=root, state=root / '.operations', config={})
                 runtime.state.chmod(0o700)
                 (runtime.state / 'platform-test.json').write_text(json.dumps({'source': 'a' * 40}))
                 (runtime.state / 'platform-test.json').chmod(0o600)
@@ -50,7 +50,7 @@ class OperationsGuardTests(unittest.TestCase):
     def test_unregistered_host_keeps_the_normal_first_install_path(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime = SimpleNamespace(root=root, state=root / '.operations')
+            runtime = SimpleNamespace(root=root, state=root / '.operations', config={})
             self.assertFalse(verify(runtime, root / 'candidate')['registered_test_operations'])
 
     def test_unverified_registered_source_is_rejected(self):
@@ -59,6 +59,6 @@ class OperationsGuardTests(unittest.TestCase):
             state.chmod(0o700)
             (state / 'platform-test.json').write_text(json.dumps({'source': 'a' * 40}))
             (state / 'platform-test.json').chmod(0o600)
-            runtime = SimpleNamespace(root=root, state=state)
+            runtime = SimpleNamespace(root=root, state=state, config={})
             with patch('operations_guard.selection', side_effect=OperationError('archive changed')):
                 with self.assertRaises(OperationError): verify(runtime, root / 'candidate')

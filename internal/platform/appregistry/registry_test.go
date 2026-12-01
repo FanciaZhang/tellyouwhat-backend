@@ -62,10 +62,9 @@ func TestHostMuxRejectsUnknownHostAndDispatchesKnownHost(t *testing.T) {
 	}
 }
 
-func TestFourAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
+func TestThreeAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
 	apps := append(fixtureApps(),
-		App{ID: Birthday, DisplayName: "生日", Hosts: []string{"api.birthday.test"}, TeamID: "TEAM", BundleID: "birthday.bundle", ManagedAIProductID: "birthday.assistant", AllowedOperationPrefix: "birthday."},
-		App{ID: Albums, DisplayName: "相册", Hosts: []string{"api.albums.test"}, TeamID: "TEAM", BundleID: "albums.bundle"})
+		App{ID: Birthday, DisplayName: "生日", Hosts: []string{"api.birthday.test"}, TeamID: "TEAM", BundleID: "birthday.bundle", ManagedAIProductID: "birthday.assistant", AllowedOperationPrefix: "birthday."})
 	registry, err := New(apps)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +82,7 @@ func TestFourAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
 	for _, app := range apps {
 		req, _ := http.NewRequest(http.MethodGet, server.URL+"/readyz", nil)
 		req.Host = app.Hosts[0]
-		req.Header.Set("X-Forwarded-Host", "api.albums.test")
+		req.Header.Set("X-Forwarded-Host", "api.journal.test")
 		resp, err := server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -93,12 +92,8 @@ func TestFourAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
 			t.Fatal("cross-app dispatch")
 		}
 	}
-	delete(handlers, Albums)
+	delete(handlers, Birthday)
 	if _, err := NewHostMux(registry, handlers); err == nil {
-		t.Fatal("missing album handler accepted")
-	}
-	album := apps[3]
-	if album.AllowsOperation("journal.organize") || album.AllowsOperation("meal_decision") {
-		t.Fatal("album inherited AI access")
+		t.Fatal("missing Birthday handler accepted")
 	}
 }

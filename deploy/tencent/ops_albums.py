@@ -1,9 +1,8 @@
-"""Admit the existing Albums production store to the shared release slots."""
+"""Validate retained Albums production selections for recovery and rollback."""
 
 import ipaddress
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 
@@ -21,6 +20,11 @@ REGISTRY = {'ALBUM_API_HOST': 'api.albums.tellyouwhat.cn',
 
 def selected(config):
     return 'albums' in [s.strip() for s in config.get('PLATFORM_APPS', '').split(',')]
+
+
+def require_separate_gateway(config):
+    if selected(config):
+        raise OperationError('this release cannot serve Albums; retire or separate its shared gateway route before upgrading')
 
 
 def private_file(path, owner, limit=32768):
@@ -186,52 +190,3 @@ def gateway_environment(app, compose, proxies):
             'ALBUM_DATABASE_DSN': 'albums_production:' + compose.get('ALBUM_PRODUCTION_MYSQL_PASSWORD', '') + '@tcp(' + PROJECT + '-mysql-1:3306)/albums_production?charset=utf8mb4&collation=utf8mb4_0900_ai_ci',
             'ALBUM_REDIS_URL': 'redis://:' + compose.get('ALBUM_PRODUCTION_REDIS_PASSWORD', '') + '@' + PROJECT + '-redis-1:6379/0',
             'ALBUM_TRUSTED_PROXIES': proxies}
-
-
-def stage(runtime, root):
-    root = Path(root)
-    config = read_environment(root / '.env.production')
-    if not validate_registry(config):
-        return
-    source = config['ALBUM_RESOURCE_SOURCE']
-    original = runtime.root / '.albums-production/releases' / source
-    selected_files(runtime, original, source, PRODUCTION_FILES)
-    compose = read_environment(original / 'compose.env')
-    proxies = []
-    for slot in ('blue', 'green'):
-        name = 'tellyouwhat-' + slot + '_tellyouwhat-backend'
-        network = json.loads(runtime.execute('production-albums-proxy-' + slot, ['docker', 'network', 'inspect', name]))[0]
-        if network.get('Name') != name:
-            raise OperationError('production release network does not match its slot')
-        proxies.extend(c['Gateway'] + '/32' for c in network.get('IPAM', {}).get('Config', []) if c.get('Gateway'))
-    values = gateway_environment(read_environment(original / 'runtime.env'), compose, ','.join(sorted(set(proxies))))
-    target = root / 'albums.env'
-    body = ''.join(k + '=' + v + '\n' for k, v in values.items()).encode()
-    created = False
-    try:
-        if target.exists() or target.is_symlink():
-            if private_file(target, runtime.root.stat().st_uid) != body:
-                raise OperationError('staged Albums credentials changed; use a new matched release bundle')
-        else:
-            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, 'wb') as output:
-                output.write(body)
-            created = True
-        require_resources(runtime, root, config)
-    except Exception:
-        if created:
-            target.unlink()
-        raise
-
-
-if __name__ == '__main__':
-    import argparse
-    from ops_common import Runtime
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backend-dir', required=True)
-    parser.add_argument('--bundle', required=True)
-    args = parser.parse_args()
-    runtime = Runtime(args.backend_dir)
-    from ops_artifacts import require_operator
-    require_operator(runtime.root)
-    stage(runtime, args.bundle)

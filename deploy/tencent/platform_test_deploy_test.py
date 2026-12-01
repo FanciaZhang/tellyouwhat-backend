@@ -1469,7 +1469,7 @@ with dev.test_operations_transition(r,revision):pass
     def enable_albums(self):
         self.enable_journal()
         self.set_topology(mounted=True)
-        overlay = Path(__file__).resolve().parents[2] / dev.albums.OVERLAY
+        overlay = Path(__file__).with_name('testdata') / dev.albums.OVERLAY
         (self.folder / dev.albums.OVERLAY).write_bytes(overlay.read_bytes())
         with tarfile.open(self.folder / 'source.tar', 'a') as archive:
             item = tarfile.TarInfo(dev.albums.OVERLAY)
@@ -1672,7 +1672,7 @@ with dev.test_operations_transition(r,revision):pass
         (self.old_folder / 'compose.env').write_text(''.join(k + '=' + v + '\n' for k,v in old_compose.items()))
         (self.old_folder / 'selection.json').write_text(json.dumps({'source': self.old_source, 'files': {
             name: hashlib.sha256((self.old_folder / name).read_bytes()).hexdigest() for name in dev.selection_files(self.old_folder)}}))
-        recipe = (Path(__file__).resolve().parents[2] / dev.albums.WORKER_COMPOSE).read_bytes()
+        recipe = (Path(__file__).with_name('testdata') / dev.albums.WORKER_COMPOSE).read_bytes()
         (self.folder / dev.albums.WORKER_COMPOSE).write_bytes(recipe)
         with tarfile.open(self.folder / 'source.tar', 'a') as archive:
             item = tarfile.TarInfo(dev.albums.WORKER_COMPOSE); item.size = len(recipe)

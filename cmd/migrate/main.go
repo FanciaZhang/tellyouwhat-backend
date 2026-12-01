@@ -12,8 +12,6 @@ import (
 )
 
 func main() {
-	// The flag name is stored in immutable registered Compose selections.
-	albumMetadata := flag.Bool("album-development-products", false, "apply only reviewed Albums development metadata migrations")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		log.Fatal("unexpected migration arguments")
@@ -29,11 +27,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer database.Close()
-	run := migrations.Run
-	if *albumMetadata {
-		run = migrations.RunAlbumDevelopmentMetadata
-	}
-	if err := run(ctx, database); err != nil {
+	if err := migrations.Run(ctx, database); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -34,7 +34,6 @@ jobs:
       actions: read
     outputs:
       full: ${{ steps.evidence.outputs.full }}
-      albums: ${{ steps.evidence.outputs.albums }}
       swift: ${{ steps.evidence.outputs.swift }}
       images: ${{ steps.evidence.outputs.images }}
     steps:
@@ -131,17 +130,6 @@ jobs:
           MYSQL_PASSWORD: placeholder
           MYSQL_DATABASE: app
           REDIS_PASSWORD: placeholder
-      - name: Validate isolated album test stack
-        if: steps.evidence.outputs.full == ''
-        run: |
-          cp deploy/albums/runtime.env.example "$RUNNER_TEMP/albums-test.env"
-          docker compose --env-file deploy/albums/test.env.example -f compose.albums-test.yaml config --quiet
-        env:
-          ALBUM_TEST_ENV_FILE: ${{ runner.temp }}/albums-test.env
-          ALBUM_TEST_IMAGE_TAG: ${{ github.sha }}
-          ALBUM_TEST_MYSQL_PASSWORD: ci-placeholder
-          ALBUM_TEST_MYSQL_ROOT_PASSWORD: ci-root-placeholder
-          ALBUM_TEST_REDIS_PASSWORD: ci-placeholder
       - name: Validate Caddy configuration
         if: steps.evidence.outputs.full == ''
         run: |
@@ -154,11 +142,6 @@ jobs:
               -v "${{ github.workspace }}/deploy/single-server/$config:/etc/caddy/Caddyfile:ro" \
               caddy:2-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f validate --config /etc/caddy/Caddyfile
           done
-          docker run --rm --entrypoint caddy \
-            -e ALBUM_API_DOMAIN=api.albums.example \
-            -e ALBUM_TEST_API_PORT=18090 \
-            -v "${{ github.workspace }}/deploy/albums/Caddyfile.external:/etc/caddy/Caddyfile:ro" \
-            caddy:2-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f validate --config /etc/caddy/Caddyfile
 
       - name: Test with MySQL and Redis
         if: steps.evidence.outputs.full == ''
@@ -167,17 +150,7 @@ jobs:
           test -n "$MYSQL_TEST_DSN"
           test -n "$MYSQL_TEST_ADMIN_DSN"
           test -n "$REDIS_TEST_URL"
-          packages=$(go list ./... | awk '!/\/internal\/albums$/')
-          test -n "$packages"
-          mapfile -t package_list <<< "$packages"
-          go test -timeout=30m -count=1 -v "${package_list[@]}"
-        env:
-          MYSQL_TEST_DSN: tellyouwhat_test:ci-test-password@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/tellyouwhat_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci
-          MYSQL_TEST_ADMIN_DSN: root:ci-test-root-password@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/tellyouwhat_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci
-          REDIS_TEST_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
-      - name: Test Albums with real storage
-        if: steps.evidence.outputs.full == '' && steps.evidence.outputs.albums == ''
-        run: python3 scripts/run_album_tests.py
+          go test -timeout=30m -count=1 -v ./...
         env:
           MYSQL_TEST_DSN: tellyouwhat_test:ci-test-password@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/tellyouwhat_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci
           MYSQL_TEST_ADMIN_DSN: root:ci-test-root-password@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/tellyouwhat_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci
@@ -202,7 +175,6 @@ jobs:
         run: python3 scripts/ci_evidence.py record "$RUNNER_TEMP/verification.json"
         env:
           CI_REUSED_FULL: ${{ steps.evidence.outputs.full }}
-          CI_REUSED_ALBUMS: ${{ steps.evidence.outputs.albums }}
           CI_REUSED_SWIFT: ${{ steps.evidence.outputs.swift }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -222,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [gateway, worker, admin, adminctl, migrate, maintenance, albumgateway, albumworker]
+        service: [gateway, worker, admin, adminctl, migrate, maintenance]
     permissions:
       contents: read
       packages: write

@@ -1,5 +1,7 @@
 # 相册环境与部署
 
+**历史运维资料。** 现有备份和恢复工具继续按已登记版本使用。以下服务部署、COS 探针及镜像示例对应退役前的 Git 源码 `21c3bc69`。主干的共享网关已移除相册 API。
+
 目标为每个环境一个共享 API 网关。`cmd/gateway` 直接装配相册路由，`cmd/albumworker` 继续独立处理媒体；以下独立 API 部署记录描述现存服务，迁移完成前保留其数据与恢复材料。`compose.albums-production.yaml` 现仅包含 MySQL、Redis、迁移及媒体 worker，不再创建独立生产 API。
 
 

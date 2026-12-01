@@ -12,7 +12,6 @@ import (
 type AppID string
 
 const (
-	Albums   AppID = "albums"
 	Birthday AppID = "birthday"
 	Health   AppID = "health"
 	Journal  AppID = "journal"
@@ -43,8 +42,8 @@ func (app App) Validate() error {
 		strings.TrimSpace(app.TeamID) == "" || strings.TrimSpace(app.BundleID) == "" {
 		return errors.New("app registry entry is incomplete")
 	}
-	if app.ID != Albums && (strings.TrimSpace(app.ManagedAIProductID) == "" ||
-		(strings.TrimSpace(app.AllowedOperationPrefix) == "" && len(app.AllowedOperations) == 0)) {
+	if strings.TrimSpace(app.ManagedAIProductID) == "" ||
+		(strings.TrimSpace(app.AllowedOperationPrefix) == "" && len(app.AllowedOperations) == 0) {
 		return errors.New("AI app registry entry is incomplete")
 	}
 	if app.AllowedOperationPrefix != "" && !strings.HasSuffix(app.AllowedOperationPrefix, ".") {

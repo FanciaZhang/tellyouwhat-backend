@@ -49,6 +49,18 @@ class ReleaseRecoveryTests(unittest.TestCase):
         execute.assert_not_called()
         backup.assert_not_called()
 
+    def test_release_cannot_enable_or_replace_a_shared_albums_gateway(self):
+        with patch.object(self.runtime, 'execute') as execute, patch('release.create_backup') as backup:
+            with patch.dict(self.runtime.config, PLATFORM_APPS='health, journal, albums'):
+                with self.assertRaisesRegex(OperationError, 'cannot serve Albums'):
+                    deploy(self.runtime, 'new', 'registry/app', 'internal', str(self.bundle), 1)
+            with (self.bundle / '.env.production').open('a') as output:
+                output.write('PLATFORM_APPS=health,journal,albums\n')
+            with self.assertRaisesRegex(OperationError, 'cannot serve Albums'):
+                deploy(self.runtime, 'new', 'registry/app', 'internal', str(self.bundle), 1)
+        execute.assert_not_called()
+        backup.assert_not_called()
+
     def test_recording_unaware_rollback_is_rejected_before_recovery(self):
         self.runtime.config['JOURNAL_RECORDING_ROOT'] = '/opt/tellyouwhat/journal-recordings/production'
         (self.runtime.state / 'release.json').write_text(json.dumps({

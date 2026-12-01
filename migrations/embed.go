@@ -16,7 +16,7 @@ var migrationFiles embed.FS
 const migrationLockName = "tellyouwhat_platform_schema_migrations"
 
 func Run(ctx context.Context, database *sql.DB) error {
-	return run(ctx, database, migrationLockName, false)
+	return run(ctx, database, migrationLockName)
 }
 
 // RunIsolatedTest lets independent test databases migrate without sharing the production lock.
@@ -29,27 +29,10 @@ func RunIsolatedTest(ctx context.Context, database *sql.DB) error {
 		return fmt.Errorf("isolated migration requires a test database")
 	}
 	digest := sha256.Sum256([]byte(name))
-	return run(ctx, database, fmt.Sprintf("tellyouwhat_test_migrations_%x", digest[:16]), false)
+	return run(ctx, database, fmt.Sprintf("tellyouwhat_test_migrations_%x", digest[:16]))
 }
 
-// RunAlbumDevelopmentMetadata applies only the reviewed Albums development extensions.
-func RunAlbumDevelopmentMetadata(ctx context.Context, database *sql.DB) error {
-	return run(ctx, database, migrationLockName, true)
-}
-
-func albumDevelopmentMigration(name string) bool {
-	switch name {
-	case "0073_album_development_subscription_products.sql", "0074_album_system_copy_locators.sql",
-		"0075_album_content_corrections.sql", "0076_album_asset_favorites.sql",
-		"0077_album_collections.sql", "0078_album_asset_deletion_ledger.sql", "0080_album_photo_multipart.sql",
-		"0081_album_photo_completion_fence.sql", "0082_album_retention_cleanup_schedule.sql", "0083_album_record_erasure_schedule.sql":
-		return true
-	default:
-		return false
-	}
-}
-
-func run(ctx context.Context, database *sql.DB, lockName string, albumProductsOnly bool) error {
+func run(ctx context.Context, database *sql.DB, lockName string) error {
 	connection, err := database.Conn(ctx)
 	if err != nil {
 		return err
@@ -65,15 +48,6 @@ func run(ctx context.Context, database *sql.DB, lockName string, albumProductsOn
 	defer func() {
 		_, _ = connection.ExecContext(context.Background(), `SELECT RELEASE_LOCK(?)`, lockName)
 	}()
-	if albumProductsOnly {
-		var base int
-		if err := connection.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE name='0064_album_identity_retirement.sql'`).Scan(&base); err != nil {
-			return fmt.Errorf("inspect Albums development migration base: %w", err)
-		}
-		if base != 1 {
-			return fmt.Errorf("Albums development migration requires the existing identity-retirement schema")
-		}
-	}
 	var unscopedTables int
 	if err := connection.QueryRowContext(ctx, `
         SELECT COUNT(*) FROM information_schema.tables AS existing
@@ -124,9 +98,6 @@ func run(ctx context.Context, database *sql.DB, lockName string, albumProductsOn
 			continue
 		}
 		name := entry.Name()
-		if albumProductsOnly && !albumDevelopmentMigration(name) {
-			continue
-		}
 		if applied[name] {
 			continue
 		}

@@ -150,7 +150,7 @@ def selection(runtime, source):
             raise OperationError('platform test Compose differs from selected source')
         if albums.selected(folder) and (albums.OVERLAY not in names or
                 archive.extractfile(albums.OVERLAY).read() != (folder / albums.OVERLAY).read_bytes()):
-            raise OperationError('Albums overlay differs from selected source')
+            raise OperationError('Albums test routes require the matching overlay from their original source')
         journal.validate_read_aloud_overlay(folder, archive)
         admin.validate(folder, compose, archive)
         albums.validate_worker(folder, compose, archive)

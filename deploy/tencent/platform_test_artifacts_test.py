@@ -129,7 +129,7 @@ class PlatformTestRecoveryTests(unittest.TestCase):
         contents['current/runtime.env'] = b'PLATFORM_APPS=health,journal,birthday,albums\n'
         contents['current/albums.env'] = b'ALBUM_SHARING_ENABLED=false\n'
         recipe = 'current/' + artifacts.albums.WORKER_COMPOSE
-        contents[recipe] = (Path(__file__).resolve().parents[2] / artifacts.albums.WORKER_COMPOSE).read_bytes()
+        contents[recipe] = (Path(__file__).with_name('testdata') / artifacts.albums.WORKER_COMPOSE).read_bytes()
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode='w') as archive:
             for name, content in contents.items():

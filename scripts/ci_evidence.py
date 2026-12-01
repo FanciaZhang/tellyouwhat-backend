@@ -11,7 +11,7 @@ import sys
 import zipfile
 
 
-SERVICES = ('gateway', 'worker', 'admin', 'adminctl', 'migrate', 'maintenance', 'albumgateway', 'albumworker')
+SERVICES = ('gateway', 'worker', 'admin', 'adminctl', 'migrate', 'maintenance')
 COMMON = {'.github/workflows/backend.yml', 'scripts/ci_evidence.py', 'go.mod', 'go.sum'}
 
 
@@ -21,14 +21,10 @@ def git(*args):
 
 def fingerprints(commit, image):
     records = git('ls-tree', '-rz', commit).split(b'\0')
-    selected = {'full': [], 'albums': [], 'swift': []}
+    selected = {'full': [], 'swift': []}
     for record in filter(None, records):
         path = record.split(b'\t', 1)[1].decode()
         selected['full'].append(record)
-        # Albums recovery tests execute operations code; health polling is independent.
-        if (path in COMMON or not (path.startswith(('docs/', '.github/')) or path.endswith('.md')
-                                   or path in ('deploy/tencent/ops_health.py', 'deploy/tencent/health_test.py'))):
-            selected['albums'].append(record)
         if path in COMMON or path.startswith('Contracts/'):
             selected['swift'].append(record)
     return {scope: hashlib.sha256(image.encode() + b'\0' + b'\0'.join(values)).hexdigest()
@@ -79,8 +75,7 @@ def select_evidence(repo, commit, image, runs, current_run):
             verification = next((job for job in jobs if job['name'] == 'verify'), {})
             if verification.get('conclusion') == 'failure':
                 failed = [step['name'] for step in verification.get('steps', []) if step.get('conclusion') == 'failure']
-                affected = {'Test Albums with real storage': {'full', 'albums'},
-                            'Test with MySQL and Redis': {'full', 'albums'},
+                affected = {'Test with MySQL and Redis': {'full'},
                             'Run swift test --package-path Contracts/HTTP': {'full', 'swift'}}
                 for name in failed or ['unknown']:
                     blocked.update(affected.get(name, set(keys)) & set(matching))
@@ -118,14 +113,14 @@ def main():
         if git('status', '--porcelain', '--untracked-files=no').strip():
             raise SystemExit('Verification changed tracked source; refusing a receipt.')
         Path(sys.argv[2]).write_text(json.dumps({'version': 1, 'commit': commit, 'image': image,
-                                               'reused_from': {scope: os.getenv('CI_REUSED_' + scope.upper(), '') for scope in ('full', 'albums', 'swift')},
+                                               'reused_from': {scope: os.getenv('CI_REUSED_' + scope.upper(), '') for scope in ('full', 'swift')},
                                                'keys': fingerprints(commit, image)}, sort_keys=True) + '\n')
         return
     base = os.getenv('PR_BASE_SHA')
     if base and (not re.fullmatch('[a-f0-9]{40}', base) or subprocess.run(
             ['git', 'merge-base', '--is-ancestor', base, commit], capture_output=True).returncode):
         raise SystemExit('Update the PR with its current base before verification.')
-    result = {scope: '' for scope in ('full', 'albums', 'swift', 'images')}
+    result = {scope: '' for scope in ('full', 'swift', 'images')}
     try:
         if int(os.getenv('GITHUB_RUN_ATTEMPT', '1')) > 1:
             raise ValueError('verification retry requires fresh checks')

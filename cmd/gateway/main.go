@@ -24,7 +24,6 @@ import (
 	"github.com/google/uuid"
 	redis "github.com/redis/go-redis/v9"
 
-	"github.com/tellyouwhat/backend/internal/albums"
 	"github.com/tellyouwhat/backend/internal/appstore"
 	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/birthday"
@@ -175,35 +174,8 @@ func run(logger *slog.Logger) error {
 
 	registryEntries := make([]appregistry.App, 0, len(platform.Apps))
 	routers := make(map[appregistry.AppID]http.Handler, len(platform.Apps))
-	var albumGateway *albums.Gateway
 	for _, appConfig := range platform.Apps {
 		registryEntries = append(registryEntries, appConfig.Registry)
-		if appConfig.Registry.ID == appregistry.Albums {
-			albumConfig, configErr := albums.LoadGatewayConfig(os.Getenv)
-			if configErr != nil {
-				return fmt.Errorf("album API configuration: %w", configErr)
-			}
-			if err := validateAlbumGatewayIdentity(platform, appConfig.Registry, albumConfig); err != nil {
-				return err
-			}
-			startup, cancel := context.WithTimeout(ctx, 30*time.Second)
-			var albumRegistryRows int
-			if queryErr := shared.database.QueryRowContext(startup, `SELECT COUNT(*) FROM apps WHERE app_id='albums'`).Scan(&albumRegistryRows); queryErr != nil || albumRegistryRows != 1 {
-				cancel()
-				return errors.New("album App Attest requires the shared platform registry migration")
-			}
-			albumGateway, err = albums.NewGateway(startup, albumConfig, nil)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("build app albums: %w", err)
-			}
-			defer albumGateway.Close()
-			nonces := redisstore.NewNonceStore(shared.redis, "albums")
-			keys := mysqlstore.NewKeyRepository(shared.database, "albums")
-			routers[appregistry.Albums] = newAlbumAttestedHandler(appConfig, nonces, keys, attestationRoots,
-				shared.readiness, albumGateway, albumGateway.GuardAttestationBootstrap)
-			continue
-		}
 		storage := storageForApp(platform, shared, appConfig)
 		storage.prompts = shared.prompts
 		storage.background = &background
@@ -250,9 +222,6 @@ func run(logger *slog.Logger) error {
 	}()
 	select {
 	case <-ctx.Done():
-		if albumGateway != nil {
-			albumGateway.BeginDrain()
-		}
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdownContext)

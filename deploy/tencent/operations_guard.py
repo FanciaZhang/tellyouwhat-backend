@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tarfile
 
+from ops_albums import require_separate_gateway
 from ops_common import OperationError, Runtime
 from platform_test_deploy import private_file, selection
 
@@ -14,6 +15,7 @@ SHARED = ('operations.py', 'ops_common.py', 'ops_backup.py', 'ops_offsite.py', '
 
 
 def verify(runtime, bundle):
+    require_separate_gateway(runtime.config)
     state = runtime.state / 'platform-test.json'
     if not state.exists():
         return {'passed': True, 'registered_test_operations': False}

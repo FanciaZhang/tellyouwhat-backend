@@ -25,7 +25,7 @@ class AlbumsSharedGatewayRuntimeTests(unittest.TestCase):
         values = albums.worker_values(settings)
         (folder / 'album-worker.env').write_text(''.join(k + '=' + v + '\n' for k,v in values.items()))
         (folder / 'compose.env').write_text('PLATFORM_ALBUM_MYSQL_PASSWORD=' + '4' * 64 + '\n')
-        recipe = (Path(__file__).resolve().parents[2] / albums.WORKER_COMPOSE).read_bytes()
+        recipe = (Path(__file__).with_name('testdata') / albums.WORKER_COMPOSE).read_bytes()
         (folder / albums.WORKER_COMPOSE).write_bytes(recipe)
         env = {**values, 'ALBUM_DEPLOYMENT_ENVIRONMENT': 'test',
             'ALBUM_DATABASE_DSN': 'albums_development_test:' + '4' * 64 + '@tcp(' + albums.PROJECT + '-mysql-1:3306)/albums_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci'}
@@ -144,16 +144,17 @@ class AlbumsSharedGatewayRuntimeTests(unittest.TestCase):
             self.assertEqual(albums.sharing_keys(values), {'share-key.base64', 'share-previous-key.base64'})
 
     def test_schema_plan_pins_base_sql_extension_and_recovery_receipts(self):
+        repository = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             original = root / '.albums-development/releases' / ('a' * 40)
             original.mkdir(parents=True)
             folder = root / 'candidate'; folder.mkdir()
             (folder / 'compose.env').write_text('PLATFORM_ALBUM_SOURCE=' + 'a' * 40 + '\n')
-            overlay = Path(__file__).resolve().parents[2] / albums.OVERLAY
+            overlay = Path(__file__).with_name('testdata') / albums.OVERLAY
             (folder / albums.OVERLAY).write_bytes(overlay.read_bytes())
             base = {'migrations/0064_album_identity_retirement.sql': b'base fixture'}
-            product = (overlay.parent / albums.PRODUCT_MIGRATION).read_bytes()
+            product = (repository / albums.PRODUCT_MIGRATION).read_bytes()
             def archive(target, files):
                 with tarfile.open(target / 'source.tar', 'w') as output:
                     for name, body in files.items():
@@ -193,7 +194,7 @@ class AlbumsSharedGatewayRuntimeTests(unittest.TestCase):
                 albums.schema_plan(runtime, folder, {})
 
             (folder / albums.OVERLAY).write_bytes(overlay.read_bytes())
-            copies = (overlay.parent / albums.COPY_MIGRATION).read_bytes()
+            copies = (repository / albums.COPY_MIGRATION).read_bytes()
             archive(folder, {**base, albums.PRODUCT_MIGRATION: product, albums.COPY_MIGRATION: copies})
             all_names = upgraded.splitlines() + [Path(albums.COPY_MIGRATION).name]
             for actual in (baseline.splitlines(), upgraded.splitlines(), all_names):
@@ -216,7 +217,10 @@ class AlbumsSharedGatewayRuntimeTests(unittest.TestCase):
                     albums.schema_plan(runtime, folder, {'album_schema_extensions': copied_extension})
 
             registered = Path(__file__).resolve().parent / 'testdata/registered-recovery-schema'
-            metadata = {name: ((registered / Path(name).name) if (registered / Path(name).name).is_file() else (overlay.parent / name)).read_bytes() for name in albums.SCHEMA_MIGRATIONS}
+            metadata = {}
+            for name in albums.SCHEMA_MIGRATIONS:
+                snapshot = registered / Path(name).name
+                metadata[name] = (snapshot if snapshot.is_file() else repository / name).read_bytes()
             receipts = [(name, hashlib.sha256(body).hexdigest()) for name, body in metadata.items()]
             all_names = [baseline] + [Path(name).name for name in metadata]
             archive(folder, {**base, **metadata})

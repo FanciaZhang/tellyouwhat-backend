@@ -10,8 +10,8 @@ The 2026-10-13 disk alert came from repeated deployments retaining their outputs
 | Shared Journal recording processing | Production `release.py deploy` or owned platform-test deployment provisions its mount; gateway and `cmd/maintenance` own content retention | Private environment directory outside slots; 24-hour task lifetime, active execution locks protected; deletion fences and lock files retained. Not a disposable deployment artifact or configuration-backup input |
 | Journal development | JournalApp `scripts/journal-development.py` | Authenticated current service and stopped previous service, matching binary and base image |
 | Birthday development | Owned producer invocation below | Registered current and previous images |
-| Albums test | Owned producer invocation below | Registered current and previous images; schema compatibility must be checked separately |
-| Albums production | First data/worker creation uses `release.py deploy --albums-resources <SHA> --source-run <CI run>`; shared API uses the normal release; direct Compose activation is prohibited | Owner `albums-production`; current/previous `tellyouwhat-albums-production-*` and matching `.albums-production/releases/<SHA>` selections |
+| Albums test | Historical selections and backup recovery | Registered current and previous images; schema compatibility must be checked separately |
+| Albums production | Historical selections and backup recovery | Owner `albums-production`; current/previous `tellyouwhat-albums-production-*` and matching `.albums-production/releases/<SHA>` selections |
 | Platform test | Owned producer invocation with `--owner platform-test` | Registered current and previous `tellyouwhat-platform-test-*` images and matching configuration |
 | Apple development delivery | Owned producer invocation with `--owner apple-development` | Current/previous `tellyouwhat-apple-development:*` and matching configuration; IPA/grant expiry is collected separately by this owner's registered image |
 | Host maintenance | `operations.py maintenance` | Removes scoped retired artifacts older than 48 hours OR outside the newest five versions per owner; build cache target 2 GB |

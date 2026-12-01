@@ -163,7 +163,6 @@ func loadPlatformUnchecked() (PlatformConfig, error) {
 	}
 
 	definitions := map[appregistry.AppID]appDefaults{
-		appregistry.Albums: {ID: appregistry.Albums, DisplayName: "告你相册", Host: "api.albums.tellyouwhat.cn", BundleID: "cn.tellyouwhat.albums"},
 		appregistry.Health: {
 			ID: appregistry.Health, DisplayName: "告你健康", Host: "api.health.tellyouwhat.cn",
 			BundleID: "cn.tellyouwhat.healthapp", ProductID: "health.premium.subscription.monthly",
@@ -221,15 +220,6 @@ func loadPlatformApp(prefix string, defaults appDefaults, environment, commonTea
 			}
 		}
 		defaults.Host = strings.Replace(defaults.Host, "api.", "api-test.", 1)
-	}
-	if defaults.ID == appregistry.Albums {
-		return AppConfig{AttestationEnvironment: attestation.Environment(prefixedValue("ALBUM", "APP_ATTEST_ENV", string(attestation.EnvironmentProduction))),
-			AllowedBuilds: splitSet(prefixedValue("ALBUM", "ALLOWED_APP_BUILDS", "")), Registry: appregistry.App{
-				ID: defaults.ID, DisplayName: defaults.DisplayName,
-				Hosts:    []string{prefixedValue("ALBUM", "API_HOST", defaults.Host)},
-				TeamID:   prefixedValue("ALBUM", "APPLE_TEAM_ID", commonTeamID),
-				BundleID: prefixedValue("ALBUM", "APPLE_BUNDLE_ID", defaults.BundleID),
-			}}, nil
 	}
 	attestationEnvironment := attestation.Environment(prefixedValue(prefix, "APP_ATTEST_ENV", string(attestation.EnvironmentProduction)))
 	defaultTimeout := 90
@@ -414,13 +404,6 @@ func (config AppConfig) Validate(environment string) error {
 	}
 	if err := config.validateEnvironmentIdentity(environment); err != nil {
 		return err
-	}
-	if config.Registry.ID == appregistry.Albums {
-		if config.AttestationEnvironment != attestation.EnvironmentProduction {
-			return errors.New("albums requires production App Attest with its environment-specific Bundle ID")
-		}
-		// Account authentication and storage plans remain independent of AI commerce.
-		return nil
 	}
 	if len(config.ManagedAIProductIDs) == 0 {
 		return errors.New("MANAGED_AI_PRODUCT_IDS must contain the primary product")

@@ -80,7 +80,8 @@ def validate(source, tag, registry, acceptance):
             raise OperationError("production application domains are required")
     if config.get("PUBLIC_PROXY_MODE", "docker") not in ("external", "docker"):
         raise OperationError("PUBLIC_PROXY_MODE must be docker or external")
-    from ops_albums import validate as validate_albums
+    from ops_albums import require_separate_gateway, validate as validate_albums
+    require_separate_gateway(config)
     validate_albums(source, config)
     readiness_checks(config)
     from ops_recording import configured_root
@@ -199,8 +200,6 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
     config = validate(source, tag, registry, acceptance)
     from ops_recording import prepare, require_continuity
     require_continuity(runtime.config, config)
-    from ops_albums import require_resources
-    require_resources(runtime, source, config)
     require_disk_space(runtime)
     prepare(runtime, config)
     backup = create_backup(runtime, scope='production')
@@ -296,11 +295,7 @@ def main():
     parser.add_argument("--strategy", choices=["blue-green", "disruptive"], default="blue-green")
     parser.add_argument("--source-run", default="")
     parser.add_argument("--confirm-interruption", default="")
-    parser.add_argument('--albums-resources', help='bootstrap only the selected Albums production data/worker source; does not switch the API')
     args = parser.parse_args()
-    if args.albums_resources and (args.action != 'deploy' or args.tag or args.registry or args.bundle
-                                 or args.strategy != 'blue-green' or args.acceptance != 'internal' or args.confirm_interruption):
-        parser.error('--albums-resources must be a separate internal resource deployment')
     os.umask(0o077)
     try:
         attempts = int(os.getenv("READINESS_ATTEMPTS", "18"))
@@ -313,16 +308,11 @@ def main():
         with operations_lock, runtime.lock("deployment", wait_seconds=lock_wait):
             runtime.refresh()
             if args.action == "deploy":
-                if args.albums_resources:
-                    from albums_production import bootstrap
-                    require_disk_space(runtime)
-                    result = bootstrap(runtime, args.albums_resources, args.source_run)
-                else:
-                    if not args.tag or not args.registry:
-                        raise OperationError("image tag and registry are required")
-                    result = deploy(runtime, args.tag, args.registry, args.acceptance, args.bundle, attempts, args.strategy, args.source_run, args.confirm_interruption)
+                if not args.tag or not args.registry:
+                    raise OperationError("image tag and registry are required")
+                result = deploy(runtime, args.tag, args.registry, args.acceptance, args.bundle, attempts, args.strategy, args.source_run, args.confirm_interruption)
                 try:
-                    receipt = cleanup(runtime, 'albums-production' if args.albums_resources else 'production')
+                    receipt = cleanup(runtime, 'production')
                     result["cleanup"] = {"passed": True, "completed_at": receipt["completed_at"]}
                 except (OperationError, OSError) as error:
                     result["cleanup"] = {"passed": False, "error": str(error)}
