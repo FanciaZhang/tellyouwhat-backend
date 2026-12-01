@@ -10,17 +10,18 @@ from ops_common import OperationError, read_environment
 import platform_test_journal as journal
 
 OVERLAY = 'compose.platform-admin-test.yaml'
-OVERLAY_SHA256 = 'ce7c101ee6bfa2cb04b0e5bfca5676f3d1f515d5bedce98e5e67235874dc8636'
+OVERLAY_SHA256 = 'b56b568f325e3cb31d4b3a35da74e88d2715f9d7290ecfc3ada0575b1985b887'
+ALBUMS_OVERLAY_SHA256 = 'ce7c101ee6bfa2cb04b0e5bfca5676f3d1f515d5bedce98e5e67235874dc8636'
 ROLLBACK_OVERLAY_SHA256 = 'd8b51b450846c7b28553ee05d98b0afcc8c607627e7b50b7d4dfab706683d51e'
 HOST = 'admin-test.tellyouwhat.cn'
 FILES = {OVERLAY: 32768, 'admin.env': 8192}
 MODELS = {'JOURNAL_ARK_LITE_MODEL_ID', 'JOURNAL_ARK_PRO_MODEL_ID', 'JOURNAL_VOICE_MODEL_ID'}
 KEY_FILE = '/journal-api-key.txt'
-FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,journal,birthday,albums',
+FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,journal,birthday',
          'ADMIN_RP_ID': HOST, 'ADMIN_ORIGIN': 'https://' + HOST,
          'ADMIN_WRITES_ENABLED': 'true', 'PLATFORM_OPERATIONS_WRITES_ENABLED': 'true',
          'HEALTH_APP_STORE_CONNECT_ENABLED': 'false', 'BIRTHDAY_APP_STORE_CONNECT_ENABLED': 'false',
-         'ALBUM_APP_STORE_CONNECT_ENABLED': 'false', 'JOURNAL_APP_STORE_CONNECT_ENABLED': 'false',
+         'JOURNAL_APP_STORE_CONNECT_ENABLED': 'false',
          'JOURNAL_TTS_WRITES_ENABLED': 'true', 'JOURNAL_TTS_API_KEY_FILE': KEY_FILE,
          'JOURNAL_TTS_PROBE_DAILY_CHARACTERS': '10000', 'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
 
@@ -31,7 +32,8 @@ ROLLBACK_FIXED = {k: v for k, v in {**FIXED, 'ADMIN_APPS': 'journal',
     'ADMIN_WRITES_ENABLED': 'false'}.items() if k not in {
         'PLATFORM_OPERATIONS_WRITES_ENABLED', 'HEALTH_APP_STORE_CONNECT_ENABLED',
         'BIRTHDAY_APP_STORE_CONNECT_ENABLED', 'ALBUM_APP_STORE_CONNECT_ENABLED'}}
-OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
+ALBUMS_FIXED = {**FIXED, 'ADMIN_APPS': 'health,journal,birthday,albums', 'ALBUM_APP_STORE_CONNECT_ENABLED': 'false'}
+OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ALBUMS_OVERLAY_SHA256: ALBUMS_FIXED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
 
 
 def settings(folder):
@@ -82,8 +84,10 @@ def validate(folder, compose, archive):
 def require_transition(before, after):
     if selected(before) and (not selected(after) or (before / 'admin.env').read_bytes() != (after / 'admin.env').read_bytes()):
         raise OperationError('test admin update must preserve its active private configuration')
-    if selected(before) and not set(settings(before)['ADMIN_APPS'].split(',')) <= set(settings(after)['ADMIN_APPS'].split(',')):
-        raise OperationError('test admin update cannot narrow its active application scope')
+    if selected(before):
+        removed = set(settings(before)['ADMIN_APPS'].split(',')) - set(settings(after)['ADMIN_APPS'].split(','))
+        if removed and (removed != {'albums'} or settings(after) != FIXED):
+            raise OperationError('test admin update cannot narrow its active application scope')
 
 
 def verify(container, folder):

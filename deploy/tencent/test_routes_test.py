@@ -101,6 +101,24 @@ class TestRouteTests(unittest.TestCase):
         ready.assert_called_once()
         self.assertIn('admin-test.tellyouwhat.cn {', self.fragment.read_text())
 
+    def test_retiring_albums_preserves_other_test_and_admin_routes(self):
+        apps = list(routes.ROUTES)
+        fragment = routes.render(apps, True)
+        self.fragment.write_text(fragment)
+        root = self.before + 'import ' + str(self.fragment) + '\n'
+        self.main.write_text(root)
+        (self.runtime.state / 'test-routing.json').write_text(json.dumps({
+            'apps': apps, 'admin': True, 'fragment_sha256': hashlib.sha256(fragment.encode()).hexdigest()}))
+        remaining = [app for app in apps if app != 'albums']
+        with patch.object(routes, 'ready'), patch.object(routes, 'ready_admin'), patch.object(
+                routes, 'development_environment', return_value={'PLATFORM_APPS': ','.join(apps)}) as selected:
+            with self.assertRaisesRegex(OperationError, 'before retiring'):
+                routes.configure(self.runtime, remaining, retire_albums=True)
+            selected.return_value = {'PLATFORM_APPS': ','.join(remaining)}
+            routes.configure(self.runtime, remaining, retire_albums=True)
+        self.assertEqual(self.main.read_text(), root)
+        self.assertEqual(self.fragment.read_text(), routes.render(remaining, True))
+
     def test_existing_journal_admin_route_is_replaced_without_touching_production_root(self):
         old = (Path(__file__).parent / 'testdata/previous-journal-admin.caddy').read_text()
         self.fragment.write_text(old)

@@ -52,6 +52,22 @@ class BlueGreenTests(unittest.TestCase):
                     "httpEnabled": active, "backgroundEnabled": active, "http": 0, "background": 0}
                 for i, s in enumerate(bg.SERVICES)}
 
+    def test_albums_route_retirement_updates_current_and_rollback_selections(self):
+        proxy = bg.shared_proxy(self.runtime.config, self.legacy, 'albums.example { respond }')
+        current = {**self.legacy, 'proxy': proxy}
+        previous = {**current, 'tag': 'previous'}
+        state = {'phase': 'STABLE', 'current': current, 'previous': previous}
+        atomic_json(self.runtime.state / bg.STATE, state)
+        with patch.object(bg, 'capture_proxy', return_value=proxy), patch.object(
+                bg, 'switch_proxy', return_value='verified') as switch, patch.object(
+                bg, 'proxy_config', return_value={}), patch.object(bg, 'require_ready'):
+            bg.retire_albums_route(self.runtime)
+        result = bg.read_state(self.runtime)
+        for name in ('current', 'previous'):
+            self.assertEqual(result[name]['proxy'], {**proxy, 'legacyAlbums': None})
+            self.assertEqual(result[name]['tag'], state[name]['tag'])
+        switch.assert_called_once_with(self.runtime, result['current'])
+
     def images(self, runtime, tag, registry):
         return {s: registry + "-" + s + "@sha256:" + "a" * 64 for s in (*bg.SERVICES, "adminctl", "migrate", "maintenance")}
 

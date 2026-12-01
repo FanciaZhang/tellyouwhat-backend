@@ -10,7 +10,8 @@ import re
 from ops_common import OperationError, Runtime, read_environment
 from ops_backup import create_backup, verify_backup
 import ops_offsite
-from platform_test_deploy import FILES, private_file, selection, selection_files
+from platform_test_deploy import (FILES, STOREKIT_KEY, STOREKIT_KEY_TARGET, STOREKIT_OVERLAY, STOREKIT_OVERLAY_SHA256,
+                                  private_file, selection, selection_files, storekit_selected)
 import platform_test_albums as albums
 import platform_test_journal as journal
 import platform_test_admin as admin
@@ -82,6 +83,13 @@ def backup_configuration(runtime, destination):
                     or not 0 < path.stat().st_size <= 16384):
                 raise OperationError('unsafe Albums recovery credential')
             data['secrets/' + name] = runtime.execute('backup-platform-sandbox-key', ['sudo', '-n', 'cat', '--', str(path)])
+    if storekit_selected(folder):
+        if (STOREKIT_KEY.parent.is_symlink() or STOREKIT_KEY.is_symlink() or not STOREKIT_KEY.is_file()
+                or STOREKIT_KEY.stat().st_uid != 0 or STOREKIT_KEY.stat().st_gid != 65532
+                or STOREKIT_KEY.stat().st_mode & 0o777 != 0o440 or not 0 < STOREKIT_KEY.stat().st_size <= 16384):
+            raise OperationError('unsafe platform test StoreKit recovery credential')
+        data['secrets/platform-test-storekit.p8'] = runtime.execute(
+            'backup-platform-storekit-key', ['sudo', '-n', 'cat', '--', str(STOREKIT_KEY)])
     child = checkpoint_runtime(runtime)
     snapshot = create_backup(child)
     manifest = verify_backup(child, child.backups / snapshot['filename'])
@@ -117,6 +125,11 @@ def verify_recovery(archive, hashes):
         if hashes[overlay] != journal.READ_ALOUD_OVERLAY_SHA256:
             raise OperationError('platform test read-aloud recovery overlay is unreviewed')
         expected.add(overlay)
+    storekit = 'current/' + STOREKIT_OVERLAY
+    if any(app.get(prefix + '_APP_STORE_PRIVATE_KEY_PATH') == STOREKIT_KEY_TARGET for prefix in ('HEALTH', 'JOURNAL')):
+        if hashes.get(storekit) != STOREKIT_OVERLAY_SHA256:
+            raise OperationError('platform test StoreKit recovery mount is unreviewed or missing')
+        expected.update({storekit, 'secrets/platform-test-storekit.p8'})
     if any('current/' + name in hashes for name in admin.FILES):
         expected.update('current/' + name for name in admin.FILES)
         if hashes.get('current/' + admin.OVERLAY) not in admin.OVERLAY_SETTINGS:

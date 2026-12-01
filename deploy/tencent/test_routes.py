@@ -1,4 +1,4 @@
-"""Add ready test APIs to native Caddy without editing production routes."""
+"""Publish ready test APIs in native Caddy without editing production routes."""
 
 import argparse
 import hashlib
@@ -39,7 +39,8 @@ def development_environment(runtime, app):
 
 
 def render(apps, admin=False):
-    if not apps or not set(apps) <= ROUTES.keys() or type(admin) is not bool or admin and set(apps) != ROUTES.keys():
+    if (not apps or not set(apps) <= ROUTES.keys() or type(admin) is not bool
+            or admin and set(apps) not in (ROUTES.keys(), ROUTES.keys() - {'albums'})):
         raise OperationError('select known test applications; unified admin requires all applications')
     targets = [(ROUTES[app][0], ROUTES[app][1]) for app in sorted(set(apps))]
     if admin:
@@ -91,7 +92,7 @@ def ready_admin(runtime):
     owner = json.loads(private_file(runtime, runtime.state / 'artifact-owners/platform-test.json', 16384))
     folder, _, _ = selection(runtime, state.get('source'))
     if (not admin.selected(folder) or owner.get('current', {}).get('source') != state['source']
-            or admin.settings(folder) != admin.FIXED):
+            or admin.settings(folder) not in (admin.FIXED, admin.ALBUMS_FIXED)):
         raise OperationError('test admin is not the registered current selection')
     container = json.loads(runtime.execute('test-admin-route-identity', ['docker', 'inspect', 'tellyouwhat-platform-test-admin-1']))[0]
     if (not container.get('State', {}).get('Running') or container['State'].get('OOMKilled')
@@ -136,13 +137,17 @@ def backup_configuration(runtime, destination):
     return hashes
 
 
-def configure(runtime, enabled, admin=False):
+def configure(runtime, enabled, admin=False, *, retire_albums=False):
     require_operator(runtime.root)
     with runtime.lock(wait_seconds=600), runtime.lock('deployment', wait_seconds=600):
         runtime.refresh()
         state_path = runtime.state / 'test-routing.json'
         prior = json.loads(state_path.read_text()) if state_path.exists() else {}
         apps = sorted(set(prior.get('apps', [])) | set(enabled))
+        if retire_albums:
+            if 'albums' in enabled or 'albums' in development_environment(runtime, 'health')['PLATFORM_APPS'].split(','):
+                raise OperationError('remove Albums from the shared test gateway before retiring its route')
+            apps = [app for app in apps if app != 'albums']
         admin = prior.get('admin', False) or admin
         text = render(apps, admin)
         stable = json.loads((runtime.state / 'blue-green.json').read_text())
@@ -205,9 +210,10 @@ def main():
     parser.add_argument('--backend-dir', default='/opt/tellyouwhat/backend')
     parser.add_argument('--enable', nargs='+', choices=ROUTES, required=True)
     parser.add_argument('--admin', action='store_true')
+    parser.add_argument('--retire-albums', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
-    print(json.dumps(configure(Runtime(args.backend_dir), args.enable, args.admin), sort_keys=True))
+    print(json.dumps(configure(Runtime(args.backend_dir), args.enable, args.admin, retire_albums=args.retire_albums), sort_keys=True))
 
 
 if __name__ == '__main__':
