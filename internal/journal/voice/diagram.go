@@ -48,7 +48,7 @@ func validateDiagramGraph(g DiagramGraph) error {
 func validateDiagramShape(g DiagramGraph, requireEvidence bool) error {
 	if !validID(g.ID) || strings.TrimSpace(g.Title) == "" || utf8.RuneCountInString(g.Title) > 300 ||
 		len(g.Nodes) == 0 || len(g.Nodes) > 500 || len(g.Edges) > 2000 ||
-		(g.Kind != "mindMap" && g.Kind != "relationship" && g.Kind != "flow") {
+		(g.Kind != "mindMap" && g.Kind != "relationship") {
 		return ErrInvalid
 	}
 	used := map[string]bool{strings.ToLower(g.ID): true}

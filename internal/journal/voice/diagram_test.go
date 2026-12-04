@@ -35,18 +35,16 @@ func TestDiagramGraphStructureAndWire(t *testing.T) {
 	if err := validateDiagramGraph(decoded); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"flow", "relationship"} {
-		g := diagramFixture()
-		g.Kind = kind
-		g.Edges = append(g.Edges, DiagramEdge{ID: uuid.NewString(), From: g.Nodes[1].ID, To: g.Nodes[0].ID, Sources: g.Nodes[0].Sources})
-		if err := validateDiagramGraph(g); err != nil {
-			t.Fatalf("valid cyclic %s: %v", kind, err)
-		}
+	g.Kind = "relationship"
+	g.Edges = append(g.Edges, DiagramEdge{ID: uuid.NewString(), From: g.Nodes[1].ID, To: g.Nodes[0].ID, Sources: g.Nodes[0].Sources})
+	if err := validateDiagramGraph(g); err != nil {
+		t.Fatalf("valid cyclic relationship: %v", err)
 	}
 }
 
 func TestDiagramGraphRejectsInvalidShapes(t *testing.T) {
 	cases := map[string]func(*DiagramGraph){
+		"removed flowchart":            func(g *DiagramGraph) { g.Kind = "flow" },
 		"unknown kind":                 func(g *DiagramGraph) { g.Kind = "picture" },
 		"empty":                        func(g *DiagramGraph) { g.Nodes = nil },
 		"blank title":                  func(g *DiagramGraph) { g.Title = "  " },
