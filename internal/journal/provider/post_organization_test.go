@@ -13,23 +13,27 @@ import (
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
-func TestPostOrganizationReturnsTitleAndSceneInOneCall(t *testing.T) {
+func TestPostOrganizationReturnsTitleAndScenesInOneCall(t *testing.T) {
 	scene := map[string]any{"summary": "窗边读书", "subject": "打开的书和茶杯", "setting": "安静的房间", "composition": "近景留白", "style": "水彩", "sourceQuotes": []string{"我在窗边读完最后一页，茶还温着。"}, "reason": "具体的阅读时刻"}
+	outdoors := map[string]any{"summary": "桥边看水", "subject": "古桥", "setting": "黄昏", "composition": "远景", "style": "水彩", "sourceQuotes": []string{"傍晚走到桥边，水面映着灯。"}, "reason": "另一段里的主要画面"}
 	for _, tc := range []struct {
 		name                string
 		title, illustration bool
 		result              map[string]any
 		invalid             bool
 	}{
-		{"both", true, true, map[string]any{"title": "茶还温着", "illustrationSuggestion": scene}, false},
-		{"title only", true, false, map[string]any{"title": "窗边的最后一页", "illustrationSuggestion": nil}, false},
-		{"scene only", false, true, map[string]any{"title": nil, "illustrationSuggestion": scene}, false},
-		{"no material", true, true, map[string]any{"title": nil, "illustrationSuggestion": nil}, false},
-		{"missing title", true, true, map[string]any{"illustrationSuggestion": nil}, true},
-		{"unrequested title", false, true, map[string]any{"title": "不应返回", "illustrationSuggestion": nil}, true},
-		{"unrequested scene", true, false, map[string]any{"title": "窗边", "illustrationSuggestion": scene}, true},
-		{"injected field", true, true, map[string]any{"title": "窗边", "illustrationSuggestion": nil, "body": "改写正文"}, true},
-		{"multiline title", true, false, map[string]any{"title": "窗边\n读书", "illustrationSuggestion": nil}, true},
+		{"both", true, true, map[string]any{"title": "茶还温着", "illustrationSuggestions": []any{scene, outdoors}}, false},
+		{"duplicate scene", false, true, map[string]any{"title": nil, "illustrationSuggestions": []any{scene, scene}}, true},
+		{"over limit", false, true, map[string]any{"title": nil, "illustrationSuggestions": []any{scene, outdoors, scene, outdoors}}, true},
+		{"null scenes", false, true, map[string]any{"title": nil, "illustrationSuggestions": nil}, true},
+		{"title only", true, false, map[string]any{"title": "窗边的最后一页", "illustrationSuggestions": []any{}}, false},
+		{"scene only", false, true, map[string]any{"title": nil, "illustrationSuggestions": []any{scene}}, false},
+		{"no material", true, true, map[string]any{"title": nil, "illustrationSuggestions": []any{}}, false},
+		{"missing title", true, true, map[string]any{"illustrationSuggestions": []any{}}, true},
+		{"unrequested title", false, true, map[string]any{"title": "不应返回", "illustrationSuggestions": []any{}}, true},
+		{"unrequested scene", true, false, map[string]any{"title": "窗边", "illustrationSuggestions": []any{scene}}, true},
+		{"injected field", true, true, map[string]any{"title": "窗边", "illustrationSuggestions": []any{}, "body": "改写正文"}, true},
+		{"multiline title", true, false, map[string]any{"title": "窗边\n读书", "illustrationSuggestions": []any{}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -55,14 +59,14 @@ func TestPostOrganizationReturnsTitleAndSceneInOneCall(t *testing.T) {
 			}))
 			defer upstream.Close()
 			client := New(Config{BaseURL: upstream.URL, APIKey: "fixture", LiteModel: "fixture", ProModel: "fixture"}, upstream.Client())
-			result, err := client.Organize(context.Background(), contracts.OrganizeRequest{PostOrganization: true, GenerateTitle: tc.title, IllustrationSuggestionsEnabled: tc.illustration, Body: "我在窗边读完最后一页，茶还温着。"}, false)
+			result, err := client.Organize(context.Background(), contracts.OrganizeRequest{PostOrganization: true, GenerateTitle: tc.title, IllustrationSuggestionsEnabled: tc.illustration, Body: "我在窗边读完最后一页，茶还温着。\n傍晚走到桥边，水面映着灯。"}, false)
 			if tc.invalid {
 				if !errors.Is(err, ErrInvalidResult) {
 					t.Fatalf("invalid result accepted: %v", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)
-			} else if (result.Value.SuggestedTitle != nil) != (tc.result["title"] != nil) || (result.Value.IllustrationSuggestion != nil) != (tc.result["illustrationSuggestion"] != nil) {
+			} else if (result.Value.SuggestedTitle != nil) != (tc.result["title"] != nil) || len(result.Value.IllustrationSuggestions) != len(tc.result["illustrationSuggestions"].([]any)) {
 				t.Fatal("combined result lost")
 			}
 			if calls != 1 {

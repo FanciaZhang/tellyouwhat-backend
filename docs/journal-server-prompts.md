@@ -51,7 +51,7 @@ Evidence is retained outside source control in
 
 `POST /v1/journal/post-organization` receives the completed manuscript and explicit
 `generateTitle` / `illustrationSuggestionsEnabled` switches. One bounded model
-request returns the typed `title` and `illustrationSuggestion` result. It does not
+request returns the typed `title` and up to three grounded `illustrationSuggestions`. It does not
 rewrite prose, extract tags or recommend books. Intermediate voice cleanup does
 not invoke this hook. The route shares Journal analysis authentication, consent,
 subscription, quota, cost controls and frozen model configuration.

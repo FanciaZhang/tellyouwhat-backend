@@ -239,8 +239,8 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 				contracts.Tag{Name: "复盘", Type: "topic"}, contracts.Tag{Name: "每周复盘", Type: "topic"}},
 			"recommendedTags":             []contracts.Tag{{Name: "野鸟", Type: "topic"}},
 			"existingBookRecommendations": []map[string]string{{"bookID": "999", "reason": "不存在的书册"}, {"bookID": "1", "reason": "河边观察"}},
-			"illustrationSuggestion": contracts.IllustrationSuggestion{Summary: "河边白鹭", Subject: "白鹭", Reason: "记录河边观察",
-				SourceQuotes: []string{"我们在河边观察到了白鹭"}}})
+			"illustrationSuggestions": contracts.IllustrationSuggestions{{Summary: "河边白鹭", Subject: "白鹭", Reason: "记录河边观察",
+				SourceQuotes: []string{"我们在河边观察到了白鹭"}}}})
 		return string(result)
 	})
 	service, store, now := syntheticFinalWorker(t, plan, model)
@@ -277,7 +277,7 @@ func TestFinalOrganizationRetriesAnIncompleteDraftBeforePublishing(t *testing.T)
 	if metadata == nil || metadata.Title != "河边的白鹭" || !slices.Equal(metadata.AlternativeTitles, []string{"河边观察"}) ||
 		!slices.Equal(metadata.Tags, []contracts.Tag{{Name: "白鹭", Type: "topic"}, {Name: "复盘", Type: "topic"}}) ||
 		len(metadata.ExistingBookRecommendations) != 1 || metadata.ExistingBookRecommendations[0].BookID != book.ID ||
-		metadata.IllustrationSuggestion == nil {
+		len(metadata.IllustrationSuggestions) != 1 {
 		t.Fatal("an invalid suggestion discarded valid fields or passed validation")
 	}
 	encoded, err := json.Marshal(metadata)

@@ -26,12 +26,13 @@ func journalErrorResponse(failure *apiFailure) journalhttpapi.ErrorResponse {
 
 func postOrganizationResponse(input journalcontracts.OrganizeRequest, response journalcontracts.OrganizeResponse, id uuid.UUID) (journalhttpapi.PostOrganizationResponse, *apiFailure) {
 	if response.SuggestedTitle != nil && (!input.GenerateTitle || !journalcontracts.ValidEntryTitle(*response.SuggestedTitle)) ||
-		!input.IllustrationSuggestionsEnabled && response.IllustrationSuggestion != nil {
+		(!input.IllustrationSuggestionsEnabled && len(response.IllustrationSuggestions) > 0) || !response.IllustrationSuggestions.Valid() {
 		return journalhttpapi.PostOrganizationResponse{}, newAPIFailure(502, "invalid_model_result", "invalid post-organization result", id.String())
 	}
 	output := journalhttpapi.PostOrganizationResponse{RequestID: id, ContentHash: response.ContentHash, Title: response.SuggestedTitle, AnalysisVersion: response.AnalysisVersion, Quota: journalhttpapi.OrganizeQuota{DailyTokensRemaining: response.Quota.DailyTokensRemaining, MonthlyTokensRemaining: response.Quota.MonthlyTokensRemaining, Available: response.Quota.Available}}
-	if scene := response.IllustrationSuggestion; scene.Valid() {
-		output.IllustrationSuggestion = &journalhttpapi.IllustrationSuggestion{Summary: scene.Summary, Subject: scene.Subject, Setting: scene.Setting, Composition: scene.Composition, Style: scene.Style, SourceQuotes: scene.SourceQuotes, Reason: scene.Reason}
+	output.IllustrationSuggestions = make([]journalhttpapi.IllustrationSuggestion, 0, len(response.IllustrationSuggestions))
+	for _, scene := range response.IllustrationSuggestions {
+		output.IllustrationSuggestions = append(output.IllustrationSuggestions, journalhttpapi.IllustrationSuggestion{Summary: scene.Summary, Subject: scene.Subject, Setting: scene.Setting, Composition: scene.Composition, Style: scene.Style, SourceQuotes: scene.SourceQuotes, Reason: scene.Reason})
 	}
 	return output, nil
 }
@@ -120,7 +121,7 @@ func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontr
 		ExistingBookRecommendations: result.Value.ExistingBookRecommendations,
 		NewBookSuggestions:          result.Value.NewBookSuggestions,
 		SuggestedTitle:              result.Value.SuggestedTitle,
-		IllustrationSuggestion:      result.Value.IllustrationSuggestion,
+		IllustrationSuggestions:     result.Value.IllustrationSuggestions,
 		Quota: journalcontracts.Quota{
 			DailyTokensRemaining:   max(0, snapshot.DailyLimit-snapshot.DailyUsed),
 			MonthlyTokensRemaining: max(0, snapshot.MonthlyLimit-snapshot.MonthlyUsed),

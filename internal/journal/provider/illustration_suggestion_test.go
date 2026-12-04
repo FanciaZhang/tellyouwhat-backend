@@ -31,7 +31,14 @@ func TestDedicatedIllustrationSuggestionIsGroundedAndSeparateFromOrganization(t 
 				if (input["illustrationSuggestionsEnabled"] == true) != tc.enabled {
 					t.Error("suggestion preference not sent")
 				}
-				value := map[string]any{"illustrationSuggestion": tc.scene}
+				var scenes any = []any{}
+				if tc.scene != nil {
+					scenes = []any{tc.scene}
+				}
+				if tc.name == "wrong type" {
+					scenes = tc.scene
+				}
+				value := map[string]any{"illustrationSuggestions": scenes}
 				if tc.name == "missing field" {
 					value = map[string]any{}
 				}
@@ -43,7 +50,7 @@ func TestDedicatedIllustrationSuggestionIsGroundedAndSeparateFromOrganization(t 
 				if tc.enabled && (properties["tags"] != nil || input["books"] != nil) {
 					t.Error("scene request mixed organization concerns")
 				}
-				if !tc.enabled && properties["illustrationSuggestion"] != nil {
+				if !tc.enabled && properties["illustrationSuggestions"] != nil {
 					t.Error("organization still requests scenes")
 				}
 				output, _ := json.Marshal(value)
@@ -61,7 +68,7 @@ func TestDedicatedIllustrationSuggestionIsGroundedAndSeparateFromOrganization(t 
 			if err != nil || tc.enabled && len(result.Value.Tags) != 0 || !tc.enabled && len(result.Value.Tags) != 1 {
 				t.Fatalf("core result lost: %+v %v", result, err)
 			}
-			if (result.Value.IllustrationSuggestion != nil) != tc.want {
+			if (len(result.Value.IllustrationSuggestions) > 0) != tc.want {
 				t.Fatal("incorrect advice admission")
 			}
 		})

@@ -922,12 +922,15 @@ components:
     PostOrganizationResponse:
       type: object
       additionalProperties: false
-      required: [requestID, contentHash, analysisVersion, quota]
+      required: [requestID, contentHash, analysisVersion, quota, illustrationSuggestions]
       properties:
         requestID: {type: string, format: uuid}
         contentHash: {type: string, pattern: '^[a-f0-9]{64}$'}
         title: {type: string, minLength: 1, maxLength: 120}
-        illustrationSuggestion: {"$ref": "#/components/schemas/IllustrationSuggestion"}
+        illustrationSuggestions:
+          type: array
+          maxItems: 3
+          items: {"$ref": "#/components/schemas/IllustrationSuggestion"}
         analysisVersion: {type: string, minLength: 1, maxLength: 128}
         quota: {"$ref": "#/components/schemas/OrganizeQuota"}
 

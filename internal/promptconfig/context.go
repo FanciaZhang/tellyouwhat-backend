@@ -31,6 +31,11 @@ func ScenePrompt(ctx context.Context) string {
 	return IllustrationSuggestionPrompt
 }
 
+func SceneListPrompt(ctx context.Context) string {
+	return "每个画面沿用以下取材和描述规则。\n" + ScenePrompt(ctx) +
+		"\n本次的输出字段是 illustrationSuggestions 数组，数量为 0 到 3。各项选用不同正文段落中的主要画面。不足三项时按实际数量返回，无合适画面时返回空数组。数组字段、数量和空值规则以本段为准。"
+}
+
 func TitlePrompt(ctx context.Context) string {
 	if r, ok := FromContext(ctx); ok && r.Policy.Journal != nil && r.Policy.Journal.EntryTitlePrompt != "" {
 		return r.Policy.Journal.EntryTitlePrompt

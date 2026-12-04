@@ -19,6 +19,36 @@ type IllustrationSuggestion struct {
 	Reason       string   `json:"reason"`
 }
 
+const MaxIllustrationSuggestions = 3
+
+type IllustrationSuggestions []IllustrationSuggestion
+
+func (suggestions IllustrationSuggestions) Valid() bool {
+	if len(suggestions) > MaxIllustrationSuggestions {
+		return false
+	}
+	seen := make(map[string]bool, len(suggestions))
+	for _, scene := range suggestions {
+		if !scene.Valid() || seen[scene.SourceQuotes[0]] {
+			return false
+		}
+		seen[scene.SourceQuotes[0]] = true
+	}
+	return true
+}
+
+func (suggestions IllustrationSuggestions) Grounded(material []string) bool {
+	if !suggestions.Valid() {
+		return false
+	}
+	for _, scene := range suggestions {
+		if !scene.Grounded(material) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *IllustrationSuggestion) UnmarshalJSON(data []byte) error {
 	type scene IllustrationSuggestion
 	var value scene
@@ -90,4 +120,10 @@ func IllustrationSuggestionSchema() map[string]any {
 			"sourceQuotes": map[string]any{"type": "array", "minItems": 1, "maxItems": 3, "items": str(600)},
 		},
 	}
+}
+
+func IllustrationSuggestionsSchema() map[string]any {
+	scene := IllustrationSuggestionSchema()
+	scene["type"] = "object"
+	return map[string]any{"type": "array", "maxItems": MaxIllustrationSuggestions, "items": scene}
 }

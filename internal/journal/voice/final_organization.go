@@ -42,7 +42,7 @@ type FinalOrganizationMetadata struct {
 	Tags                        []contracts.Tag                        `json:"tags"`
 	ExistingBookRecommendations []contracts.ExistingBookRecommendation `json:"existingBookRecommendations"`
 	NewBookSuggestions          []contracts.NewBookSuggestion          `json:"newBookSuggestions"`
-	IllustrationSuggestion      *contracts.IllustrationSuggestion      `json:"illustrationSuggestion"`
+	IllustrationSuggestions     contracts.IllustrationSuggestions      `json:"illustrationSuggestions"`
 }
 
 type FinalOrganizationResult struct {
@@ -101,7 +101,7 @@ var writtenRewritePrompts = map[WritingStyle]string{
 	"rewrite-letter":       "写给当事人。用原稿里的名字或称呼开一封信，接下去一直和这个人说话，把经过和作者有依据的歉意、感谢或疑问写进去。没有合适的人时写给当时的自己。示例开头：「妈，你周六给我缝的那件旧毛衣，我回家就穿上了。」",
 }
 
-const finalMetadataInstructions = `在同一结果里给出一个简洁标题和至多三个备选。suggestLibrary 为真时，从成稿正文提取标签，推荐至多三个已有书册，已有书册的 bookID 使用输入中从 1 开始的书册编号字符串，另可建议至多两个新书册。suggestLibrary 为假时，tags 及两组书册建议均留空。suggestIllustration 为真且有合适画面时，给出配图场景和一至三条逐字出现在输出正文中的来源短句，省略敏感地址及联系方式。可选建议证据不足时留空，优先保证正文完整。`
+const finalMetadataInstructions = `在同一结果里给出一个简洁标题和至多三个备选。suggestLibrary 为真时，从成稿正文提取标签，推荐至多三个已有书册，已有书册的 bookID 使用输入中从 1 开始的书册编号字符串，另可建议至多两个新书册。suggestLibrary 为假时，tags 及两组书册建议均留空。suggestIllustration 为真时，在 illustrationSuggestions 中给出最多三个来自不同段落的画面，每项引用一至三条逐字出现在输出正文中的短句，首条取自主要画面所在的段落，省略敏感地址及联系方式。证据不足或未请求配图时返回空数组，优先保证正文完整。`
 
 func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[string][]PolishOmission, settings *promptconfig.Journal, version string) (PreparedRewrite, error) {
 	if len(p.Sections) == 0 || p.Metadata == nil {
@@ -247,8 +247,8 @@ func finalOrganizationSchema(redraft bool) map[string]any {
 	fields["groups"] = map[string]any{"type": "array", "maxItems": 1024, "items": group}
 	fields["title"] = word
 	fields["alternativeTitles"] = map[string]any{"type": "array", "maxItems": 3, "items": word}
-	fields["illustrationSuggestion"] = contracts.IllustrationSuggestionSchema()
-	metadata["required"] = append(metadata["required"].([]string), "groups", "title", "alternativeTitles", "illustrationSuggestion")
+	fields["illustrationSuggestions"] = contracts.IllustrationSuggestionsSchema()
+	metadata["required"] = append(metadata["required"].([]string), "groups", "title", "alternativeTitles", "illustrationSuggestions")
 	if redraft {
 		fields["checks"] = map[string]any{"type": "array", "maxItems": 12, "items": map[string]any{"type": "string", "maxLength": 200}}
 		metadata["required"] = append([]string{"checks"}, metadata["required"].([]string)...)
@@ -347,7 +347,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 		Tags                        []json.RawMessage                 `json:"tags"`
 		ExistingBookRecommendations []json.RawMessage                 `json:"existingBookRecommendations"`
 		NewBookSuggestions          []json.RawMessage                 `json:"newBookSuggestions"`
-		IllustrationSuggestion      *contracts.IllustrationSuggestion `json:"illustrationSuggestion"`
+		IllustrationSuggestions     contracts.IllustrationSuggestions `json:"illustrationSuggestions"`
 	}
 	// Decode suggestion fields separately so malformed metadata cannot discard an edit.
 	var fields map[string]json.RawMessage
@@ -362,7 +362,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	_ = json.Unmarshal(fields["tags"], &output.Tags)
 	_ = json.Unmarshal(fields["existingBookRecommendations"], &output.ExistingBookRecommendations)
 	_ = json.Unmarshal(fields["newBookSuggestions"], &output.NewBookSuggestions)
-	_ = json.Unmarshal(fields["illustrationSuggestion"], &output.IllustrationSuggestion)
+	_ = json.Unmarshal(fields["illustrationSuggestions"], &output.IllustrationSuggestions)
 	groups := make(map[int]finalOrganizationGroup, len(output.Groups))
 	for _, raw := range output.Groups {
 		var group finalOrganizationGroup
@@ -514,7 +514,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 		return nil, polishInvalid("final_output_no_verified_groups")
 	}
 	result.Metadata = finalMetadata(plan.Metadata, output.Title, output.AlternativeTitles, output.Tags,
-		output.ExistingBookRecommendations, output.NewBookSuggestions, output.IllustrationSuggestion, body)
+		output.ExistingBookRecommendations, output.NewBookSuggestions, output.IllustrationSuggestions, body)
 	return result, nil
 }
 
@@ -755,9 +755,10 @@ func finalRetainedText(target PolishTarget) string {
 }
 
 func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alternatives, tags, books, newBooks []json.RawMessage,
-	scene *contracts.IllustrationSuggestion, body []string) FinalOrganizationMetadata {
+	scenes contracts.IllustrationSuggestions, body []string) FinalOrganizationMetadata {
 	m := FinalOrganizationMetadata{AlternativeTitles: []string{}, Tags: []contracts.Tag{},
-		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{}, NewBookSuggestions: []contracts.NewBookSuggestion{}}
+		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{}, NewBookSuggestions: []contracts.NewBookSuggestion{},
+		IllustrationSuggestions: contracts.IllustrationSuggestions{}}
 	_ = json.Unmarshal(title, &m.Title)
 	if !contracts.ValidEntryTitle(m.Title) {
 		m.Title = ""
@@ -769,8 +770,12 @@ func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alt
 			m.AlternativeTitles = append(m.AlternativeTitles, value)
 		}
 	}
-	if context.SuggestIllustration && scene.Grounded(body) {
-		m.IllustrationSuggestion = scene
+	if context.SuggestIllustration && len(scenes) <= contracts.MaxIllustrationSuggestions {
+		for _, scene := range scenes {
+			if next := append(m.IllustrationSuggestions, scene); scene.Grounded(body) && next.Valid() {
+				m.IllustrationSuggestions = next
+			}
+		}
 	}
 	if !context.SuggestLibrary {
 		return m

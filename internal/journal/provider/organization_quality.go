@@ -105,7 +105,7 @@ func curateOrganization(request contracts.OrganizeRequest, result contracts.Mode
 		Tags:                        CurateOrganizationTags(request, result.Tags),
 		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{},
 		NewBookSuggestions:          []contracts.NewBookSuggestion{},
-		IllustrationSuggestion:      result.IllustrationSuggestion,
+		IllustrationSuggestions:     result.IllustrationSuggestions,
 	}
 	rejected, related := map[string]bool{}, map[string]string{}
 	for _, name := range request.RejectedTagNames {

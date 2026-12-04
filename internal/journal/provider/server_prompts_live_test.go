@@ -40,11 +40,11 @@ func TestLiveServerOwnedIllustrationPrompts(t *testing.T) {
 	ctx = promptconfig.WithRevision(ctx, runtime)
 	input := contracts.OrganizeRequest{Title: "河边散步", Body: "傍晚我带小狗去河边散步。小狗停在一棵柳树旁，看着一只白色蝴蝶从草丛里飞起。夕阳把水面照成了金色。", IllustrationSuggestionsEnabled: true}
 	result, err := client.Organize(ctx, input, false)
-	if err != nil || result.Value.IllustrationSuggestion == nil {
+	if err != nil || len(result.Value.IllustrationSuggestions) == 0 {
 		t.Fatalf("scene request failed: %v %+v", err, result)
 	}
-	scene := result.Value.IllustrationSuggestion
-	if !scene.Grounded([]string{input.Body}) || len(result.Value.Tags) != 0 {
+	scene := result.Value.IllustrationSuggestions[0]
+	if !result.Value.IllustrationSuggestions.Grounded([]string{input.Body}) || len(result.Value.Tags) != 0 {
 		t.Fatal("scene crossed its feature boundary")
 	}
 	brief := illustration.Brief{Title: scene.Summary, Details: []illustration.Detail{{Kind: "subject", Text: scene.Subject}, {Kind: "setting", Text: scene.Setting}, {Kind: "style", Text: "柔和水彩"}}}

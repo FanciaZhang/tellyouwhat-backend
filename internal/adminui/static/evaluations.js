@@ -75,8 +75,8 @@ function evaluationReadableOutput(o,sample){
   return `<div class="eval-readable"><h4>标签</h4><p>${value.tags.length?value.tags.map(v=>aiEscape(v.name)).join(' · '):'无'}</p><h4>推荐收录到</h4>${rows(existing)}<h4>建议新建书册</h4>${rows(newBooks)}</div>`;
  }
  if(sample.kind==='illustration_scene'){
-  const scene=value?.illustrationSuggestion;
-  return scene?`<div class="eval-readable"><h4>${aiEscape(scene.summary)}</h4><p>${aiEscape(scene.subject)}</p>${['setting','composition','style','reason'].filter(k=>scene[k]).map(k=>`<p>${aiEscape(scene[k])}</p>`).join('')}</div>`:'<p>没有建议配图的场景。</p>';
+  const scenes=value?.illustrationSuggestions??(value?.illustrationSuggestion?[value.illustrationSuggestion]:[]);
+  return scenes.length?scenes.map(scene=>`<div class="eval-readable"><h4>${aiEscape(scene.summary)}</h4><p>${aiEscape(scene.subject)}</p>${['setting','composition','style','reason'].filter(k=>scene[k]).map(k=>`<p>${aiEscape(scene[k])}</p>`).join('')}</div>`).join(''):'<p>没有建议配图的场景。</p>';
  }
  if(sample.kind==='illustration_image')return o.image?`<img class="eval-generated-image" alt="评测生成的配图" style="display:block;max-width:100%;height:auto" src="data:${aiEscape(o.imageMIME)};base64,${aiEscape(o.image)}">`:'<p>没有生成图片。</p>';
  return `<div class="eval-text">${aiEscape(o.text||'没有有效输出')}</div>`;

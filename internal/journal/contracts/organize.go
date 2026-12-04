@@ -98,7 +98,7 @@ type Quota struct {
 
 type OrganizeResponse struct {
 	SuggestedTitle              *string                      `json:"suggestedTitle,omitempty"`
-	IllustrationSuggestion      *IllustrationSuggestion      `json:"illustrationSuggestion"`
+	IllustrationSuggestions     IllustrationSuggestions      `json:"illustrationSuggestions,omitempty"`
 	RequestID                   string                       `json:"requestID"`
 	ContentHash                 string                       `json:"contentHash"`
 	AnalysisVersion             string                       `json:"analysisVersion"`
@@ -242,7 +242,7 @@ func validExplanation(value string) bool {
 
 type ModelResult struct {
 	SuggestedTitle              *string                      `json:"title,omitempty"`
-	IllustrationSuggestion      *IllustrationSuggestion      `json:"illustrationSuggestion"`
+	IllustrationSuggestions     IllustrationSuggestions      `json:"illustrationSuggestions,omitempty"`
 	Tags                        []Tag                        `json:"tags"`
 	ExistingBookRecommendations []ExistingBookRecommendation `json:"existingBookRecommendations"`
 	NewBookSuggestions          []NewBookSuggestion          `json:"newBookSuggestions"`
