@@ -228,3 +228,29 @@ func TestWrittenChineseCommaRespectsExistingEditsAndQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestWrittenMergeRecoversOnlyUniqueVerbatimSource(t *testing.T) {
+	const sentence = "到了门口才发现，帆布包里只有两本，另外一本还躺在床头柜上。"
+	const source = "周六的早晨，我去图书馆还书。" + sentence
+	plan := writtenFixture(false, source, "我在门口等妹妹。")
+	const merged = `{"groups":[{"id":"G1","paragraphs":[{"from":["B2"],"text":"我在门口等妹妹。周六的早晨本来是要去还书的，` + sentence + `"}]}]}`
+	for _, preview := range []bool{true, false} {
+		got, err := decodeWritten(merged, plan, preview)
+		if err != nil || !slices.Equal(got.Paragraphs[0].From, []int{2, 1}) {
+			t.Fatalf("lost a verified source: %v", err)
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(merged, sentence, "", 1),
+		strings.Replace(merged, sentence, "没想到"+sentence, 1),
+		strings.Replace(merged, `}]}`, `},{"from":["B2"],"text":"`+sentence+`"}]}`, 1),
+	} {
+		if _, err := decodeWritten(bad, plan, false); err == nil {
+			t.Fatal("accepted missing or ambiguous evidence")
+		}
+	}
+	plan.Sections[0].Polish.Targets[1].Text += sentence
+	if _, err := decodeWritten(merged, plan, false); err == nil {
+		t.Fatal("accepted duplicate source")
+	}
+}

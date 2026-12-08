@@ -147,6 +147,49 @@ func writtenFacts(text string) []string {
 	return facts
 }
 
+// A merged paragraph can quote most of a source verbatim but omit its ID.
+// Only repair an unambiguous, complete sentence in the same reflow group.
+func recoverWrittenSource(original []string, first int, seen map[int]bool, paragraphs []WrittenParagraph) bool {
+	if len(seen)+1 != len(original) {
+		return false
+	}
+	for i, source := range original {
+		id := first + i
+		if seen[id] {
+			continue
+		}
+		for _, sentence := range polishSourceSentences(source) {
+			n := utf8.RuneCountInString(sentence)
+			if n < 24 || n*2 <= utf8.RuneCountInString(source) {
+				continue
+			}
+			for j, other := range original {
+				if j != i && strings.Contains(other, sentence) {
+					return false
+				}
+			}
+			match := -1
+			for j, paragraph := range paragraphs {
+				// A preceding sentence can become a clause when paragraphs merge.
+				if slices.ContainsFunc(polishSourceSentences(paragraph.Text), func(candidate string) bool {
+					return candidate == sentence || strings.HasSuffix(candidate, "，"+sentence)
+				}) {
+					if match >= 0 {
+						return false
+					}
+					match = j
+				}
+			}
+			if match < 0 || len(paragraphs[match].From) >= 32 {
+				return false
+			}
+			paragraphs[match].From = append(paragraphs[match].From, id)
+			return true
+		}
+	}
+	return false
+}
+
 func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenResult, error) {
 	if len(text) > 1<<20 || !utf8.ValidString(text) {
 		return nil, polishInvalid("written_output_limit")
@@ -292,7 +335,7 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 			body = append(body, out.Text)
 		}
 		if group["_closed"] == true {
-			if len(seen) != span.end-span.start {
+			if len(seen) != len(original) && !recoverWrittenSource(original, span.start+1, seen, result.Paragraphs[start:]) {
 				return nil, polishInvalid("written_missing_source")
 			}
 			before, after := strings.Join(original, "\n"), strings.Join(body[start:], "\n")
