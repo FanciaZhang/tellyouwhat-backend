@@ -90,6 +90,27 @@ func TestWrittenStreamingDraft(t *testing.T) {
 	}
 }
 
+func TestWrittenSummaryArrivesBeforeMetadataOnlyOnce(t *testing.T) {
+	plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+	partial, _, _ := strings.Cut(draftText, `,"changes":["合并两段","合并两段"]`)
+	next, err := decodeWritten(partial, plan, true)
+	if err != nil || next.Summary == "" || next.Metadata != nil {
+		t.Fatalf("expected real summary while awaiting metadata: %v", err)
+	}
+	feed := &writtenFeed{changed: make(chan struct{})}
+	seq := feed.publish(next)
+	last := feed.events[len(feed.events)-1]
+	if last.Kind != "rewrite.note" || string(last.Data) != `"先写回家，再回到周六"` || feed.publish(next) != seq {
+		t.Fatal("missing or repeated summary note")
+	}
+	long := *next
+	long.Summary = "把等妹妹的场景放在开头，" + strings.Repeat("原文", 35)
+	feed.publish(&long)
+	if got := string(feed.events[len(feed.events)-1].Data); got != `"把等妹妹的场景放在开头"` {
+		t.Fatalf("long summary dropped or split: %s", got)
+	}
+}
+
 func TestWrittenJobIsSingleShotAndResumable(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, state string

@@ -261,12 +261,24 @@ func (s *Server) StreamJournalWrittenOrganization(ctx context.Context, r journal
 	defer poll.Stop()
 	heartbeat := time.NewTicker(10 * time.Second)
 	defer heartbeat.Stop()
+	local := false
 	for request.Err() == nil {
 		if job.State != "running" && job.State != "queued" {
 			_ = send("state", max(after, job.Progress.Sequence), nil)
 			return nil, nil
 		}
 		batch, changed := service.WrittenUpdates(p.KeyID, task, after)
+		if local && changed == nil {
+			// A local worker closed its feed after settlement. Reload once now
+			// instead of waiting for the cross-replica fallback timer.
+			local = false
+			job, err = service.Get(request, p.KeyID, task)
+			if err != nil {
+				return nil, nil
+			}
+			continue
+		}
+		local = changed != nil
 		if changed == nil && job.Progress.Sequence > after && job.Progress.Written != nil {
 			data, e := json.Marshal(job.Progress.Written)
 			if e != nil || send("snapshot", job.Progress.Sequence, data) != nil {

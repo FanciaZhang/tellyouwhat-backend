@@ -12,7 +12,22 @@ import (
 
 // A subscription is a read-only observer. The worker owns both the provider
 // request and the bounded replay window. Other replicas use encrypted snapshots.
-type WrittenFeeds struct{ active sync.Map }
+type WrittenFeeds struct {
+	active sync.Map
+	once   sync.Once
+	wake   chan struct{}
+}
+
+// Coalesce local submissions. The periodic database scan still covers restarts
+// and work submitted to a different replica.
+func (f *WrittenFeeds) ready() chan struct{} {
+	if f == nil {
+		return nil
+	}
+	f.once.Do(func() { f.wake = make(chan struct{}, 2) })
+	return f.wake
+}
+
 type WrittenUpdate struct {
 	Seq  int
 	Kind string
@@ -105,6 +120,25 @@ func (f *writtenFeed) publish(next *WrittenResult) int {
 				f.emit("rewrite.paragraph", p)
 			}
 		}
+		if next.Summary != "" && next.Summary != prev.Summary {
+			note := next.Summary
+			if i := strings.IndexAny(note, "。！？!?"); i >= 0 {
+				note = note[:i]
+			}
+			// Keep a whole clause in the two-line footer. The complete
+			// explanation remains available in the comparison.
+			if chars := []rune(note); len(chars) > 36 {
+				note = string(chars[:36])
+				if i := strings.LastIndexAny(note, "，；,;"); i > 0 {
+					note = note[:i]
+				} else {
+					note += "…"
+				}
+			}
+			if note = writtenString(note, 64); note != "" {
+				f.emit("rewrite.note", note)
+			}
+		}
 	}
 	f.latest = next
 	if f.seq != seq {
@@ -129,18 +163,20 @@ func (s *OrganizationService) attachWritten(ctx context.Context, job *Organizati
 			return nil
 		}
 		seq := feed.publish(result)
-		if seq == job.Progress.Sequence || time.Since(last) < 600*time.Millisecond {
+		if seq == job.Progress.Sequence {
+			return nil
+		}
+		job.Progress.Written = result
+		job.Progress.Sequence = seq
+		if time.Since(last) < 600*time.Millisecond {
 			return nil
 		}
 		last = time.Now()
-		copy := *job
-		copy.Progress.Written = result
-		copy.Progress.Sequence = seq
 		// Compare and swap against the running lease without changing its revision.
 		if store, ok := s.Store.(interface {
 			SaveWrittenSnapshot(context.Context, OrganizationJob) error
 		}); ok {
-			if err := store.SaveWrittenSnapshot(ctx, copy); err != nil {
+			if err := store.SaveWrittenSnapshot(ctx, *job); err != nil {
 				if errors.Is(err, ErrOrganizationConflict) {
 					return err
 				}
@@ -148,7 +184,6 @@ func (s *OrganizationService) attachWritten(ctx context.Context, job *Organizati
 				return nil
 			}
 		}
-		job.Progress = copy.Progress
 		return nil
 	}
 	return func() {
@@ -158,7 +193,5 @@ func (s *OrganizationService) attachWritten(ctx context.Context, job *Organizati
 		feed.Lock()
 		defer feed.Unlock()
 		close(feed.changed)
-		job.Progress.Sequence = feed.seq
-		job.Progress.Written = feed.latest
 	}
 }

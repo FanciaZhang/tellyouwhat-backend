@@ -304,8 +304,8 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 			}
 		}
 	}
+	result.Summary = writtenString(root["summary"], 180)
 	if !preview {
-		result.Summary = writtenString(root["summary"], 180)
 		result.Tags = writtenTags(root["changes"], 3)
 		var meta struct {
 			Title                                                                    json.RawMessage

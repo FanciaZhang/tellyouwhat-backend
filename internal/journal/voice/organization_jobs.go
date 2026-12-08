@@ -108,6 +108,12 @@ func (s *OrganizationService) Create(ctx context.Context, principal attestation.
 	if err == nil && !s.Now().Before(existing.ExpiresAt) {
 		return OrganizationJob{}, ErrOrganizationExpired
 	}
+	if err == nil && plan.Version == WrittenVersion && existing.State == "queued" {
+		select {
+		case s.Feeds.ready() <- struct{}{}:
+		default:
+		}
+	}
 	return existing, err
 }
 
@@ -291,14 +297,12 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	}
 	call, stop := context.WithTimeout(costcontrol.WithAccess(frozen, owner, true), 4*time.Minute)
 	written := job.Plan.Version == WrittenVersion
-	var detach func()
 	if written {
-		detach = s.attachWritten(call, &job, &work.Snapshot, stop)
+		// Wake subscribers after the authoritative state has been committed.
+		detach := s.attachWritten(call, &job, &work.Snapshot, stop)
+		defer detach()
 	}
 	result, callErr := s.Model.Rewrite(call, work.Snapshot, 0)
-	if written {
-		detach()
-	}
 	stop()
 	settle(result, callErr)
 	if s.Usage != nil {
@@ -448,6 +452,8 @@ func (s *OrganizationService) run(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-s.Feeds.ready():
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
