@@ -1,17 +1,20 @@
 package development
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,5 +333,117 @@ func compareDurableNarrative(t *testing.T, model voice.Rewriter, prompts *prompt
 				t.Fatalf("comparison failed: stage=%s", result.Diagnostics.Stage)
 			}
 		}
+	}
+}
+
+// Hold the provider open while the first subscriber goes away. This exercises
+// the real router, worker and encrypted MySQL store without a paid endpoint.
+func TestWrittenDisconnectResumesDurableWorker(t *testing.T) {
+	db := testutil.MySQL(t)
+	cipher, err := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	prompts := promptconfig.NewJournalCache(syntheticVoicePolicy{promptconfig.Revision{ID: "test", Scope: "journal", PublishedAt: &now, Policy: promptconfig.Defaults("lite", "pro", "voice", 90)["journal"]}})
+	if err := prompts.Refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		first := "{\"blocks\":[{\"id\":\"B1\",\"edits\":["
+		last := "{\"left\":\"雨\",\"before\":\"以\",\"after\":\"已\",\"right\":\"经停了\"}]}]}"
+		send := func(delta string) {
+			payload, _ := json.Marshal(map[string]string{"type": "response.output_text.delta", "delta": delta})
+			fmt.Fprintf(w, "data: %s\n\n", payload)
+			w.(http.Flusher).Flush()
+		}
+		send(first)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		case <-time.After(25 * time.Second):
+			return
+		}
+		send(last)
+		output, _ := json.Marshal(first + last)
+		fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"content\":[{\"type\":\"output_text\",\"text\":%s}]}],\"usage\":{\"input_tokens\":33,\"output_tokens\":44}}}\n\n", output)
+	}))
+	defer provider.Close()
+	token := strings.Repeat("t", 43)
+	service := &voice.Service{Store: voice.NewMemoryStore(), Speech: voice.ASR{}, Model: voice.ConfiguredRewriter{Next: voice.ArkRewriter{BaseURL: provider.URL, Model: "voice", HTTP: provider.Client()}, Config: prompts}, Secret: make([]byte, 32), Limit: 120 * 60 * 1000}
+	server := httptest.NewServer(syntheticVoiceAppHandler(t, token, prompts, service, time.Now, voicestore.Store{Database: db, Cipher: cipher}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	request := func(method, path string, body any) *http.Response {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			data, _ := json.Marshal(body)
+			reader = strings.NewReader(string(data))
+		}
+		r, err := http.NewRequestWithContext(ctx, method, server.URL+path, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		requestID := uuid.NewString()
+		if data, ok := body.(map[string]any); ok && data["requestID"] != nil {
+			requestID = data["requestID"].(string)
+		}
+		r.Header.Set("X-Tellyouwhat-Request-ID", requestID)
+		r.Header.Set("Content-Type", "application/json")
+		response, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != 200 {
+			raw, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			t.Fatalf("%s: %d %s", path, response.StatusCode, raw)
+		}
+		return response
+	}
+	request("POST", "/v1/privacy/consents", map[string]any{"consents": privacy.JournalCloudAIConsents(true)}).Body.Close()
+	plan, _ := json.Marshal(voice.OrganizationPlan{Version: voice.WrittenVersion, Source: "written", Language: "zh-Hans", Metadata: &voice.FinalOrganizationContext{},
+		Sections: []voice.Snapshot{{WritingStyle: "proofread", Polish: &voice.PolishRequest{Targets: []voice.PolishTarget{{ID: uuid.NewString(), Text: "雨以经停了", Style: "body"}}}}}})
+	id := uuid.NewString()
+	const path = "/v1/journal/voice/organizations"
+	submit := map[string]any{"requestID": id, "inputSHA256": fmt.Sprintf("%x", sha256.Sum256(plan)), "plan": plan}
+	request("POST", path, submit).Body.Close()
+	stream := request("GET", path+"/"+id+"/events?after=0", nil)
+	scanner := bufio.NewScanner(stream.Body)
+	received := false
+	for scanner.Scan() {
+		if scanner.Text() == "event: proof.block" || scanner.Text() == "event: snapshot" {
+			received = true
+			break
+		}
+	}
+	stream.Body.Close()
+	close(release)
+	if !received {
+		t.Fatalf("preview unavailable: %v", scanner.Err())
+	}
+	request("POST", path, submit).Body.Close()
+	stream = request("GET", path+"/"+id+"/events?after=1", nil)
+	raw, err := io.ReadAll(stream.Body)
+	stream.Body.Close()
+	if err != nil || !strings.Contains(string(raw), "event: state") || !strings.Contains(string(raw), "succeeded") {
+		t.Fatalf("resume failed: %v %s", err, raw)
+	}
+	res := request("GET", path+"/"+id, nil)
+	defer res.Body.Close()
+	var final struct {
+		Result []byte
+		State  string
+	}
+	if err = json.NewDecoder(res.Body).Decode(&final); err != nil || calls.Load() != 1 || final.State != "succeeded" || !strings.Contains(string(final.Result), "已") {
+		t.Fatalf("invalid final state %s calls %d: %v", final.State, calls.Load(), err)
 	}
 }
