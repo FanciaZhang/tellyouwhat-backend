@@ -51,7 +51,7 @@ type WrittenParagraph struct {
 
 const proofInstructions = `只校对确定的错别字、漏字、重复字和明显标点错误，不润色。保留人名、专名、原话、数字、单位、地址、网址及不确定的表达。通读所有块，按 checkOrder 每块恰好输出一次 id 和 edits。没错返回空数组，不重复输出正文。每处只改最短片段，按原文顺序互不交叠，before 和 after 各最多八字。left 和 right 必须是紧邻改动的原文，分别摘取足以唯一定位的上下文，最多各 24 字。插入时 before 为空，删除时 after 为空。不能改变换行或跨块。例：雨以经停了 → {"left":"雨","before":"以","after":"已","right":"经停了"}。`
 
-const redraftInstructions = `以全部原文为上下文，按指定写法重新组织叙述，允许用结尾开篇、改变句序、合并重复、拆分段落。事实、直接引语、数字和动作归属必须准确，不能编造新的细节。每个输入组按原顺序恰好返回一次，id 原样复制。只能在同一组内改写。reflow 为真可以自由组织成 1 到 32 段，每段独立且非空；否则只能原位改成一段，保留原有换行。每个新段的 from 列出实际用到的 B 编号，覆盖全部原文，可拆分或合并。先写一句与本篇有关的 direction，每段先写 from 和一句简短编辑动作 note，再写正文 text 和最多两个具体改动标签 tags。最后用 summary 概括结构和写法，tags 给最多三个实际改动。简述和标签使用 language 指定语言，正文保持原文语言。简述只讲读者能看到的编辑动作，例如「把回家的感受移到开头」，没有实质变化可留空，不输出推理过程、步骤、统计或寒暄。metadata 根据新稿给出简洁标题和至多三个备选。只在 suggestLibrary 为真时给出分类和书册建议，已有书册只引用提供的编号。`
+const redraftInstructions = `以全部原文为上下文，按指定写法重新组织叙述，允许用结尾开篇、改变句序、合并重复、拆分段落。事实、直接引语、数字和动作归属必须准确，不能编造新的细节。每个输入组按原顺序恰好返回一次，id 原样复制。只能在同一组内改写。成稿严格按 G1、G2 等顺序连续呈现，不能跨组调序。若有多个组，写法仅在各组内部发挥，边注和总结不得声称调换了不同组的顺序。reflow 为真可以自由组织成 1 到 32 段，每段独立且非空；否则只能原位改成一段，保留原有换行。每个新段的 from 列出实际用到的 B 编号，覆盖全部原文，可拆分或合并。先写一句与本篇有关的 direction，每段先写 from 和一句简短编辑动作 note，再写正文 text 和最多两个编辑动作 changes。最后按已经写出的正文次序，用一句 summary 概括具体改法，changes 给一到三个实际改动。changes 只写编辑动作，例如「结尾前置」「合并两次道谢」「收短口头语」。主题和事件词仅供 metadata.tags 分类。简述和标签使用 language 指定语言，正文保持原文语言。direction、note、summary、changes 都直接写给手记作者，使用文中的人或事指代段落，禁用 B1、G2 等内部编号、字段名或“本组”之类的称呼。简述只讲读者能看到的编辑动作，例如「把回家的感受移到开头」，没有实质变化可留空，不输出推理过程、步骤、统计或寒暄。metadata 根据新稿给出简洁标题和至多三个备选。只在 suggestLibrary 为真时给出分类和书册建议，已有书册只引用提供的编号。`
 
 type writtenSchema = map[string]any
 
@@ -80,13 +80,13 @@ func writtenFormat(proof bool) writtenSchema {
 		block := writtenObject([]string{"id", "edits"}, str(5), arr(128, edit))
 		return writtenObject([]string{"blocks"}, arr(1024, block))
 	}
-	para := writtenObject([]string{"from", "note", "text", "tags"}, arr(32, str(5)), str(64), str(6000), arr(2, str(18)))
+	para := writtenObject([]string{"from", "note", "text", "changes"}, arr(32, str(5)), str(64), str(6000), arr(2, str(18)))
 	group := writtenObject([]string{"id", "paragraphs"}, str(5), arr(32, para))
 	meta := contracts.ResponseSchema()
 	props := meta["properties"].(map[string]any)
 	props["title"], props["alternativeTitles"] = str(120), arr(3, str(120))
 	meta["required"] = append(meta["required"].([]string), "title", "alternativeTitles")
-	return writtenObject([]string{"direction", "groups", "summary", "tags", "metadata"}, str(64), arr(1024, group), str(180), arr(3, str(18)), meta)
+	return writtenObject([]string{"direction", "groups", "summary", "changes", "metadata"}, str(64), arr(1024, group), str(180), arr(3, str(18)), meta)
 }
 func writtenBudget(plan OrganizationPlan, count int) int {
 	n := len(plan.Sections[0].Polish.Targets)
@@ -132,9 +132,13 @@ func prepareWritten(plan OrganizationPlan, settings *promptconfig.Journal, versi
 			context.Books[i].ID = strconv.Itoa(i + 1)
 		}
 		input["context"] = context
-		instructions += redraftInstructions + "\n" + writtenRewriteExample + "\n本次写法：" + writtenRewritePrompts[section.WritingStyle]
+		style := writtenRewritePrompts[section.WritingStyle]
+		if len(groups) > 1 && section.WritingStyle == "rewrite-reverse" {
+			style = "局部倒叙。保留全文各组顺序，仅在素材足够的组里先写结果再回到起因。direction、summary 和 changes 只写局部调整，用具体原文点明在哪个场景里倒叙。单句未变时留空 note 和 changes。"
+		}
+		instructions += redraftInstructions + "\n" + strings.ReplaceAll(writtenRewriteExample, "current", "本次输入的 blocks") + "\n本次写法：" + style
 		if context.SuggestLibrary {
-			instructions += "\n" + promptconfig.TagSelectionPrompt
+			instructions += "\n仅对 metadata.tags 使用以下分类规则：" + strings.ReplaceAll(promptconfig.TagSelectionPrompt, "在 tags ", "在 metadata.tags ")
 		}
 	}
 	raw, err := json.Marshal(input)

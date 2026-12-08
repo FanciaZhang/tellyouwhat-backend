@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,9 +109,11 @@ func (r writtenReader) value(depth int, key string) (any, bool, error) {
 	}
 }
 
+var internalWrittenLabel = regexp.MustCompile(`\b[GB][0-9]{1,4}\b|本组|reflowGroup`)
+
 func writtenString(v any, limit int) string {
 	s, _ := v.(string)
-	if utf8.RuneCountInString(s) > limit || strings.IndexFunc(s, unsafeWrittenRune) >= 0 {
+	if utf8.RuneCountInString(s) > limit || strings.IndexFunc(s, unsafeWrittenRune) >= 0 || internalWrittenLabel.MatchString(s) {
 		return ""
 	}
 	return strings.TrimSpace(s)
@@ -225,7 +228,7 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 		}
 		for _, item := range paragraphs {
 			par, _ := item.(map[string]any)
-			out := WrittenParagraph{ID: len(result.Paragraphs) + 1, Group: g + 1, Note: writtenString(par["note"], 64), Tags: writtenTags(par["tags"], 2), Closed: par["_closed"] == true}
+			out := WrittenParagraph{ID: len(result.Paragraphs) + 1, Group: g + 1, Note: writtenString(par["note"], 64), Tags: writtenTags(par["changes"], 2), Closed: par["_closed"] == true}
 			from, _ := par["from"].([]any)
 			for _, v := range from {
 				id, _ := v.(string)
@@ -256,6 +259,9 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 				return nil, polishInvalid("written_output_limit")
 			}
 			if out.Closed {
+				if span.end == span.start+1 && out.Text == targets[span.start].Text {
+					out.Note, out.Tags = "", nil
+				}
 				expected := ""
 				if fixed {
 					expected = writtenLineBreaks(targets[span.start].Text)
@@ -285,7 +291,7 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 	}
 	if !preview {
 		result.Summary = writtenString(root["summary"], 180)
-		result.Tags = writtenTags(root["tags"], 3)
+		result.Tags = writtenTags(root["changes"], 3)
 		var meta struct {
 			Title                                                                    json.RawMessage
 			AlternativeTitles, Tags, ExistingBookRecommendations, NewBookSuggestions []json.RawMessage

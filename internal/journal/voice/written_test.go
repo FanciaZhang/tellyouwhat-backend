@@ -30,7 +30,7 @@ func writtenFixture(proof bool, text ...string) OrganizationPlan {
 }
 
 const proofText = `{"blocks":[{"id":"B1","edits":[{"left":"雨","before":"以","after":"已","right":"经停了"}]},{"id":"B2","edits":[]}]}`
-const draftText = `{"direction":"从袖口写起","groups":[{"id":"G1","paragraphs":[{"from":["B3"],"note":"把回家的感受放到开头","text":"回家时摸着缝好的袖口，我踏实了一点。","tags":["结尾前置"]},{"from":["B1","B2"],"note":"合写两段","text":"周六翻出毛衣，妈妈接过去缝好。","tags":["合并两段"]}]}],"summary":"先写回家，再回到周六。","tags":["合并两段","合并两段"]}`
+const draftText = `{"direction":"从袖口写起","groups":[{"id":"G1","paragraphs":[{"from":["B3"],"note":"把回家的感受放到开头","text":"回家时摸着缝好的袖口，我踏实了一点。","changes":["结尾前置"]},{"from":["B1","B2"],"note":"合写两段","text":"周六翻出毛衣，妈妈接过去缝好。","changes":["合并两段"]}]}],"summary":"先写回家，再回到周六。","changes":["合并两段","合并两段"]}`
 
 func TestWrittenSinglePassProof(t *testing.T) {
 	p := writtenFixture(true, "🌧️雨以经停了", "雨以经停了")
@@ -167,5 +167,20 @@ func TestWrittenProofMarksOnlyChangedCharacters(t *testing.T) {
 	}, nil)
 	if !ok || edit.Before != "管" || edit.After != "馆" || edit.Start != strings.LastIndex(source, "管") || edit.End != edit.Start+len("管") {
 		t.Fatalf("unexpected correction: %+v", edit)
+	}
+}
+
+func TestWrittenAnchoredRewriteScopesChangesToEditableGroups(t *testing.T) {
+	p := writtenFixture(false, "天阴了。", "借伞。")
+	p.Sections[0].Polish.Targets[0].ReflowGroup = 0
+	p.Metadata.SuggestLibrary = true
+	req, err := PrepareRewrite(context.Background(), Snapshot{finalOrganization: &p}, 0, "demo")
+	if err != nil || !strings.Contains(string(req.Body), "局部倒叙") || !strings.Contains(string(req.Body), "metadata.tags") {
+		t.Fatalf("incorrect anchored instructions: %v", err)
+	}
+	raw := `{"direction":"在G3倒叙","groups":[{"id":"G1","paragraphs":[{"from":["B1"],"text":"天阴了。","note":"移到末尾","changes":["调整顺序"]}]},{"id":"G2","paragraphs":[{"from":["B2"],"text":"我借了伞。","changes":["补全主语"]}]}],"changes":["补全主语"]}`
+	out, err := decodeWritten(raw, p, false)
+	if err != nil || out.Direction != "" || len(out.Paragraphs) != 2 || out.Paragraphs[0].Note != "" || len(out.Paragraphs[0].Tags) != 0 || !slices.Equal(out.Tags, []string{"补全主语"}) {
+		t.Fatalf("unexpected notes: %+v %v", out, err)
 	}
 }
