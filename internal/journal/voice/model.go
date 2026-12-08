@@ -290,6 +290,7 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		if text == "" {
 			text = streamed
 		}
+		result.OutputText = text
 		result.Written, err = decodeWritten(text, *s.finalOrganization, false)
 		if err != nil {
 			result.Diagnostics.ValidationCode = polishValidationCode(err)

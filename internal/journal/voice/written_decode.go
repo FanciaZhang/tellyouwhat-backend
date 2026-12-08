@@ -132,6 +132,21 @@ func writtenTags(v any, maxTags int) []string {
 	}
 	return result
 }
+
+// A change of quotation marks alone does not change the quoted words.
+func writtenFacts(text string) []string {
+	facts := writtenProtected.FindAllString(text, -1)
+	for i, fact := range facts {
+		first, n := utf8.DecodeRuneInString(fact)
+		last, m := utf8.DecodeLastRuneInString(fact)
+		if first == '「' && last == '」' || first == '『' && last == '』' || first == '“' && last == '”' || first == '"' && last == '"' {
+			facts[i] = "quote:" + fact[n:len(fact)-m]
+		}
+	}
+	slices.Sort(facts)
+	return facts
+}
+
 func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenResult, error) {
 	if len(text) > 1<<20 || !utf8.ValidString(text) {
 		return nil, polishInvalid("written_output_limit")
@@ -184,6 +199,9 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 					continue
 				}
 				accepted = append(accepted, edit)
+			}
+			if block["_closed"] == true && strings.HasPrefix(strings.ToLower(plan.Language), "zh") {
+				accepted = completeChineseCommas(source, index, protected, accepted)
 			}
 			result.Edits = append(result.Edits, accepted...)
 			if len(result.Edits) > 2048 {
@@ -281,10 +299,7 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 			if utf8.RuneCountInString(before) > 100 && utf8.RuneCountInString(after)*5 < utf8.RuneCountInString(before) {
 				return nil, polishInvalid("written_content_loss")
 			}
-			oldFacts, newFacts := writtenProtected.FindAllString(before, -1), writtenProtected.FindAllString(after, -1)
-			slices.Sort(oldFacts)
-			slices.Sort(newFacts)
-			if !slices.Equal(oldFacts, newFacts) {
+			if !slices.Equal(writtenFacts(before), writtenFacts(after)) {
 				return nil, polishInvalid("written_fact_changed")
 			}
 		}

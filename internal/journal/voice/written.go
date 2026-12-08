@@ -51,7 +51,7 @@ type WrittenParagraph struct {
 
 const proofInstructions = `只校对确定的错别字、漏字、重复字和明显标点错误，不润色。保留人名、专名、原话、数字、单位、地址、网址及不确定的表达。通读所有块，按 checkOrder 每块恰好输出一次 id 和 edits。没错返回空数组，不重复输出正文。每处只改最短片段，按原文顺序互不交叠，before 和 after 各最多八字。left 和 right 必须是紧邻改动的原文，分别摘取足以唯一定位的上下文，最多各 24 字。插入时 before 为空，删除时 after 为空。不能改变换行或跨块。例：雨以经停了 → {"left":"雨","before":"以","after":"已","right":"经停了"}。`
 
-const redraftInstructions = `以全部原文为上下文，按指定写法重新组织叙述，允许用结尾开篇、改变句序、合并重复、拆分段落。事实、直接引语、数字和动作归属必须准确，不能编造新的细节。每个输入组按原顺序恰好返回一次，id 原样复制。只能在同一组内改写。成稿严格按 G1、G2 等顺序连续呈现，不能跨组调序。若有多个组，写法仅在各组内部发挥，边注和总结不得声称调换了不同组的顺序。reflow 为真可以自由组织成 1 到 32 段，每段独立且非空；否则只能原位改成一段，保留原有换行。每个新段的 from 列出实际用到的 B 编号，覆盖全部原文，可拆分或合并。先写一句与本篇有关的 direction，每段先写 from 和一句简短编辑动作 note，再写正文 text 和最多两个编辑动作 changes。最后按已经写出的正文次序，用一句 summary 概括具体改法，changes 给一到三个实际改动。changes 只写编辑动作，例如「结尾前置」「合并两次道谢」「收短口头语」。主题和事件词仅供 metadata.tags 分类。简述和标签使用 language 指定语言，正文保持原文语言。direction、note、summary、changes 都直接写给手记作者，使用文中的人或事指代段落，禁用 B1、G2 等内部编号、字段名或“本组”之类的称呼。简述只讲读者能看到的编辑动作，例如「把回家的感受移到开头」，没有实质变化可留空，不输出推理过程、步骤、统计或寒暄。metadata 根据新稿给出简洁标题和至多三个备选。只在 suggestLibrary 为真时给出分类和书册建议，已有书册只引用提供的编号。`
+const redraftInstructions = `先通读全文理清人物、事件、动作先后和感受，围绕指定写法另起一篇。重新选开头、重写句式和叙述节奏，连贯地重组全文，避免只移动原句或逐句换词。保留姓名、地点、称呼、时间、数字和原有的不确定性，动作、时长与原来的事件一一对应。会议拖延多久不代表某人等了多久。逐句核对动作、所见所闻、持续时长和后来状态，删掉没有原文依据的描写。例如「我关了窗」不能扩写为「我盯着窗外看了一会儿」。不得添加自我评价或揣测他人感受。只有作者已有的模糊感受可保留试探语气。每个原话连同引号原样写入正文一次，不能给新话加引号，数字和单位照抄。说明文字也遵守这些事实约束。每个输入组按原顺序恰好返回一次，id 原样复制。只能在同一组内改写。成稿严格按 G1、G2 等顺序连续呈现，不能跨组调序。若有多个组，写法仅在各组内部发挥，边注和总结不得声称调换了不同组的顺序。reflow 为真可以自由组织成 1 到 32 段，每段独立且非空；否则只能原位改成一段，保留原有换行。每个新段的 from 列出实际用到的 B 编号，覆盖全部原文，可拆分或合并。先写一句与本篇有关的 direction，每段先写 from 和一句简短编辑动作 note，再写正文 text 和最多两个编辑动作 changes。最后按已经写出的正文次序，用一句 summary 概括具体改法，changes 给一到三个实际改动。changes 只写编辑动作，例如「结尾前置」「合并两次道谢」「收短口头语」。主题和事件词仅供 metadata.tags 分类。简述和标签使用 language 指定语言，正文保持原文语言。direction、note、summary、changes 都直接写给手记作者，使用文中的人或事指代段落，禁用 B1、G2 等内部编号、字段名或“本组”之类的称呼。简述只讲读者能看到的编辑动作，例如「把回家的感受移到开头」，没有实质变化可留空，不输出推理过程、步骤、统计或寒暄。metadata 根据新稿给出简洁标题和至多三个备选。只在 suggestLibrary 为真时给出分类和书册建议，已有书册只引用提供的编号。`
 
 type writtenSchema = map[string]any
 
@@ -215,4 +215,22 @@ func locateEdit(text string, block int, raw map[string]any, protected [][]int) (
 		}
 	}
 	return WrittenEdit{ID: fmt.Sprintf("%d-%d-%d", block, start, end), Block: block, Start: start, End: end, Before: before, After: after}, true
+}
+
+// Complete only unambiguous punctuation the model missed, after its block closes.
+func completeChineseCommas(text string, block int, protected [][]int, edits []WrittenEdit) []WrittenEdit {
+	for pos, ch := range text {
+		if ch != ',' || len(edits) >= 128 {
+			continue
+		}
+		left, _ := utf8.DecodeLastRuneInString(text[:pos])
+		right, _ := utf8.DecodeRuneInString(text[pos+1:])
+		if !unicode.Is(unicode.Han, left) || !unicode.Is(unicode.Han, right) ||
+			slices.ContainsFunc(protected, func(span []int) bool { return pos >= span[0] && pos < span[1] }) ||
+			slices.ContainsFunc(edits, func(e WrittenEdit) bool { return e.Start == pos || e.Start < pos && e.End > pos }) {
+			continue
+		}
+		edits = append(edits, WrittenEdit{ID: fmt.Sprintf("%d-%d-%d", block, pos, pos+1), Block: block, Start: pos, End: pos + 1, Before: ",", After: "，"})
+	}
+	return edits
 }

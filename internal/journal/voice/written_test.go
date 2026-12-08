@@ -184,3 +184,26 @@ func TestWrittenAnchoredRewriteScopesChangesToEditableGroups(t *testing.T) {
 		t.Fatalf("unexpected notes: %+v %v", out, err)
 	}
 }
+
+func TestWrittenQuoteDelimitersDoNotChangeFacts(t *testing.T) {
+	want := writtenFacts("等了7分钟，说「对不起」。")
+	if !slices.Equal(want, writtenFacts("说“对不起”，等了7分钟。")) {
+		t.Fatal("quote typography rejected")
+	}
+	for _, bad := range []string{"等了7分钟，说对不起。", "等了7分钟，说“谢谢”。", "等了8分钟，说“对不起”。", "等了7分钟，说“对不起。”", "等了7分钟，说“对不起」"} {
+		if slices.Equal(want, writtenFacts(bad)) {
+			t.Fatal("changed quote or number accepted")
+		}
+	}
+}
+
+func TestWrittenChineseCommaRespectsExistingEditsAndQuotes(t *testing.T) {
+	p := writtenFixture(true, "图书管,借书。她说「好,再见」。1,000 https://example.org/你,好")
+	for _, edits := range []string{`[]`, `[{"left":"管","before":",","after":"，","right":"借"}]`} {
+		raw := `{"blocks":[{"id":"B1","edits":` + edits + `}]}`
+		out, err := decodeWritten(raw, p, false)
+		if err != nil || len(out.Edits) != 1 || out.Edits[0].Start != len("图书管") || out.Edits[0].After != "，" {
+			t.Fatalf("wrong punctuation: %+v %v", out, err)
+		}
+	}
+}
