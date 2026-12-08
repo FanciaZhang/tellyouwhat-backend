@@ -159,3 +159,13 @@ func TestWrittenReplayAndSnapshotBound(t *testing.T) {
 		t.Fatalf("bad delta %v", events)
 	}
 }
+
+func TestWrittenProofMarksOnlyChangedCharacters(t *testing.T) {
+	source := "图书管门口，图书管门口。"
+	edit, ok := locateEdit(source, 3, map[string]any{
+		"left": "图", "before": "书管门", "after": "书馆门", "right": "口。",
+	}, nil)
+	if !ok || edit.Before != "管" || edit.After != "馆" || edit.Start != strings.LastIndex(source, "管") || edit.End != edit.Start+len("管") {
+		t.Fatalf("unexpected correction: %+v", edit)
+	}
+}

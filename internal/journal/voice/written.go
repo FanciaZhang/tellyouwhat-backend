@@ -183,6 +183,24 @@ func locateEdit(text string, block int, raw map[string]any, protected [][]int) (
 		return WrittenEdit{}, false
 	}
 	start += len(left)
+	// Match the full suggestion first. Models often return a whole word for one typo.
+	for before != "" && after != "" {
+		x, n := utf8.DecodeRuneInString(before)
+		y, _ := utf8.DecodeRuneInString(after)
+		if x != y {
+			break
+		}
+		start += n
+		before, after = before[n:], after[n:]
+	}
+	for before != "" && after != "" {
+		x, n := utf8.DecodeLastRuneInString(before)
+		y, _ := utf8.DecodeLastRuneInString(after)
+		if x != y {
+			break
+		}
+		before, after = before[:len(before)-n], after[:len(after)-n]
+	}
 	end := start + len(before)
 	if !safeBoundary(text, start) || !safeBoundary(text, end) || !safeBoundary(text[:start]+after+text[end:], start) {
 		return WrittenEdit{}, false
