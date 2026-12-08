@@ -427,3 +427,43 @@ func TestMySQLJournalMetadataRevocationFencesWorkerAndReplay(t *testing.T) {
 		t.Fatal("revoked create", err)
 	}
 }
+
+func TestWrittenSnapshotLeaseAndCancellation(t *testing.T) {
+	store, service, p, _ := fixture(t, 1)
+	plan := voice.OrganizationPlan{Version: voice.WrittenVersion, Source: "written", Metadata: &voice.FinalOrganizationContext{}, Sections: []voice.Snapshot{{WritingStyle: "proofread", Polish: &voice.PolishRequest{Targets: []voice.PolishTarget{{ID: uuid.NewString(), Style: "body", Text: "synthetic proof"}}}}}}
+	data, _ := json.Marshal(plan)
+	hash := sha256.Sum256(data)
+	job, err := service.Create(t.Context(), p, uuid.NewString(), hex.EncodeToString(hash[:]), data, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.State = "running"
+	job.Revision++
+	job.LeaseUntil = service.Now().Add(5 * time.Minute)
+	if err = store.Save(t.Context(), job, job.Revision-1); err != nil {
+		t.Fatal(err)
+	}
+	job.Progress.Written = &voice.WrittenResult{Version: voice.WrittenVersion, Mode: "proofread", ActiveBlock: 1, Edits: []voice.WrittenEdit{{Before: "synthetic proof"}}}
+	job.Progress.Sequence = 3
+	if err = store.SaveWrittenSnapshot(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Get(t.Context(), p.KeyID, job.ID)
+	if err != nil || got.Progress.Sequence != 3 || got.Revision != job.Revision || got.Progress.Written.ActiveBlock != 1 {
+		t.Fatalf("lost snapshot: %v", err)
+	}
+	var ciphertext []byte
+	if err = store.Database.QueryRow("SELECT ciphertext FROM journal_voice_organization_jobs WHERE request_id=?", job.ID).Scan(&ciphertext); err != nil || bytes.Contains(ciphertext, []byte("synthetic proof")) {
+		t.Fatal("plaintext snapshot", err)
+	}
+	if _, err = service.Cancel(t.Context(), p, job.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SaveWrittenSnapshot(t.Context(), job); !errors.Is(err, voice.ErrOrganizationConflict) {
+		t.Fatal("lost lease overwrote cancel", err)
+	}
+	got, err = service.Get(t.Context(), p.KeyID, job.ID)
+	if err != nil || got.Progress.Written != nil || got.State != "cancelled" {
+		t.Fatal("cancel failed to clear progress", err)
+	}
+}

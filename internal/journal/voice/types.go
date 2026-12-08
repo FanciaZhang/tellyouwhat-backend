@@ -67,6 +67,7 @@ type Snapshot struct {
 	JourneyContext                 []JourneyContext `json:"journeyContext"`
 	rewriteAcknowledged            string           // server-owned, never decoded from JSON
 	finalOrganization              *OrganizationPlan
+	publishWritten                 func(*WrittenResult) error
 	finalRetry                     bool
 	finalOmissions                 map[string][]PolishOmission
 

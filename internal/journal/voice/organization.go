@@ -21,10 +21,12 @@ const writtenProofreadStyle = "proofread"
 // Each section is separated by a manual or non-text block in the manuscript.
 // Models may combine speech within a section, never across those boundaries.
 type OrganizationPlan struct {
-	Version  string                    `json:"version"`
-	Source   string                    `json:"source,omitempty"`
-	Sections []Snapshot                `json:"sections"`
-	Metadata *FinalOrganizationContext `json:"metadata,omitempty"`
+	Version    string                    `json:"version"`
+	FirstBlock int                       `json:"firstBlock,omitempty"`
+	Language   string                    `json:"language,omitempty"`
+	Source     string                    `json:"source,omitempty"`
+	Sections   []Snapshot                `json:"sections"`
+	Metadata   *FinalOrganizationContext `json:"metadata,omitempty"`
 }
 
 type OrganizationState struct {
@@ -39,6 +41,8 @@ type OrganizationState struct {
 	PreservedSource      bool
 	CompletedFragments   int
 	TotalFragments       int
+	Written              *WrittenResult             `json:",omitempty"`
+	Sequence             int                        `json:",omitempty"`
 	FinalMetadata        *FinalOrganizationMetadata `json:",omitempty"`
 }
 
@@ -56,11 +60,24 @@ type OrganizationWork struct {
 }
 
 func (p OrganizationPlan) Validate() error {
-	final := p.Version == FinalOrganizationVersion
+	final := p.Version == FinalOrganizationVersion || p.Version == WrittenVersion
 	written := p.Source == writtenOrganizationSource
 	if (!final && p.Version != OrganizationVersion) || len(p.Sections) == 0 || len(p.Sections) > 256 ||
 		(p.Source != "" && (!written || !final || len(p.Sections) != 1)) ||
 		(!final && p.Metadata != nil) || (final && !p.Metadata.valid()) {
+		return ErrInvalid
+	}
+	if p.Version == WrittenVersion {
+		if !written || p.Metadata.SuggestIllustration || p.FirstBlock < 0 || len(p.Language) > 32 || strings.IndexFunc(p.Language, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+		}) >= 0 {
+			return ErrInvalid
+		}
+		style := p.Sections[0].WritingStyle
+		if style != writtenProofreadStyle && writtenRewritePrompts[style] == "" || style == writtenProofreadStyle && p.Metadata.SuggestLibrary {
+			return ErrInvalid
+		}
+	} else if p.FirstBlock != 0 || p.Language != "" {
 		return ErrInvalid
 	}
 	raw, err := json.Marshal(p)
@@ -153,7 +170,7 @@ func (p OrganizationPlan) Validate() error {
 			state.Next = work.Next
 		}
 	}
-	if targets > 1024 || count == 0 || count > MaxContextCharacters {
+	if p.FirstBlock > targets || targets > 1024 || count == 0 || count > MaxContextCharacters {
 		return ErrInvalid
 	}
 	return nil
@@ -271,7 +288,7 @@ func splitOrganizationText(text string) []string {
 }
 
 func (s OrganizationState) Work(p OrganizationPlan) (OrganizationWork, error) {
-	if p.Version == FinalOrganizationVersion {
+	if p.Version == FinalOrganizationVersion || p.Version == WrittenVersion {
 		return OrganizationWork{Snapshot: Snapshot{finalOrganization: &p, finalRetry: s.InvalidResultRetries > 0, finalOmissions: s.Omitted}}, nil
 	}
 	if s.Section < 0 || s.Section >= len(p.Sections) {

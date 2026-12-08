@@ -56,6 +56,22 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/VoiceOrganizationTask'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/journal/voice/organizations/{taskID}/events:
+    get:
+      operationId: streamJournalWrittenOrganization
+      tags: [Journal]
+      parameters:
+        - {$ref: '#/components/parameters/RequestIDHeader'}
+        - {name: taskID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}}
+      security: [{AppAttestKeyID: [], AppAttestAssertion: [], AppAttestNonce: [], AppAttestTimestamp: [], AppAttestRequestID: []}]
+      responses:
+        '200':
+          description: Signed read-only SSE subscription. Resume with the last applied sequence. A snapshot replaces prior state.
+          content:
+            text/event-stream:
+              schema: {$ref: '#/components/schemas/WrittenEvent'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/journal/voice/organizations/{taskID}/retry:
     post:
       operationId: retryJournalVoiceOrganization
@@ -560,7 +576,7 @@ components:
       properties:
         requestID: {type: string, format: uuid}
         inputSHA256: {type: string, pattern: '^[a-f0-9]{64}$'}
-        plan: {type: string, format: byte, maxLength: 2796204, description: 'Base64 JSON source plan. Version journal-voice-organization-v1 uses the checkpointed rewrite. Version journal-voice-organization-v2 submits one final organization job. Omit source for a recording transcript, or set source to written for one section of authored text targets. Written targets carry text and no recording evidence. The written style proofread requests minimal corrections. The plan contains no audio or provider settings.'}
+        plan: {type: string, format: byte, maxLength: 2796204, description: 'Base64 JSON source plan. Version journal-voice-organization-v1 uses the checkpointed rewrite. Version journal-voice-organization-v2 submits one final organization job. Omit source for a recording transcript, or set source to written for one section of authored text targets. Written targets carry text and no recording evidence. The written style proofread requests minimal corrections. Version journal-written-v1 uses one streamed proofreading or rewrite request with optional firstBlock and language. The plan contains no audio or provider settings.'}
     VoiceOrganizationRevision:
       type: object
       additionalProperties: false
@@ -585,6 +601,17 @@ components:
         organization: {$ref: '#/components/schemas/OrganizeResponse'}
         postOrganization: {$ref: '#/components/schemas/PostOrganizationResponse'}
         problem: {type: string, maxLength: 128}
+    WrittenEvent:
+      type: object
+      additionalProperties: false
+      required: [kind, taskID, inputSHA256, seq]
+      properties:
+        kind: {type: string, enum: [snapshot, proof.block, proof.edit, proof.end, rewrite.note, rewrite.delta, rewrite.paragraph, state, heartbeat]}
+        taskID: {type: string, format: uuid}
+        inputSHA256: {type: string, pattern: '^[a-f0-9]{64}$'}
+        seq: {type: integer, minimum: 0}
+        payload: {type: string, format: byte, description: 'Base64 encoded journal-written-v1 snapshot or event data. Deltas carry paragraph ID, exclusive UTF-8 offset and appended text.'}
+        state: {type: string, maxLength: 16}
     VoiceOrganizationTask:
       type: object
       additionalProperties: false
@@ -598,6 +625,8 @@ components:
         result: {type: string, format: byte, description: 'Base64 JSON result bound to inputSHA256. Version v1 returns an array of validated revisions. Version v2 returns an object with version, revisions and metadata. Omitted targets keep their local source text.'}
         problem: {type: string, maxLength: 128}
         progress: {$ref: '#/components/schemas/VoiceOrganizationProgress'}
+        sequence: {type: integer, minimum: 0}
+        snapshot: {type: string, format: byte, description: 'Latest private journal-written-v1 preview. Only result on a succeeded task may be committed.'}
     VoiceOrganizationProgress:
       type: object
       additionalProperties: false

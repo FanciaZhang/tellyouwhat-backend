@@ -23,6 +23,19 @@ public enum JournalAPIBodyLimits {
         return id.uuidString.lowercased() == parts[5]
     }
 
+    public static func isWrittenStream(method: String, path: String, operationID: String) -> Bool {
+        guard method == "GET", operationID == Operations.StreamJournalWrittenOrganization.id else { return false }
+        let split = path.components(separatedBy: "?")
+        guard split.count <= 2 else { return false }
+        if split.count == 2 {
+            guard split[1].hasPrefix("after="), let after = Int32(split[1].dropFirst(6)),
+                  after >= 0, split[1] == "after=\(after)" else { return false }
+        }
+        let parts = split[0].components(separatedBy: "/")
+        guard parts.count == 7, let id = UUID(uuidString: parts[5]) else { return false }
+        return split[0] == "/v1/journal/voice/organizations/\(id.uuidString.lowercased())/events"
+    }
+
     public static func request(method: String, path: String, operationID: String, fallback: Int) -> Int {
         if method == "POST" && path == "/v1/journal/voice/organizations"
             && operationID == Operations.CreateJournalVoiceOrganization.id { return 3 * 1024 * 1024 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/attestation"
@@ -52,6 +53,7 @@ type OrganizationStore interface {
 }
 
 type OrganizationService struct {
+	Feeds           *WrittenFeeds
 	Store           OrganizationStore
 	Model           Rewriter
 	Prompts         *promptconfig.Cache
@@ -82,6 +84,15 @@ func (s *OrganizationService) Create(ctx context.Context, principal attestation.
 		return OrganizationJob{}, ErrInvalid
 	}
 	now := s.Now()
+	if plan.Version == WrittenVersion {
+		count := 0
+		for _, target := range plan.Sections[0].Polish.Targets {
+			count += utf8.RuneCountInString(target.Text)
+		}
+		if writtenBudget(plan, count) > 65536 {
+			return OrganizationJob{}, ErrInvalid
+		}
+	}
 	job := OrganizationJob{Principal: principal, IP: ip, ID: id, OwnerID: owner, Digest: digest, State: "queued", Revision: 1, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now, Plan: &plan}
 	if plan.Version == OrganizationVersion {
 		job.Progress.TotalFragments = plan.fragmentCount()
@@ -126,7 +137,7 @@ func (s *OrganizationService) Retry(ctx context.Context, owner, id string, revis
 	if err != nil {
 		return job, err
 	}
-	if job.Revision != revision || job.Plan == nil || job.Plan.Version == FinalOrganizationVersion || (job.State != "failed" && job.State != "uncertain") {
+	if job.Revision != revision || job.Plan == nil || job.Plan.Version == FinalOrganizationVersion || job.Plan.Version == WrittenVersion || (job.State != "failed" && job.State != "uncertain") {
 		return OrganizationJob{}, ErrOrganizationConflict
 	}
 	if s.Authorize == nil || !s.Authorize(ctx, owner) {
@@ -187,6 +198,11 @@ func (s *OrganizationService) cancel(ctx context.Context, principal attestation.
 		job.Progress = OrganizationState{}
 		job.LeaseUntil = time.Time{}
 		err = s.Store.Save(ctx, job, previous)
+		if err == nil && s.Feeds != nil {
+			if v, ok := s.Feeds.active.LoadAndDelete([2]string{owner, id}); ok {
+				v.(*writtenFeed).cancel()
+			}
+		}
 		if !errors.Is(err, ErrOrganizationConflict) {
 			return job, err
 		}
@@ -274,7 +290,15 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		return ErrInvalid
 	}
 	call, stop := context.WithTimeout(costcontrol.WithAccess(frozen, owner, true), 4*time.Minute)
+	written := job.Plan.Version == WrittenVersion
+	var detach func()
+	if written {
+		detach = s.attachWritten(call, &job, &work.Snapshot, stop)
+	}
 	result, callErr := s.Model.Rewrite(call, work.Snapshot, 0)
+	if written {
+		detach()
+	}
 	stop()
 	settle(result, callErr)
 	if s.Usage != nil {
@@ -296,6 +320,38 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	current.LeaseUntil = time.Time{}
 	current.AvailableAt = s.Now()
 	final := job.Plan.Version == FinalOrganizationVersion
+	if written {
+		current.Progress.Sequence = job.Progress.Sequence + 1
+		current.Progress.Written = job.Progress.Written
+		switch {
+		case callErr == nil && result.Written != nil && result.Written.Version == WrittenVersion:
+			current.State, current.Problem = "succeeded", ""
+			current.Progress.Written = result.Written
+		case errors.Is(callErr, costcontrol.ErrConcurrencyExceeded):
+			current.State, current.Problem = "queued", rewriteClientCode(callErr)
+			current.AvailableAt = s.Now().Add(3 * time.Second)
+		case result.Diagnostics.Stage == "http_transport" || result.Diagnostics.Stage == "read_http_response" || ctx.Err() != nil:
+			current.State, current.Problem = "uncertain", "voice_rewrite_interrupted"
+		default:
+			current.State, current.Problem = "failed", rewriteClientCode(callErr)
+			if callErr == nil || result.Diagnostics.ValidationCode != "" {
+				current.Problem = "voice_rewrite_invalid_result"
+			}
+		}
+		if current.State != "queued" {
+			current.Plan = nil
+			current.Policy = nil
+		}
+		err = s.Store.Save(ctx, current, claimed)
+		if err == nil {
+			mode := "rewrite"
+			if job.Plan.Sections[0].WritingStyle == writtenProofreadStyle {
+				mode = "proofread"
+			}
+			slog.InfoContext(ctx, "journal written task settled", "mode", mode, "state", current.State, "queue_ms", job.LeaseUntil.Add(-5*time.Minute).Sub(job.CreatedAt).Milliseconds(), "elapsed_ms", s.Now().Sub(job.CreatedAt).Milliseconds(), "stage", result.Diagnostics.Stage, "validation_code", result.Diagnostics.ValidationCode, "problem", current.Problem)
+		}
+		return err
+	}
 	var invalidResult, completedBatch bool
 	switch {
 	case callErr == nil:

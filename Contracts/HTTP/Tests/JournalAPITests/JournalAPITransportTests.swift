@@ -172,6 +172,28 @@ struct JournalAPITransportTests {
         #expect(calls.count == 3)
     }
 
+    @Test("written events bind the canonical task ID and resume cursor")
+    func writtenEvents() async throws {
+        let id = UUID().uuidString.lowercased()
+        let recorder = RequestRecorder()
+        let client = Client(serverURL: URL(string: "https://api.journal.example")!, transport: JournalAPITransport { request in
+            await recorder.record(request)
+            return .init(statusCode: 200, headers: [.init(name: "Content-Type", value: "text/event-stream")],
+                         body: .data(Data("data: {}\n\n".utf8)))
+        })
+        let response = try await client.streamJournalWrittenOrganization(path: .init(taskID: id),
+            query: .init(after: 13), headers: .init(xTellyouwhatRequestID: id))
+        _ = try response.ok.body.textEventStream
+        let request = try #require(await recorder.request)
+        let path = "/v1/journal/voice/organizations/\(id)/events"
+        #expect(request.path == path + "?after=13")
+        #expect(JournalAPIBodyLimits.isWrittenStream(method: request.method, path: request.path, operationID: request.operationID))
+        for invalid in [path + "?after=-1", path + "?after=01", path + "?after=0&a=1", path + "/extra"] {
+            #expect(!JournalAPIBodyLimits.isWrittenStream(method: "GET", path: invalid, operationID: request.operationID))
+        }
+        #expect(!JournalAPIBodyLimits.isReadAloudStream(method: "GET", path: path, operationID: request.operationID))
+    }
+
     @Test("generated speech stream keeps the byte cursor and pulls the body lazily")
     func speechBodyBackpressure() async throws {
         let id = UUID().uuidString.lowercased()

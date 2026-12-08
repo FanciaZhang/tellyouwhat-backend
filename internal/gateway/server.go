@@ -191,6 +191,7 @@ type Server struct {
 	readAloudSessions          *readaloud.SessionService
 	readAloudAccess            ReadAloudAccess
 	readAloudStreams           chan struct{}
+	writtenStreams             chan struct{}
 	readAloudCatalog           ReadAloudCatalogReader
 	journalRecordings          *recordinghttp.Handler
 	journalRecordingStorage    *voice.RecordingJobStore
@@ -267,6 +268,7 @@ func New(dependencies Dependencies) *Server {
 		readAloudSessions:         dependencies.ReadAloudSessions,
 		readAloudAccess:           dependencies.ReadAloudAccess,
 		readAloudStreams:          make(chan struct{}, 64),
+		writtenStreams:            make(chan struct{}, 64),
 		readAloudCatalog:          dependencies.ReadAloudCatalog,
 		journalIllustrations:      dependencies.JournalIllustrations,
 		journalRecordings:         dependencies.JournalRecordings,

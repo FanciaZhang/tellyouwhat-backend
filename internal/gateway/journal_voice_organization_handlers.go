@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
@@ -15,7 +19,12 @@ func (s *Server) organizationPrincipal(ctx context.Context, id uuid.UUID, cancel
 	if s.journalVoiceOrganizations == nil {
 		return Principal{}, newAPIFailure(503, "not_ready", "voice organization is not configured", id.String())
 	}
-	p, f := s.apiAuthenticate(ctx, id)
+	proof := apiRequestProof(ctx, id)
+	request := strictGinContext(ctx).Request
+	if strings.HasSuffix(request.URL.Path, "/events") {
+		proof.Path = request.URL.RequestURI()
+	}
+	p, f := s.apiAuthenticateProof(ctx, id, proof)
 	if f != nil || cancellation {
 		return p, f
 	}
@@ -60,6 +69,21 @@ func organizationResponse(job voice.OrganizationJob) (journalhttpapi.VoiceOrgani
 	if job.Problem != "" {
 		problem := job.Problem
 		result.Problem = &problem
+	}
+	if job.Progress.Written != nil || job.Plan != nil && job.Plan.Version == voice.WrittenVersion {
+		result.Sequence = &job.Progress.Sequence
+		if job.Progress.Written != nil {
+			data, err := json.Marshal(job.Progress.Written)
+			if err != nil {
+				return result, err
+			}
+			if job.State == "succeeded" {
+				result.Result = &data
+			} else {
+				result.Snapshot = &data
+			}
+		}
+		return result, nil
 	}
 	if job.State == "succeeded" {
 		var output any = job.Progress.Results
@@ -174,4 +198,106 @@ func (s *Server) CancelJournalVoiceOrganization(ctx context.Context, r journalht
 		return deny(organizationFailure(err, id.String()))
 	}
 	return journalhttpapi.CancelJournalVoiceOrganization200JSONResponse(body), nil
+}
+
+func (s *Server) StreamJournalWrittenOrganization(ctx context.Context, r journalhttpapi.StreamJournalWrittenOrganizationRequestObject) (journalhttpapi.StreamJournalWrittenOrganizationResponseObject, error) {
+	id := r.Params.XTellyouwhatRequestID
+	deny := func(f *apiFailure) (journalhttpapi.StreamJournalWrittenOrganizationResponseObject, error) {
+		return journalhttpapi.StreamJournalWrittenOrganizationdefaultJSONResponse{StatusCode: f.status, Body: journalErrorResponse(f)}, nil
+	}
+	p, f := s.organizationPrincipal(ctx, id, false)
+	if f != nil {
+		return deny(f)
+	}
+	request := apiRequestContext(ctx)
+	service := s.journalVoiceOrganizations
+	task := r.TaskID.String()
+	job, err := service.Get(request, p.KeyID, task)
+	if err != nil {
+		return deny(organizationFailure(err, id.String()))
+	}
+	if job.Metadata || job.Plan != nil && job.Plan.Version != voice.WrittenVersion || job.Plan == nil && job.Progress.Written == nil && job.Progress.Sequence == 0 {
+		return deny(organizationFailure(voice.ErrOrganizationNotFound, id.String()))
+	}
+	after := 0
+	if r.Params.After != nil {
+		after = *r.Params.After
+	}
+	if after < 0 {
+		return deny(organizationFailure(voice.ErrInvalid, id.String()))
+	}
+	select {
+	case s.writtenStreams <- struct{}{}:
+		defer func() { <-s.writtenStreams }()
+	default:
+		return deny(newAPIFailure(429, "voice_session_busy", "stream capacity reached", id.String()))
+	}
+	c := strictGinContext(ctx)
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Accel-Buffering", "no")
+	writer := http.NewResponseController(c.Writer)
+	defer writer.SetWriteDeadline(time.Time{})
+	send := func(kind string, seq int, payload []byte) error {
+		event := journalhttpapi.WrittenEvent{Kind: journalhttpapi.WrittenEventKind(kind), TaskID: r.TaskID, InputSHA256: job.Digest, Seq: seq, State: &job.State}
+		if payload != nil {
+			event.Payload = &payload
+		}
+		data, e := json.Marshal(event)
+		if e != nil {
+			return e
+		}
+		_ = writer.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if _, e = fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", seq, kind, data); e != nil {
+			return e
+		}
+		c.Writer.Flush()
+		return nil
+	}
+	if send("heartbeat", after, nil) != nil {
+		return nil, nil
+	}
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	heartbeat := time.NewTicker(10 * time.Second)
+	defer heartbeat.Stop()
+	for request.Err() == nil {
+		if job.State != "running" && job.State != "queued" {
+			_ = send("state", max(after, job.Progress.Sequence), nil)
+			return nil, nil
+		}
+		batch, changed := service.WrittenUpdates(p.KeyID, task, after)
+		if changed == nil && job.Progress.Sequence > after && job.Progress.Written != nil {
+			data, e := json.Marshal(job.Progress.Written)
+			if e != nil || send("snapshot", job.Progress.Sequence, data) != nil {
+				return nil, nil
+			}
+			after = job.Progress.Sequence
+		}
+		for _, e := range batch {
+			if request.Err() != nil || send(e.Kind, e.Seq, e.Data) != nil {
+				return nil, nil
+			}
+			after = e.Seq
+		}
+		select {
+		case <-request.Done():
+			return nil, nil
+		case <-changed:
+			continue
+		case <-heartbeat.C:
+			if send("heartbeat", after, nil) != nil {
+				return nil, nil
+			}
+		case <-poll.C:
+			if service.Authorize == nil || !service.Authorize(request, p.KeyID) {
+				return nil, nil
+			}
+			job, err = service.Get(request, p.KeyID, task)
+			if err != nil {
+				return nil, nil
+			}
+		}
+	}
+	return nil, nil
 }

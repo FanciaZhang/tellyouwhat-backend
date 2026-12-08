@@ -20,6 +20,7 @@ import (
 )
 
 type RewriteResult struct {
+	Written                   *WrittenResult           `json:"-"`
 	FinalOrganization         *FinalOrganizationResult `json:"-"`
 	finalOmissions            map[string][]PolishOmission
 	Identity                  *IdentityRevision
@@ -179,6 +180,13 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 	started := time.Now()
 	callID := uuid.NewString()
 	result.Diagnostics.RequestedModel = m.Model
+	if s.finalOrganization != nil && s.finalOrganization.Version == WrittenVersion && m.Logger != nil {
+		mode := "rewrite"
+		if s.finalOrganization.Sections[0].WritingStyle == writtenProofreadStyle {
+			mode = "proofread"
+		}
+		m.Logger = m.Logger.With("written_mode", mode)
+	}
 	defer func() { logRewriteProviderResult(m.Logger, ctx, callID, result, returnedErr) }()
 
 	prepared, err := PrepareRewrite(ctx, s, tr, m.Model)
@@ -200,6 +208,14 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 	if client == nil {
 		client = http.DefaultClient
 	}
+	written := s.finalOrganization != nil && s.finalOrganization.Version == WrittenVersion
+	if written {
+		// A provider redirect must not replay a paid POST.
+		single := *client
+		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &single
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	response, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -211,7 +227,17 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 	result.Diagnostics.HTTPStatus = response.StatusCode
 	result.Diagnostics.ProviderRequestID = providerRequestID(response.Header)
 	result.Diagnostics.ResponseContentType = safeDiagnosticToken(strings.Split(response.Header.Get("Content-Type"), ";")[0])
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+	var raw []byte
+	var streamed string
+	if written && response.StatusCode/100 == 2 && strings.EqualFold(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {
+		raw, streamed, err = readWrittenStream(response.Body, s)
+		if code := polishValidationCode(err); code != "" {
+			result.Diagnostics.ValidationCode = code
+			return failedRewrite(result, "voice_rewrite_invalid_result", "validate_written_stream", err, started)
+		}
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+	}
 	result.Diagnostics.ResponseBytes = len(raw)
 	if err != nil {
 		return failedRewrite(result, "voice_rewrite_unavailable", "read_http_response", err, started)
@@ -255,6 +281,23 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 				text += c.Text
 			}
 		}
+	}
+	if written {
+		if streamed != "" && text != "" && text != streamed {
+			result.Diagnostics.ValidationCode = "written_completion_mismatch"
+			return failedRewrite(result, "voice_rewrite_invalid_result", "validate_written", ErrInvalid, started)
+		}
+		if text == "" {
+			text = streamed
+		}
+		result.Written, err = decodeWritten(text, *s.finalOrganization, false)
+		if err != nil {
+			result.Diagnostics.ValidationCode = polishValidationCode(err)
+			return failedRewrite(result, "voice_rewrite_invalid_result", "validate_written", err, started)
+		}
+		result.Diagnostics.Stage = "completed"
+		result.Diagnostics.Duration = time.Since(started)
+		return result, nil
 	}
 	result.OutputText = text
 	if s.finalOrganization != nil {
@@ -415,6 +458,9 @@ func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (Prep
 		return PreparedRewrite{}, ErrInvalid
 	}
 	if s.finalOrganization != nil {
+		if s.finalOrganization.Version == WrittenVersion {
+			return prepareWritten(*s.finalOrganization, settings, version)
+		}
 		return prepareFinalOrganization(*s.finalOrganization, s.finalRetry, s.finalOmissions, settings, version)
 	}
 	if err := s.Validate(); err != nil {

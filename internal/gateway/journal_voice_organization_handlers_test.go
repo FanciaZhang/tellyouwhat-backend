@@ -139,3 +139,50 @@ func TestJournalVoiceOrganizationCanCancelAfterConsentAndSubscriptionEnd(t *test
 		t.Fatalf("cancellation: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func TestJournalWrittenStreamAdmissionAndTerminalRecovery(t *testing.T) {
+	id := uuid.NewString()
+	store := &organizationStoreFixture{saved: true, job: voice.OrganizationJob{
+		OwnerID: "valid-key", ID: id, Digest: strings.Repeat("f", 64), Revision: 3, State: "succeeded", ExpiresAt: time.Now().Add(time.Hour),
+		Progress: voice.OrganizationState{Sequence: 4, Written: &voice.WrittenResult{Version: voice.WrittenVersion, Mode: "proofread", Checked: []int{1}}},
+	}}
+	service := &voice.OrganizationService{Store: store, Now: time.Now, Authorize: func(context.Context, string) bool { return true }}
+	for _, tc := range []struct {
+		paid, consent, owned bool
+		status               int
+	}{{false, true, true, 403}, {true, false, true, 403}, {true, true, false, 404}, {true, true, true, 200}} {
+		store.job.OwnerID = "valid-key"
+		if !tc.owned {
+			store.job.OwnerID = "another-key"
+		}
+		server := New(Dependencies{App: appregistry.App{ID: appregistry.Journal}, Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: tc.paid}, Consent: fakeConsentGate{granted: tc.consent}, JournalVoiceOrganizations: service})
+		router := server.Router()
+		get := func(suffix string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, authorizedRequest(http.MethodGet, "/v1/journal/voice/organizations/"+id+suffix, ""))
+			return w
+		}
+		stream := get("/events?after=2")
+		if stream.Code != tc.status {
+			t.Fatalf("stream status %d, want %d: %s", stream.Code, tc.status, stream.Body)
+		}
+		if tc.status != 200 {
+			continue
+		}
+		if stream.Header().Get("Cache-Control") != "no-store" || stream.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(stream.Body.String(), "id: 4\nevent: state") || !strings.Contains(stream.Body.String(), `"state":"succeeded"`) {
+			t.Fatalf("missing SSE terminal: %s", stream.Body)
+		}
+		var body struct {
+			Result, Snapshot []byte
+			Sequence         int
+		}
+		if json.Unmarshal(get("").Body.Bytes(), &body) != nil || len(body.Snapshot) > 0 || !strings.Contains(string(body.Result), voice.WrittenVersion) || body.Sequence != 4 {
+			t.Fatal("lost authoritative result")
+		}
+		store.job.State = "running"
+		body.Result = nil
+		if json.Unmarshal(get("").Body.Bytes(), &body) != nil || len(body.Result) != 0 || !strings.Contains(string(body.Snapshot), voice.WrittenVersion) {
+			t.Fatal("preview incorrectly committed")
+		}
+	}
+}

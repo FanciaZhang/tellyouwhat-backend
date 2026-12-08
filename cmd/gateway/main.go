@@ -600,7 +600,7 @@ func buildAppHandler(
 			if err := storage.voiceOrganizations.Ready(ctx); err != nil {
 				return nil, errors.New("Journal AI jobs schema unavailable")
 			}
-			organization = &voice.OrganizationService{Store: storage.voiceOrganizations, Prompts: storage.prompts, Now: time.Now}
+			organization = &voice.OrganizationService{Feeds: &voice.WrittenFeeds{}, Store: storage.voiceOrganizations, Prompts: storage.prompts, Now: time.Now}
 			dependencies.JournalVoiceOrganizations = organization
 		}
 		if appConfig.VoiceEnabled {

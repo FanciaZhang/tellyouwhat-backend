@@ -1,0 +1,161 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func writtenFixture(proof bool, text ...string) OrganizationPlan {
+	style := WritingStyle("rewrite-reverse")
+	group := 1
+	if proof {
+		style = writtenProofreadStyle
+		group = 0
+	}
+	req := &PolishRequest{}
+	for _, s := range text {
+		req.Targets = append(req.Targets, PolishTarget{ID: uuid.NewString(), Text: s, Style: "body", ReflowGroup: group})
+	}
+	return OrganizationPlan{Source: "written", Version: WrittenVersion, Language: "zh-Hans", Metadata: &FinalOrganizationContext{}, Sections: []Snapshot{{WritingStyle: style, Polish: req}}}
+}
+
+const proofText = `{"blocks":[{"id":"B1","edits":[{"left":"雨","before":"以","after":"已","right":"经停了"}]},{"id":"B2","edits":[]}]}`
+const draftText = `{"direction":"从袖口写起","groups":[{"id":"G1","paragraphs":[{"from":["B3"],"note":"把回家的感受放到开头","text":"回家时摸着缝好的袖口，我踏实了一点。","tags":["结尾前置"]},{"from":["B1","B2"],"note":"合写两段","text":"周六翻出毛衣，妈妈接过去缝好。","tags":["合并两段"]}]}],"summary":"先写回家，再回到周六。","tags":["合并两段","合并两段"]}`
+
+func TestWrittenSinglePassProof(t *testing.T) {
+	p := writtenFixture(true, "🌧️雨以经停了", "雨以经停了")
+	p.FirstBlock = 2
+	prepared, err := PrepareRewrite(context.Background(), Snapshot{finalOrganization: &p}, 0, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Input, Instructions string
+		Stream              bool
+	}
+	if json.Unmarshal(prepared.Body, &body) != nil || !body.Stream || !strings.Contains(body.Input, `"checkOrder":["B2","B1"]`) || strings.Contains(string(prepared.Body), "alternativeTitles") {
+		t.Fatal("not a minimal proofread request")
+	}
+	result, err := decodeWritten(proofText, p, false)
+	if err != nil || len(result.Edits) != 1 || result.Edits[0].Start != len("🌧️雨") || result.Edits[0].End != len("🌧️雨以") || result.Metadata != nil {
+		t.Fatalf("wrong range %v %+v", err, result)
+	}
+	for _, wrong := range []string{proofText[:len(proofText)-1], strings.Replace(proofText, "B2", "B1", 1), strings.Replace(proofText, "B2", "B3", 1), strings.Replace(proofText, `"id":"B1"`, `"id":"B1","id":"B1"`, 1)} {
+		if _, err := decodeWritten(wrong, p, false); err == nil {
+			t.Fatal("unsafe proof result")
+		}
+	}
+	for _, source := range []string{"雨以经停了，雨以经停了", "「雨以经停了」", "雨已经停了"} {
+		p.Sections[0].Polish.Targets[0].Text = source
+		got, e := decodeWritten(proofText, p, false)
+		if e != nil || len(got.Edits) != 0 {
+			t.Fatal("ambiguous/protected edit accepted")
+		}
+	}
+}
+
+func TestWrittenStreamingDraft(t *testing.T) {
+	p := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+	out, err := decodeWritten(draftText, p, false)
+	if err != nil || len(out.Paragraphs) != 2 || !slices.Equal(out.Paragraphs[1].From, []int{1, 2}) || len(out.Tags) != 1 || out.Metadata == nil {
+		t.Fatalf("wrong mapping %v %+v", err, out)
+	}
+	for _, part := range []string{"回家时摸", `回家时摸\uD83D\uDE0`, `回家时摸\uD83D\uDE00`, `回家时摸\\`, `回家时摸\`} {
+		got, e := decodeWritten(strings.Split(draftText, "回家时摸着")[0]+part, p, true)
+		if e != nil || len(got.Paragraphs) != 1 || !strings.HasPrefix(got.Paragraphs[0].Text, "回家时摸") || got.Paragraphs[0].Closed || strings.Contains(got.Paragraphs[0].Text, "�") {
+			t.Fatalf("unsafe partial string %q %v %+v", part, e, got)
+		}
+	}
+	for _, wrong := range []string{strings.Replace(draftText, "G1", "G2", 1), strings.Replace(draftText, "周六", "6月", 1), strings.Replace(draftText, `["B1","B2"]`, `["B1"]`, 1)} {
+		if _, e := decodeWritten(wrong, p, false); e == nil {
+			t.Fatal("malformed draft accepted")
+		}
+	}
+	for style := range writtenRewritePrompts {
+		p.Sections[0].WritingStyle = style
+		req, err := PrepareRewrite(context.Background(), Snapshot{finalOrganization: &p}, 0, "demo")
+		if err != nil || !strings.Contains(string(req.Body), `"stream":true`) || !strings.Contains(string(req.Body), writtenRewritePrompts[style]) {
+			t.Fatalf("missing style %s: %v", style, err)
+		}
+	}
+}
+
+func TestWrittenJobIsSingleShotAndResumable(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, state string
+		truncate          bool
+	}{
+		{"success", proofText, "succeeded", false}, {"invalid", `{"blocks":[]}`, "failed", false}, {"lost connection", proofText, "uncertain", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				text, _ := json.Marshal(tc.text)
+				fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%s}\n\n", text)
+				w.(http.Flusher).Flush()
+				if !tc.truncate {
+					fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"content\":[{\"type\":\"output_text\",\"text\":%s}]}],\"usage\":{\"input_tokens\":33,\"output_tokens\":44}}}\n\n", text)
+				}
+			}))
+			defer server.Close()
+			plan := writtenFixture(true, "雨以经停了", "今天")
+			svc, store, _ := syntheticFinalWorker(t, plan, ArkRewriter{BaseURL: server.URL, Model: "demo", HTTP: server.Client()})
+			svc.Feeds = &WrittenFeeds{}
+			for range 2 {
+				if err := svc.Process(context.Background(), store.job.OwnerID, store.job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if store.job.State != tc.state || calls.Load() != 1 || store.job.Plan != nil || store.job.Progress.Sequence < 1 {
+				t.Fatalf("state=%v calls=%d problem=%v", store.job.State, calls.Load(), store.job.Problem)
+			}
+			if tc.state == "succeeded" && (store.job.Progress.Written == nil || len(store.job.Progress.Written.Edits) != 1) {
+				t.Fatal("lost final edits")
+			}
+			if events, ch := svc.WrittenUpdates(store.job.OwnerID, store.job.ID, 0); ch != nil || len(events) > 0 {
+				t.Fatal("completed stream retained")
+			}
+			if _, err := svc.Retry(context.Background(), store.job.OwnerID, store.job.ID, store.job.Revision); err == nil {
+				t.Fatal("replayed model")
+			}
+		})
+	}
+}
+func TestWrittenReplayAndSnapshotBound(t *testing.T) {
+	f := &writtenFeed{changed: make(chan struct{})}
+	s := OrganizationService{Feeds: &WrittenFeeds{}}
+	s.Feeds.active.Store([2]string{"a", "b"}, f)
+	for i := 1; i < 160; i++ {
+		f.publish(&WrittenResult{Mode: "rewrite", Paragraphs: []WrittenParagraph{{ID: 1, Text: strings.Repeat("纸", i)}}})
+	}
+	if events, _ := s.WrittenUpdates("other", "b", 0); len(events) != 0 {
+		t.Fatal("owner leak")
+	}
+	events, ch := s.WrittenUpdates("a", "b", 0)
+	if len(events) != 1 || events[0].Kind != "snapshot" || len(f.events) > 128 {
+		t.Fatal("no recovery snapshot")
+	}
+	after := events[0].Seq
+	f.publish(&WrittenResult{Mode: "rewrite", Paragraphs: []WrittenParagraph{{ID: 1, Text: strings.Repeat("纸", 160), Closed: true}}})
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("listener stalled")
+	}
+	events, _ = s.WrittenUpdates("a", "b", after)
+	if len(events) != 2 || events[0].Kind != "rewrite.delta" || events[0].Seq != after+1 || events[1].Kind != "rewrite.paragraph" || !strings.Contains(string(events[0].Data), `"offset":477`) {
+		t.Fatalf("bad delta %v", events)
+	}
+}

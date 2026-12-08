@@ -219,7 +219,7 @@ func syntheticVoiceAppHandler(t *testing.T, token string, prompts *promptconfig.
 			t.Fatal(err)
 		}
 		principal := attestation.Principal{AppID: "journal", KeyID: keyID, DeviceID: deviceID}
-		organizations = &voice.OrganizationService{Store: stores[0], Model: service.Model, Prompts: prompts, Now: now,
+		organizations = &voice.OrganizationService{Feeds: &voice.WrittenFeeds{}, Store: stores[0], Model: service.Model, Prompts: prompts, Now: now,
 			Authorize: func(ctx context.Context, owner string) bool {
 				granted, err := access.HasManagedSubscription(ctx, principal)
 				approved, consentErr := consent.HasRequiredConsents(ctx, principal, []string{privacy.ManagedAIScope})

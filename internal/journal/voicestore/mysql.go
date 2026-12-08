@@ -140,7 +140,7 @@ func (s Store) Save(ctx context.Context, job voice.OrganizationJob, previous uin
 	if !job.LeaseUntil.IsZero() {
 		lease = job.LeaseUntil
 	}
-	hasPayload := job.Plan != nil || job.MetadataInput != nil || job.MetadataResult != nil || len(job.Progress.Results) > 0 || len(job.Progress.Paragraphs) > 0
+	hasPayload := job.Progress.Written != nil || job.Plan != nil || job.MetadataInput != nil || job.MetadataResult != nil || len(job.Progress.Results) > 0 || len(job.Progress.Paragraphs) > 0
 	result, err := s.Database.ExecContext(ctx, `UPDATE journal_voice_organization_jobs SET revision=?,state=?,available_at=?,lease_until=?,has_payload=?,ciphertext=?,nonce=? WHERE owner_key_id=? AND request_id=? AND revision=? AND request_digest=?`, job.Revision, job.State, job.AvailableAt, lease, hasPayload, encrypted, nonce, job.OwnerID, job.ID, previous, job.Digest)
 	if err != nil {
 		return err
@@ -203,4 +203,26 @@ func (s Store) Expire(ctx context.Context, now time.Time) (int64, error) {
 	}
 	_, err = s.Database.ExecContext(ctx, `DELETE FROM journal_voice_organization_jobs WHERE expires_at<?`, now.Add(-7*24*time.Hour))
 	return n, err
+}
+
+func (s Store) SaveWrittenSnapshot(ctx context.Context, job voice.OrganizationJob) error {
+	if job.State != "running" || job.Plan == nil || job.Plan.Version != voice.WrittenVersion || job.Progress.Written == nil {
+		return voice.ErrOrganizationConflict
+	}
+	data, nonce, err := s.encode(job)
+	if err != nil {
+		return err
+	}
+	result, err := s.Database.ExecContext(ctx, `UPDATE journal_voice_organization_jobs SET ciphertext=?,nonce=? WHERE owner_key_id=? AND request_id=? AND revision=? AND state='running' AND request_digest=? AND lease_until>UTC_TIMESTAMP(6) AND expires_at>UTC_TIMESTAMP(6)`, data, nonce, job.OwnerID, job.ID, job.Revision, job.Digest)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return voice.ErrOrganizationConflict
+	}
+	return nil
 }
