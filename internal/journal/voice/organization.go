@@ -289,7 +289,7 @@ func splitOrganizationText(text string) []string {
 
 func (s OrganizationState) Work(p OrganizationPlan) (OrganizationWork, error) {
 	if p.Version == FinalOrganizationVersion || p.Version == WrittenVersion {
-		return OrganizationWork{Snapshot: Snapshot{finalOrganization: &p, finalRetry: s.InvalidResultRetries > 0, finalOmissions: s.Omitted}}, nil
+		return OrganizationWork{Snapshot: Snapshot{finalOrganization: &p, invalidResultRetries: s.InvalidResultRetries, finalOmissions: s.Omitted}}, nil
 	}
 	if s.Section < 0 || s.Section >= len(p.Sections) {
 		return OrganizationWork{}, ErrInvalid

@@ -68,7 +68,7 @@ type Snapshot struct {
 	rewriteAcknowledged            string           // server-owned, never decoded from JSON
 	finalOrganization              *OrganizationPlan
 	publishWritten                 func(*WrittenResult) error
-	finalRetry                     bool
+	invalidResultRetries           int
 	finalOmissions                 map[string][]PolishOmission
 
 	RecordingContext    *RecordingContext     `json:"recordingContext,omitempty"`

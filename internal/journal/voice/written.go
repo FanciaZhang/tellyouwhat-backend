@@ -96,7 +96,9 @@ func writtenBudget(plan OrganizationPlan, count int) int {
 	return count + n*32 + 2048
 }
 
-func prepareWritten(plan OrganizationPlan, settings *promptconfig.Journal, version string) (PreparedRewrite, error) {
+const maxWrittenRetries = 3
+
+func prepareWritten(plan OrganizationPlan, retries int, settings *promptconfig.Journal, version string) (PreparedRewrite, error) {
 	if plan.Validate() != nil {
 		return PreparedRewrite{}, ErrInvalid
 	}
@@ -158,7 +160,17 @@ func prepareWritten(plan OrganizationPlan, settings *promptconfig.Journal, versi
 	if budget > 65536 {
 		return PreparedRewrite{}, polishInvalid("written_output_limit")
 	}
-	params.MaxOutputTokens = min(65536, max(budget, params.MaxOutputTokens))
+	budget = max(budget, params.MaxOutputTokens)
+	if retries > 0 && !proof {
+		instructions += "\n根据本次完整原稿重新写一篇。发送前对照所有组逐项检查 protected 原话、数字和单位是否完整且次数相同，from 是否覆盖每一块原稿，再检查段落与 JSON 是否完整。"
+		params.ReasoningEffort = "medium"
+		if retries > 1 {
+			params.ReasoningEffort = "high"
+		}
+		// Reasoning and manuscript text share the provider's output budget.
+		budget += 2048 * retries
+	}
+	params.MaxOutputTokens = min(65536, budget)
 	payload := map[string]any{"store": false, "stream": true, "instructions": instructions, "input": string(raw), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_written", "strict": true, "schema": writtenFormat(proof)}}}
 	params.Apply(payload)
 	body, err := json.Marshal(payload)

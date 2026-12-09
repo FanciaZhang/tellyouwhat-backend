@@ -90,39 +90,24 @@ func TestWrittenStreamingDraft(t *testing.T) {
 	}
 }
 
-func TestWrittenPartialRecoveryRetainsOnlyIndependentEdits(t *testing.T) {
-	plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
-	raw := strings.Replace(draftText, "周六", "6月", 1)
-	if got, err := decodeWritten(raw, plan, true); got != nil || polishValidationCode(err) != "written_fact_changed" {
-		t.Fatal("a provisional group must not publish the failed fact check")
+func TestWrittenRejectsWholeDraftWhenAnyGroupChangesFacts(t *testing.T) {
+	reflow := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+	fixed := writtenFixture(false, "票上写着12元。\n我把票收好。", "天黑了，我走回家。")
+	for i := range fixed.Sections[0].Polish.Targets {
+		fixed.Sections[0].Polish.Targets[i].ReflowGroup = 0
 	}
-	for _, draft := range []string{raw, strings.Replace(raw, `"from":["B1","B2"]`, `"from":["B1"],"text":"过了6月。"},{"from":["B1","B2"]`, 1)} {
-		out, err := decodeWritten(draft, plan, false)
-		if err != nil || len(out.Paragraphs) != 3 || out.Metadata != nil || len(out.Tags) != 0 || out.Direction != "" || out.Summary != "部分段落保留了原文。" {
-			t.Fatalf("unexpected partial rewrite %v %+v", err, out)
-		}
-		for i, want := range []string{"回家时摸着缝好的袖口，我踏实了一点。", "周六翻出毛衣。", "妈妈接过去缝好。"} {
-			row := out.Paragraphs[i]
-			if row.Text != want || row.ID != i+1 || !row.Closed || row.Group != 1 || !slices.Equal(row.From, []int{(i+2)%3 + 1}) ||
-				i > 0 && (row.Note != "" || len(row.Tags) != 0) {
-				t.Fatalf("misattributed paragraph %+v", row)
+	for _, tc := range []struct {
+		plan  OrganizationPlan
+		draft string
+	}{
+		{reflow, strings.Replace(draftText, "周六", "6月", 1)},
+		{fixed, `{"groups":[{"id":"G1","paragraphs":[{"from":["B1"],"text":"票上写着21元。\n我把票收好。"}]},{"id":"G2","paragraphs":[{"from":["B2"],"text":"回家时天已经黑了。"}]}]}`},
+	} {
+		for _, preview := range []bool{false, true} {
+			if out, err := decodeWritten(tc.draft, tc.plan, preview); out != nil || polishValidationCode(err) != "written_fact_changed" {
+				t.Fatalf("accepted a draft with altered facts: %v", err)
 			}
 		}
-	}
-}
-
-func TestWrittenFixedParagraphRecoveryPreservesOriginalLineBreaks(t *testing.T) {
-	plan := writtenFixture(false, "票上写着12元。\n我把票收好。", "天黑了，我走回家。")
-	plan.Language = "en"
-	for i := range plan.Sections[0].Polish.Targets {
-		plan.Sections[0].Polish.Targets[i].ReflowGroup = 0
-	}
-	raw := `{"groups":[{"id":"G1","paragraphs":[{"from":["B1"],"text":"票上写着21元。\n我把票收好。"}]},{"id":"G2","paragraphs":[{"from":["B2"],"text":"回家时天已经黑了。"}]}]}`
-	out, err := decodeWritten(raw, plan, false)
-	if err != nil || len(out.Paragraphs) != 2 || out.Paragraphs[0].Text != plan.Sections[0].Polish.Targets[0].Text ||
-		out.Paragraphs[1].ID != 2 || out.Paragraphs[1].Group != 2 || out.Paragraphs[1].Text != "回家时天已经黑了。" ||
-		out.Summary != "Some paragraphs were kept as written." {
-		t.Fatalf("failed to preserve independently anchored paragraphs %v %+v", err, out)
 	}
 }
 
@@ -176,7 +161,7 @@ func TestWrittenSummaryArrivesBeforeMetadataOnlyOnce(t *testing.T) {
 	}
 }
 
-func TestWrittenJobIsSingleShotAndResumable(t *testing.T) {
+func TestWrittenProofJobIsSingleShotAndResumable(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, state string
 		truncate          bool
@@ -219,6 +204,134 @@ func TestWrittenJobIsSingleShotAndResumable(t *testing.T) {
 		})
 	}
 }
+func TestWrittenRetryUsesOriginalManuscriptAndStyleUntilValidOrExhausted(t *testing.T) {
+	for _, succeeds := range []bool{false, true} {
+		t.Run(fmt.Sprint("succeeds=", succeeds), func(t *testing.T) {
+			plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+			var calls atomic.Int32
+			var originalInput string
+			var lastBudget int
+			model := syntheticFinalModel(t, &calls, func(_ *http.Request, body map[string]json.RawMessage) string {
+				attempt := int(calls.Load())
+				if attempt == 1 {
+					originalInput = string(body["input"])
+				}
+				if string(body["input"]) != originalInput || !strings.Contains(string(body["instructions"]), writtenRewritePrompts["rewrite-reverse"]) {
+					t.Error("retry changed source, grouping or style")
+				}
+				var budget int
+				if json.Unmarshal(body["max_output_tokens"], &budget) != nil || budget <= lastBudget {
+					t.Error("missing reasoning headroom")
+				}
+				lastBudget = budget
+				effort := []string{"", "medium", "high", "high"}[attempt-1]
+				if effort == "" && string(body["thinking"]) != `{"type":"disabled"}` ||
+					effort != "" && string(body["reasoning"]) != fmt.Sprintf(`{"effort":%q}`, effort) {
+					t.Error("unexpected reasoning effort")
+				}
+				if succeeds && attempt == 1+maxWrittenRetries {
+					return draftText
+				}
+				return strings.Replace(draftText, "周六", "6月", 1)
+			})
+			svc, store, _ := syntheticFinalWorker(t, plan, model)
+			id := store.job.ID
+			charges := map[string]bool{}
+			svc.Usage = func(_ context.Context, _, charge string, result RewriteResult) {
+				if charges[charge] || result.OutputTokens == 0 {
+					t.Error("invalid attempt accounting")
+				}
+				charges[charge] = true
+			}
+			for i := 0; i <= maxWrittenRetries; i++ {
+				if err := svc.Process(t.Context(), store.job.OwnerID, id); err != nil {
+					t.Fatal(err)
+				}
+				if i < maxWrittenRetries && (store.job.State != "queued" || store.job.Problem != "" || store.job.Plan == nil ||
+					store.job.Progress.InvalidResultRetries != i+1) {
+					t.Fatalf("retry exposed terminal failure: %s", store.job.State)
+				}
+			}
+			if err := svc.Process(t.Context(), store.job.OwnerID, id); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 1+maxWrittenRetries || len(charges) != int(calls.Load()) || store.job.Plan != nil {
+				t.Fatal("wrong attempt count or cleanup")
+			}
+			if succeeds {
+				out := store.job.Progress.Written
+				if store.job.State != "succeeded" || out == nil || len(out.Paragraphs) != 2 || !slices.Equal(out.Paragraphs[0].From, []int{3}) ||
+					!slices.Equal(out.Paragraphs[1].From, []int{1, 2}) {
+					t.Fatal("whole reordered rewrite missing")
+				}
+			} else if store.job.State != "failed" || store.job.Problem != "voice_rewrite_invalid_result" || store.job.Progress.Written != nil {
+				t.Fatal("exhausted retries exposed a result")
+			}
+		})
+	}
+}
+
+func TestWrittenRetryKeepsPreviewsSeparateAndRechecksAccess(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+		calls := 0
+		model := finalRewriteFunc(func(_ context.Context, s Snapshot, _ int) (RewriteResult, error) {
+			calls++
+			if calls == 1 {
+				preview, err := decodeWritten(strings.Split(draftText, "回家时摸着")[0]+"回家时摸", plan, true)
+				if err != nil || s.publishWritten(preview) != nil {
+					t.Fatal("could not deliver first preview")
+				}
+				return RewriteResult{Diagnostics: RewriteDiagnostics{Stage: "validate_written", ValidationCode: "written_fact_changed"}}, ErrInvalid
+			}
+			if s.publishWritten != nil {
+				t.Fatal("retry would append to the rejected draft")
+			}
+			out, err := decodeWritten(draftText, plan, false)
+			return RewriteResult{Written: out}, err
+		})
+		svc, store, _ := syntheticFinalWorker(t, plan, model)
+		if err := svc.Process(t.Context(), store.job.OwnerID, store.job.ID); err != nil {
+			t.Fatal(err)
+		}
+		seq := store.job.Progress.Sequence
+		if store.job.State != "queued" || store.job.Progress.Written == nil || seq == 0 {
+			t.Fatal("lost provisional state")
+		}
+		svc.Authorize = func(context.Context, string) bool { return !revoke }
+		if err := svc.Process(t.Context(), store.job.OwnerID, store.job.ID); err != nil {
+			t.Fatal(err)
+		}
+		if revoke {
+			if calls != 1 || store.job.State != "cancelled" || store.job.Plan != nil || store.job.Progress.Written != nil {
+				t.Fatal("retried after revocation")
+			}
+		} else if calls != 2 || store.job.State != "succeeded" || store.job.Progress.Sequence <= seq ||
+			len(store.job.Progress.Written.Paragraphs) != 2 || store.job.Progress.Written.Paragraphs[0].Text != "回家时摸着缝好的袖口，我踏实了一点。" {
+			t.Fatal("terminal snapshot did not replace the first preview")
+		}
+	}
+}
+
+func TestWrittenRetryOnlyForCorrectableResponses(t *testing.T) {
+	for _, tc := range []struct {
+		stage, code, status, reason string
+		retry                       bool
+	}{
+		{"validate_written_stream", "written_provider_refused", "", "", false},
+		{"provider_refusal", "", "", "", false},
+		{"provider_completion_status", "", "incomplete", "content_filter", false},
+		{"provider_completion_status", "", "incomplete", "max_output_tokens", true},
+		{"http_transport", "", "", "", false},
+		{"validate_written", "written_fact_changed", "", "", true},
+	} {
+		d := RewriteDiagnostics{Stage: tc.stage, ValidationCode: tc.code, ProviderStatus: tc.status, ProviderErrorCode: tc.reason}
+		if retryableWrittenResult(RewriteResult{Diagnostics: d}, ErrInvalid) != tc.retry {
+			t.Errorf("wrong retry policy for %#v", d)
+		}
+	}
+}
+
 func TestWrittenReplayAndSnapshotBound(t *testing.T) {
 	f := &writtenFeed{changed: make(chan struct{})}
 	s := OrganizationService{Feeds: &WrittenFeeds{}}

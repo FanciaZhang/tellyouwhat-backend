@@ -250,10 +250,11 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		return failedRewrite(result, "voice_rewrite_unavailable", "provider_http_status", errors.New("provider returned non-success status"), started)
 	}
 	var envelope struct {
-		Status string
-		Model  string
-		Output []struct{ Content []struct{ Type, Text string } }
-		Usage  struct {
+		Status            string
+		Model             string
+		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
+		Output            []struct{ Content []struct{ Type, Text string } }
+		Usage             struct {
 			Input  int `json:"input_tokens"`
 			Output int `json:"output_tokens"`
 		}
@@ -269,6 +270,7 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		return failedRewrite(result, "voice_rewrite_unavailable", "validate_provider_usage", ErrInvalid, started)
 	}
 	if envelope.Status != "completed" {
+		result.Diagnostics.ProviderErrorCode = safeDiagnosticToken(envelope.IncompleteDetails.Reason)
 		return failedRewrite(result, "voice_rewrite_unavailable", "provider_completion_status", ErrInvalid, started)
 	}
 	var text string
@@ -306,7 +308,7 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		if selected == nil {
 			selected = map[string][]PolishOmission{}
 		}
-		final, err := decodeFinalOrganization(text, *s.finalOrganization, s.finalRetry, selected)
+		final, err := decodeFinalOrganization(text, *s.finalOrganization, s.invalidResultRetries > 0, selected)
 		if err != nil {
 			code := polishValidationCode(err)
 			if code == "final_output_unanchored_group" || code == "final_output_missing_group" {
@@ -460,9 +462,9 @@ func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (Prep
 	}
 	if s.finalOrganization != nil {
 		if s.finalOrganization.Version == WrittenVersion {
-			return prepareWritten(*s.finalOrganization, settings, version)
+			return prepareWritten(*s.finalOrganization, s.invalidResultRetries, settings, version)
 		}
-		return prepareFinalOrganization(*s.finalOrganization, s.finalRetry, s.finalOmissions, settings, version)
+		return prepareFinalOrganization(*s.finalOrganization, s.invalidResultRetries > 0, s.finalOmissions, settings, version)
 	}
 	if err := s.Validate(); err != nil {
 		return PreparedRewrite{}, err

@@ -301,6 +301,10 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		// Wake subscribers after the authoritative state has been committed.
 		detach := s.attachWritten(call, &job, &work.Snapshot, stop)
 		defer detach()
+		if work.Snapshot.invalidResultRetries > 0 && job.Progress.Written != nil {
+			// A new draft cannot append deltas to the previous attempt's preview.
+			work.Snapshot.publishWritten = nil
+		}
 	}
 	result, callErr := s.Model.Rewrite(call, work.Snapshot, 0)
 	stop()
@@ -336,8 +340,15 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 			current.AvailableAt = s.Now().Add(3 * time.Second)
 		case result.Diagnostics.Stage == "http_transport" || result.Diagnostics.Stage == "read_http_response" || ctx.Err() != nil:
 			current.State, current.Problem = "uncertain", "voice_rewrite_interrupted"
+		case job.Plan.Sections[0].WritingStyle != writtenProofreadStyle &&
+			current.Progress.InvalidResultRetries < maxWrittenRetries && retryableWrittenResult(result, callErr):
+			current.Progress.InvalidResultRetries++
+			current.State, current.Problem = "queued", ""
 		default:
 			current.State, current.Problem = "failed", rewriteClientCode(callErr)
+			if job.Plan.Sections[0].WritingStyle != writtenProofreadStyle {
+				current.Progress.Written = nil
+			}
 			if callErr == nil || result.Diagnostics.ValidationCode != "" {
 				current.Problem = "voice_rewrite_invalid_result"
 			}
@@ -352,7 +363,7 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 			if job.Plan.Sections[0].WritingStyle == writtenProofreadStyle {
 				mode = "proofread"
 			}
-			slog.InfoContext(ctx, "journal written task settled", "mode", mode, "state", current.State, "queue_ms", job.LeaseUntil.Add(-5*time.Minute).Sub(job.CreatedAt).Milliseconds(), "elapsed_ms", s.Now().Sub(job.CreatedAt).Milliseconds(), "stage", result.Diagnostics.Stage, "validation_code", result.Diagnostics.ValidationCode, "problem", current.Problem)
+			slog.InfoContext(ctx, "journal written task settled", "mode", mode, "attempt", work.Snapshot.invalidResultRetries+1, "state", current.State, "queue_ms", job.LeaseUntil.Add(-5*time.Minute).Sub(job.AvailableAt).Milliseconds(), "elapsed_ms", s.Now().Sub(job.CreatedAt).Milliseconds(), "stage", result.Diagnostics.Stage, "validation_code", result.Diagnostics.ValidationCode, "problem", current.Problem)
 		}
 		return err
 	}
@@ -419,6 +430,19 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	}
 	// Deployment draining keeps this root context alive through settlement.
 	return s.Store.Save(ctx, current, claimed)
+}
+
+func retryableWrittenResult(result RewriteResult, err error) bool {
+	switch result.Diagnostics.Stage {
+	case "validate_written", "decode_provider_envelope", "response_too_large":
+		return true
+	case "validate_written_stream":
+		return result.Diagnostics.ValidationCode != "written_provider_refused"
+	case "provider_completion_status":
+		return result.Diagnostics.ProviderStatus == "incomplete" && result.Diagnostics.ProviderErrorCode == "max_output_tokens"
+	default:
+		return err == nil && (result.Written == nil || result.Written.Version != WrittenVersion)
+	}
 }
 
 func (s *OrganizationService) Run(ctx context.Context) {

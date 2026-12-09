@@ -194,46 +194,6 @@ func writtenQuoteEdge(inside, outside, sourceOutside rune) bool {
 	return !unicode.IsLetter(inside) || !unicode.IsLetter(outside) || outside == sourceOutside
 }
 
-// A source shared by several output paragraphs cannot be replaced independently.
-func recoverWrittenFacts(original []string, first int, paragraphs []WrittenParagraph) (rows []WrittenParagraph, changed, keptOriginal bool) {
-	uses := map[int]int{}
-	for _, p := range paragraphs {
-		for _, id := range p.From {
-			uses[id]++
-		}
-	}
-	restored := map[int]bool{}
-	for _, p := range paragraphs {
-		var sources []string
-		for _, id := range p.From {
-			sources = append(sources, original[id-first])
-		}
-		source := strings.Join(sources, "\n")
-		if !slices.ContainsFunc(p.From, func(id int) bool { return uses[id] != 1 }) {
-			facts := writtenFacts(source)
-			if !slices.Equal(facts, writtenFacts(p.Text)) {
-				p.Text = restoreWrittenQuotes(source, p.Text)
-			}
-			if slices.Equal(facts, writtenFacts(p.Text)) &&
-				(utf8.RuneCountInString(source) <= 100 || utf8.RuneCountInString(p.Text)*5 >= utf8.RuneCountInString(source)) {
-				rows = append(rows, p)
-				changed = changed || p.Text != source
-				continue
-			}
-		}
-		keptOriginal = true
-		ids := slices.Clone(p.From)
-		slices.Sort(ids)
-		for _, id := range ids {
-			if !restored[id] {
-				rows = append(rows, WrittenParagraph{Group: p.Group, From: []int{id}, Text: original[id-first], Closed: true})
-				restored[id] = true
-			}
-		}
-	}
-	return rows, changed, keptOriginal
-}
-
 // A merged paragraph can quote most of a source verbatim but omit its ID.
 // Only repair an unambiguous, complete sentence in the same reflow group.
 func recoverWrittenSource(original []string, first int, seen map[int]bool, paragraphs []WrittenParagraph) bool {
@@ -354,7 +314,7 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 	}
 	chars := 0
 	var body []string
-	recovered, changed, keptOriginal := false, false, false
+	restoredQuotes, changed := false, false
 	for g, raw := range groups {
 		group, _ := raw.(map[string]any)
 		if preview && group["id"] == nil {
@@ -371,7 +331,6 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 		}
 		seen := map[int]bool{}
 		start := len(result.Paragraphs)
-		startChars := chars
 		var original []string
 		for i := span.start; i < span.end; i++ {
 			original = append(original, targets[i].Text)
@@ -431,48 +390,36 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 			if utf8.RuneCountInString(before) > 100 && utf8.RuneCountInString(after)*5 < utf8.RuneCountInString(before) {
 				return nil, polishInvalid("written_content_loss")
 			}
-			if slices.Equal(writtenFacts(before), writtenFacts(after)) {
-				changed = changed || before != after
-				continue
-			}
-			// The terminal snapshot can replace provisional paragraphs. SSE deltas cannot.
-			if preview {
-				return nil, polishInvalid("written_fact_changed")
-			}
-			rows, keptChanges, keptSource := recoverWrittenFacts(original, span.start+1, result.Paragraphs[start:])
-			result.Paragraphs = result.Paragraphs[:start]
-			body = body[:start]
-			chars = startChars
-			for _, p := range rows {
-				p.ID = len(body) + 1
-				n := utf8.RuneCountInString(p.Text)
-				chars += n
-				if n > 6000 || chars > MaxContextCharacters || p.ID > 1024 || !fixed && writtenLineBreaks(p.Text) != "" {
-					return nil, polishInvalid("written_output_limit")
+			facts := writtenFacts(before)
+			if !slices.Equal(facts, writtenFacts(after)) {
+				if preview {
+					return nil, polishInvalid("written_fact_changed")
 				}
-				result.Paragraphs = append(result.Paragraphs, p)
-				body = append(body, p.Text)
+				repaired := restoreWrittenQuotes(before, after)
+				if !slices.Equal(facts, writtenFacts(repaired)) {
+					return nil, polishInvalid("written_fact_changed")
+				}
+				restoredQuotes = true
+				rows := []string{repaired}
+				if !fixed {
+					rows = strings.Split(repaired, "\n")
+				}
+				for i, text := range rows {
+					n := utf8.RuneCountInString(text)
+					chars += n - utf8.RuneCountInString(body[start+i])
+					if n > 6000 || chars > MaxContextCharacters {
+						return nil, polishInvalid("written_output_limit")
+					}
+					body[start+i] = text
+					result.Paragraphs[start+i].Text = text
+				}
+				after = repaired
 			}
-			if !slices.Equal(writtenFacts(before), writtenFacts(strings.Join(body[start:], "\n"))) {
-				return nil, polishInvalid("written_fact_changed")
-			}
-			recovered, changed = true, changed || keptChanges
-			keptOriginal = keptOriginal || keptSource
+			changed = changed || before != after
 		}
 	}
-	if recovered && !changed {
+	if restoredQuotes && !changed {
 		return nil, polishInvalid("written_fact_changed")
-	}
-	if keptOriginal {
-		// The model's summary and library suggestions describe the discarded draft.
-		result.Direction = ""
-		switch {
-		case strings.HasPrefix(strings.ToLower(plan.Language), "zh"):
-			result.Summary = "部分段落保留了原文。"
-		case strings.HasPrefix(strings.ToLower(plan.Language), "en"):
-			result.Summary = "Some paragraphs were kept as written."
-		}
-		return result, nil
 	}
 	result.Summary = writtenString(root["summary"], 180)
 	if !preview {
