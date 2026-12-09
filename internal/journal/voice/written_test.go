@@ -384,6 +384,62 @@ func TestWrittenAnchoredRewriteScopesChangesToEditableGroups(t *testing.T) {
 	}
 }
 
+func TestWrittenNoteWaitsForAVisibleChange(t *testing.T) {
+	const source = "雨停了，我才收起伞。"
+	const note = "收紧收伞时的叙述"
+	plan := writtenFixture(false, source)
+	for _, tc := range []struct{ name, text string }{
+		{"verbatim", source},
+		{"changed", "雨停了，我收起了伞。"},
+		{"shortened", "雨停了"},
+		{"extended", source + "我走了。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const start = `{"direction":"从雨停写起","groups":[{"id":"G1","paragraphs":[{"from":["B1"],"note":"` + note + `","text":"`
+			feed := &writtenFeed{changed: make(chan struct{})}
+			runes := []rune(tc.text)
+			for size := range len(runes) + 1 {
+				prefix := string(runes[:size])
+				next, err := decodeWritten(start+prefix, plan, true)
+				if err != nil || len(next.Paragraphs) != 1 {
+					t.Fatalf("preview %q: %v", prefix, err)
+				}
+				p := next.Paragraphs[0]
+				want := note
+				if strings.HasPrefix(source, prefix) {
+					want = ""
+				}
+				if p.Text != prefix || p.Closed || p.Note != want {
+					t.Fatalf("unexpected preview: %+v", p)
+				}
+				feed.publish(next)
+			}
+			final, err := decodeWritten(start+tc.text+`"}]}]}`, plan, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			feed.publish(final)
+			want, wantEvents := note, 1
+			if tc.text == source {
+				want, wantEvents = "", 0
+			}
+			p := final.Paragraphs[0]
+			if !p.Closed || p.Text != tc.text || p.Note != want {
+				t.Fatalf("unexpected final paragraph: %+v", p)
+			}
+			var notes int
+			for _, event := range feed.events {
+				if event.Kind == "rewrite.note" && string(event.Data) == fmt.Sprintf("%q", note) {
+					notes++
+				}
+			}
+			if notes != wantEvents {
+				t.Fatalf("unexpected number of paragraph notes: %d", notes)
+			}
+		})
+	}
+}
+
 func TestWrittenQuoteDelimitersDoNotChangeFacts(t *testing.T) {
 	want := writtenFacts("等了7分钟，说「对不起」。")
 	if !slices.Equal(want, writtenFacts("说“对不起”，等了7分钟。")) {

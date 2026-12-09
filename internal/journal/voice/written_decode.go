@@ -367,10 +367,11 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 			if n > 6000 || chars > MaxContextCharacters || out.ID > 1024 || strings.IndexFunc(out.Text, func(r rune) bool { return r != '\n' && r != '\r' && r != '\t' && r != '\u200d' && unsafeWrittenRune(r) }) >= 0 {
 				return nil, polishInvalid("written_output_limit")
 			}
+			// A single-source prefix can still finish verbatim. Publish the note once the change is certain.
+			if len(original) == 1 && strings.HasPrefix(original[0], out.Text) && (!out.Closed || out.Text == original[0]) {
+				out.Note, out.Tags = "", nil
+			}
 			if out.Closed {
-				if span.end == span.start+1 && out.Text == targets[span.start].Text {
-					out.Note, out.Tags = "", nil
-				}
 				expected := ""
 				if fixed {
 					expected = writtenLineBreaks(targets[span.start].Text)
