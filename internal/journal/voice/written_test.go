@@ -76,7 +76,7 @@ func TestWrittenStreamingDraft(t *testing.T) {
 			t.Fatalf("unsafe partial string %q %v %+v", part, e, got)
 		}
 	}
-	for _, wrong := range []string{strings.Replace(draftText, "G1", "G2", 1), strings.Replace(draftText, "周六", "6月", 1), strings.Replace(draftText, `["B1","B2"]`, `["B1"]`, 1)} {
+	for _, wrong := range []string{strings.Replace(draftText, "G1", "G2", 1), strings.Replace(draftText, `["B1","B2"]`, `["B1"]`, 1)} {
 		if _, e := decodeWritten(wrong, p, false); e == nil {
 			t.Fatal("malformed draft accepted")
 		}
@@ -87,6 +87,71 @@ func TestWrittenStreamingDraft(t *testing.T) {
 		if err != nil || !strings.Contains(string(req.Body), `"stream":true`) || !strings.Contains(string(req.Body), writtenRewritePrompts[style]) {
 			t.Fatalf("missing style %s: %v", style, err)
 		}
+	}
+}
+
+func TestWrittenPartialRecoveryRetainsOnlyIndependentEdits(t *testing.T) {
+	plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
+	raw := strings.Replace(draftText, "周六", "6月", 1)
+	if got, err := decodeWritten(raw, plan, true); got != nil || polishValidationCode(err) != "written_fact_changed" {
+		t.Fatal("a provisional group must not publish the failed fact check")
+	}
+	for _, draft := range []string{raw, strings.Replace(raw, `"from":["B1","B2"]`, `"from":["B1"],"text":"过了6月。"},{"from":["B1","B2"]`, 1)} {
+		out, err := decodeWritten(draft, plan, false)
+		if err != nil || len(out.Paragraphs) != 3 || out.Metadata != nil || len(out.Tags) != 0 || out.Direction != "" || out.Summary != "部分段落保留了原文。" {
+			t.Fatalf("unexpected partial rewrite %v %+v", err, out)
+		}
+		for i, want := range []string{"回家时摸着缝好的袖口，我踏实了一点。", "周六翻出毛衣。", "妈妈接过去缝好。"} {
+			row := out.Paragraphs[i]
+			if row.Text != want || row.ID != i+1 || !row.Closed || row.Group != 1 || !slices.Equal(row.From, []int{(i+2)%3 + 1}) ||
+				i > 0 && (row.Note != "" || len(row.Tags) != 0) {
+				t.Fatalf("misattributed paragraph %+v", row)
+			}
+		}
+	}
+}
+
+func TestWrittenFixedParagraphRecoveryPreservesOriginalLineBreaks(t *testing.T) {
+	plan := writtenFixture(false, "票上写着12元。\n我把票收好。", "天黑了，我走回家。")
+	plan.Language = "en"
+	for i := range plan.Sections[0].Polish.Targets {
+		plan.Sections[0].Polish.Targets[i].ReflowGroup = 0
+	}
+	raw := `{"groups":[{"id":"G1","paragraphs":[{"from":["B1"],"text":"票上写着21元。\n我把票收好。"}]},{"id":"G2","paragraphs":[{"from":["B2"],"text":"回家时天已经黑了。"}]}]}`
+	out, err := decodeWritten(raw, plan, false)
+	if err != nil || len(out.Paragraphs) != 2 || out.Paragraphs[0].Text != plan.Sections[0].Polish.Targets[0].Text ||
+		out.Paragraphs[1].ID != 2 || out.Paragraphs[1].Group != 2 || out.Paragraphs[1].Text != "回家时天已经黑了。" ||
+		out.Summary != "Some paragraphs were kept as written." {
+		t.Fatalf("failed to preserve independently anchored paragraphs %v %+v", err, out)
+	}
+}
+
+func TestWrittenRecoveryRestoresOnlyUnambiguousLiteralQuotes(t *testing.T) {
+	plan := writtenFixture(false, "花了12元，我走进「回声」。")
+	raw := func(body string) string {
+		encoded, _ := json.Marshal(body)
+		return `{"groups":[{"id":"G1","paragraphs":[{"from":["B1"],"text":` + string(encoded) + `}]}],"summary":"先写展厅。"}`
+	}
+	out, err := decodeWritten(raw("走进回声。我花了12元。"), plan, false)
+	if err != nil || out.Paragraphs[0].Text != "走进「回声」。我花了12元。" || out.Summary != "先写展厅。" || out.Metadata == nil {
+		t.Fatalf("unambiguous missing quote %v %+v", err, out)
+	}
+	for _, wrong := range []string{"走进回声时，我花了21元。", "走进回响时，我花了12元。", "听到回声，我又走进回声，花了12元。", "花了12元，我走进回声。"} {
+		if got, err := decodeWritten(raw(wrong), plan, false); got != nil || polishValidationCode(err) != "written_fact_changed" {
+			t.Fatalf("returned ambiguous, altered or unchanged rewrite for %q", wrong)
+		}
+	}
+	if got := restoreWrittenQuotes(`It said "art".`, "She went to the party."); got != "She went to the party." {
+		t.Fatal("quoted a fragment of another word")
+	}
+
+	if got := restoreWrittenQuotes("她写下「爱」。", "她说这只猫可爱。"); got != "她说这只猫可爱。" {
+		t.Fatal("quoted part of a different Chinese word")
+	}
+	req, err := PrepareRewrite(context.Background(), Snapshot{finalOrganization: &plan}, 0, "demo")
+	var payload struct{ Input string }
+	if err != nil || json.Unmarshal(req.Body, &payload) != nil || !strings.Contains(payload.Input, `"protected":["12元","「回声」"]`) {
+		t.Fatal("required original literals missing from model input")
 	}
 }
 
