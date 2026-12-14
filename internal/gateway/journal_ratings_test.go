@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	model "github.com/tellyouwhat/backend/internal/journal/provider"
@@ -26,25 +27,28 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
 	body := `{"jpegBase64":"` + encoded + `"}`
 	cases := []struct {
-		label           string
-		entitled        bool
-		request, result string
-		status          int
+		label             string
+		entitled, consent bool
+		dailyTokens       int
+		request, result   string
+		status            int
 	}{
-		{"no subscription", false, body, "", 403},
-		{"not jpeg", true, `{"jpegBase64":"abcd"}`, "", 422},
-		{"bad box", true, body, `{"items":[{"name":"汤","bbox":[500,20,400,700]}]}`, 502},
-		{"null coordinate", true, body, `{"items":[{"name":"汤","bbox":[null,20,400,700]}]}`, 502},
-		{"missing items", true, body, `{}`, 502},
-		{"no food", true, body, `{"items":[]}`, 200},
-		{"two dishes", true, body, `{"items":[{"name":"汤","bbox":[50,20,400,700]},{"name":"面","bbox":[500,20,900,700]}]}`, 200},
-		{"room", true, body, `{"items":[{"name":"环境","bbox":[0,0,1000,1000]}]}`, 200},
+		{"no subscription", false, true, 100000, body, "", 403},
+		{"no consent", true, false, 100000, body, "", 403},
+		{"over quota", true, true, 1, body, "", 429},
+		{"not jpeg", true, true, 100000, `{"jpegBase64":"abcd"}`, "", 422},
+		{"bad box", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[500,20,400,700]}]}`, 502},
+		{"null coordinate", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[null,20,400,700]}]}`, 502},
+		{"missing items", true, true, 100000, body, `{}`, 502},
+		{"no food", true, true, 100000, body, `{"items":[]}`, 200},
+		{"two dishes", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[50,20,400,700]},{"name":"面","bbox":[500,20,900,700]}]}`, 200},
+		{"room", true, true, 100000, body, `{"items":[{"name":"环境","bbox":[0,0,1000,1000]}]}`, 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				var input struct {
 					Store *bool
 					Model string
@@ -60,12 +64,16 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 				fmt.Fprintf(w, `{"status":"completed","model":"journal-lite","usage":{"input_tokens":331,"output_tokens":45},"output":[{"content":[{"type":"output_text","text":%q}]}]}`, tc.result)
 			}))
 			defer upstream.Close()
-			limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: 100000, MonthlyTokensPerTransaction: 200000})
-			server := New(Dependencies{App: appregistry.App{ID: appregistry.Journal, AllowedOperationPrefix: "journal."}, Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: tc.entitled}, Quota: limiter, Usage: usage.NewMemoryRecorder(), JournalRatings: model.New(model.Config{LiteModel: "journal-lite", APIKey: "fixture", BaseURL: upstream.URL}, upstream.Client())})
+			limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: tc.dailyTokens, MonthlyTokensPerTransaction: 200000})
+			server := New(Dependencies{App: appregistry.App{ID: appregistry.Journal, AllowedOperationPrefix: "journal."}, Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: tc.entitled}, Consent: fakeConsentGate{granted: tc.consent}, Quota: limiter, Usage: usage.NewMemoryRecorder(), JournalRatings: model.New(model.Config{LiteModel: "journal-lite", APIKey: "fixture", BaseURL: upstream.URL}, upstream.Client())})
 			res := httptest.NewRecorder()
 			server.Router().ServeHTTP(res, authorizedRequest(http.MethodPost, "/v1/journal/rating-items", tc.request))
-			if res.Code != tc.status || (calls == 1) != (tc.result != "") || strings.Contains(res.Body.String(), encoded) {
-				t.Fatalf("status=%v calls=%d body=%s", res.Code, calls, res.Body.String())
+			var wantCalls int32
+			if tc.result != "" {
+				wantCalls = 1
+			}
+			if res.Code != tc.status || calls.Load() != wantCalls || res.Header().Get("Cache-Control") != "no-store" || strings.Contains(res.Body.String(), encoded) {
+				t.Fatalf("status=%v calls=%d body=%s", res.Code, calls.Load(), res.Body.String())
 			}
 			if tc.status == 200 {
 				var result struct{ Items []model.RatingItem }

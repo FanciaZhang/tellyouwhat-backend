@@ -68,3 +68,36 @@ func TestBudgetedOrganizerReservesBeforeCallAndSettlesMeteredFailure(t *testing.
 		t.Fatal("provider was called after the project budget rejected admission")
 	}
 }
+
+type ratingStub struct{ organizerStub }
+
+func (stub *ratingStub) RatingItems(context.Context, string) ([]RatingItem, Result, error) {
+	stub.calls++
+	return nil, stub.result, stub.err
+}
+
+func TestRatingPhotoReservesBeforeSendingAndSettlesInvalidResults(t *testing.T) {
+	store := &budgetStore{}
+	controller, err := costcontrol.New(store, costcontrol.Limits{
+		MonthlyBudgetNanos: 1_000_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute,
+	}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1_000_000_000, OutputNanosPerMillionTokens: 2_000_000_000}
+	next := &ratingStub{organizerStub{result: Result{InputTokens: 331, OutputTokens: 45}, err: ErrInvalidResult}}
+	client := NewBudgetedClient(next, controller, "journal", price)
+	if _, _, err := client.RatingItems(context.Background(), "fixture"); !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("invalid model result: %v", err)
+	}
+	reserved, _ := price.Cost(RatingInput, RatingOutput)
+	actual, _ := price.Cost(331, 45)
+	if next.calls != 1 || store.reserved.ReservedNanos != reserved || store.reserved.Operation != RatingOperation ||
+		!store.known || store.actual != actual {
+		t.Fatalf("wrong rating settlement: calls=%d actual=%d", next.calls, store.actual)
+	}
+	store.deny = costcontrol.ErrBudgetExceeded
+	if _, _, err := client.RatingItems(context.Background(), "fixture"); !errors.Is(err, costcontrol.ErrBudgetExceeded) || next.calls != 1 {
+		t.Fatalf("budget rejection: %v calls=%d", err, next.calls)
+	}
+}

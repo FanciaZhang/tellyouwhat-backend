@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"image/jpeg"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	model "github.com/tellyouwhat/backend/internal/journal/provider"
 	api "github.com/tellyouwhat/backend/internal/journalhttpapi"
+	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/usage"
 )
@@ -51,7 +53,11 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	if f = s.apiRequireManagedEntitlement(ctx, p, key); f != nil {
 		return deny(f)
 	}
-	if f = s.apiRequireConsents(ctx, p, s.requiredConsentScopes, key); f != nil {
+	scopes := s.requiredConsentScopes
+	if !slices.Contains(scopes, privacy.ManagedAIScope) {
+		scopes = append(slices.Clone(scopes), privacy.ManagedAIScope)
+	}
+	if f = s.apiRequireConsents(ctx, p, scopes, key); f != nil {
 		return deny(f)
 	}
 	if f = s.operationsFailure(ctx, model.RatingOperation, key); f != nil {
@@ -70,6 +76,7 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	lease, err := s.quota.Acquire(request, quota.Identity{DeviceID: p.DeviceID, TransactionID: owner, IP: s.ipResolver(gin.Request)}, op, reserve, "", s.now())
 	if err != nil {
 		if errors.Is(err, quota.ErrExceeded) {
+			s.recordOperationRejection(ctx, model.RatingOperation, "quota")
 			code, msg := journalQuotaExceededResponse(err)
 			return deny(newAPIFailure(429, code, msg, key))
 		}
