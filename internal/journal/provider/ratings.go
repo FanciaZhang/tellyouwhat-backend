@@ -22,7 +22,7 @@ const (
 	RatingOperation = "journal.organize.rating_photo"
 	RatingInput     = 4096
 	RatingOutput    = 2048
-	ratingVersion   = "journal-rating-photo-v6"
+	ratingVersion   = "journal-rating-photo-v7"
 )
 
 type RatingRequest struct {
@@ -93,7 +93,7 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 		required = append(required, key)
 	}
 	if len(req.Photos) > 0 {
-		prompt += "首要任务是逐盘检测。dishes列出所有可见的菜、甜点和饮品，最多32道。全桌合照也要逐盘框选，未被日记评价的也保留。忽略装饰、蘸料、空盘和残羹。不同品种分开；同名加点、同一道菜的不同角度和上菜先后只留最完整的一张。name优先用日记中与画面相符的全名，否则用中文通称。image从1开始，bbox紧贴单品，用左上和右下坐标[x1,y1,x2,y2]，宽高各1000。roomImage只填以店面或室内空间为主体的照片序号；餐桌合照不算，没有填0。"
+		prompt += "首要任务是逐盘检测。dishes列出所有可见的菜、甜点和饮品，最多32道。全桌合照也要逐盘框选，未被日记评价的也保留。忽略装饰、蘸料、空盘和残羹。不同品种分开；同名加点、同一道菜的不同角度和上菜先后只留最完整的一张。name沿用日记中对应的全名或简称，未写明时用最简中文通称。不要凭颜色或外观猜具体配料、口味或品种。image从1开始，bbox紧贴单品，用左上和右下坐标[x1,y1,x2,y2]，宽高各1000。roomImage只填以店面或室内空间为主体的照片序号；餐桌合照不算，没有填0。"
 		keys := []string{"name", "image", "bbox"}
 		if req.Excerpt != "" {
 			keys = append(keys, "score", "comment")
@@ -109,7 +109,7 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 		addList("dishes", "name", "score", "comment")
 	}
 	if req.Excerpt != "" {
-		prompt += "仅根据日记给每项写简短忠实的comment和score，注意反话。优先用作者本人给的星数，忽略平台分；没写就依语气估0至5分，步长0.5。未评价填空串和-1。"
+		prompt += "仅根据日记填写评价。comment尽量摘录作者对该项的简短原话，保留推测和转折语气，不重复菜名，不加解释，不把猜测写成事实。每句话只归给明确评价的对象；相邻提及不能推断搭配，不明确归属就略去。score注意反话。优先用作者本人给的星数，忽略平台分；没写就依语气估0至5分，步长0.5。未评价填空串和-1。"
 		data["excerpt"] = req.Excerpt
 		if len(req.Targets) > 0 {
 			prompt += "reviews单独填写已有评分项，按targets顺序从1编号，target与name对应。targets仅限制reviews。服务只看文字。"
@@ -123,7 +123,7 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 	body, err := json.Marshal(map[string]any{
 		"model": c.config.LiteModel, "store": false, "temperature": 0, "thinking": map[string]any{"type": "disabled"}, "max_output_tokens": RatingOutput,
 		"instructions": prompt, "input": []any{map[string]any{"role": "user", "content": content}},
-		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_rating_photo_v6", "strict": true, "schema": schema}},
+		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_rating_photo_v7", "strict": true, "schema": schema}},
 	})
 	if err != nil {
 		return nil, Result{}, err
