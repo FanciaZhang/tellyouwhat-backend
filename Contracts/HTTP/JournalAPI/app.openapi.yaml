@@ -599,7 +599,7 @@ components:
           type: array
           maxItems: 5
           items: {type: string, minLength: 4, maxLength: 819200}
-        excerpt: {type: string, maxLength: 2400}
+        excerpt: {type: string, description: "Only the first 10000 Unicode scalars of the journal text are used."}
         targets:
           type: array
           maxItems: 100

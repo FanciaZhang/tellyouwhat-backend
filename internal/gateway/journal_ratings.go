@@ -36,8 +36,20 @@ func validRatingPhoto(value string) bool {
 	return err == nil
 }
 
+// Bound the model input before estimating cost. Do not reject long entries.
+func ratingText(text string) string {
+	n := 0
+	for i := range text {
+		if n == 10_000 {
+			return text[:i]
+		}
+		n++
+	}
+	return text
+}
+
 func validRatingRequest(r api.RatingPhoto) bool {
-	if len(r.Photos) > 5 || len(r.Targets) > 100 || len([]rune(r.Excerpt)) > 2400 || len(r.Scene) > 32 || (r.Discover && (len(r.Photos) > 0 || (r.Scene != "dining" && r.Scene != "drinks"))) {
+	if len(r.Photos) > 5 || len(r.Targets) > 100 || len(r.Scene) > 32 || (r.Discover && (len(r.Photos) > 0 || (r.Scene != "dining" && r.Scene != "drinks"))) {
 		return false
 	}
 	for _, photo := range r.Photos {
@@ -93,7 +105,7 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	// Each attempt must pass quota and cost protection independently. A
 	// repaired or partially usable result never reaches the retry path.
 	identity := quota.Identity{DeviceID: p.DeviceID, TransactionID: owner, IP: s.ipResolver(gin.Request)}
-	input := model.RatingRequest{Photos: r.Body.Photos, Excerpt: r.Body.Excerpt, Targets: r.Body.Targets, Scene: r.Body.Scene, Discover: r.Body.Discover}
+	input := model.RatingRequest{Photos: r.Body.Photos, Excerpt: ratingText(r.Body.Excerpt), Targets: r.Body.Targets, Scene: r.Body.Scene, Discover: r.Body.Discover}
 	var rows []model.RatingItem
 	for attempt := 0; attempt < 2; attempt++ {
 		attemptID := key

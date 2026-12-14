@@ -26,6 +26,8 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 	}
 	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
 	body := `{"photos":["` + encoded + `"],"targets":[],"scene":"dining","excerpt":"","discover":false}`
+	prefix := strings.Repeat("游", 9999) + "⭐"
+	longBody := strings.Replace(body, `"excerpt":""`, `"excerpt":"`+prefix+`额外内容"`, 1)
 	cases := []struct {
 		label             string
 		entitled, consent bool
@@ -40,6 +42,7 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 		{"bad box", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[500,20,400,700]}]}`, 502},
 		{"null coordinate", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[null,20,400,700]}]}`, 502},
 		{"missing items", true, true, 100000, body, `{}`, 502},
+		{"long journal", true, true, 100000, longBody, `{"items":[]}`, 200},
 		{"no food", true, true, 100000, body, `{"items":[]}`, 200},
 		{"two dishes", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[50,20,400,700]},{"type":"food","name":"面","bbox":[500,20,900,700]}]}`, 200},
 		{"invalid then valid", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[1,2,700,900]}]}`, 200},
@@ -65,12 +68,19 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 					Model string
 					Input []struct {
 						Content []struct {
-							URL string `json:"image_url"`
+							URL  string `json:"image_url"`
+							Text string `json:"text"`
 						}
 					}
 				}
 				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != "journal-lite" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[0].URL != "data:image/jpeg;base64,"+encoded {
 					t.Error("unexpected Ark photo request")
+				}
+				if tc.label == "long journal" {
+					var data struct{ Excerpt string }
+					if json.Unmarshal([]byte(input.Input[0].Content[1].Text), &data) != nil || data.Excerpt != prefix {
+						t.Error("expected the first 10000 scalars in a single Ark request")
+					}
 				}
 				output := tc.result
 				if tc.label == "invalid then valid" && attempt == 1 {
