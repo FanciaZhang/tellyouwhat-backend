@@ -83,7 +83,7 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 	}
 	data := map[string]any{"scene": req.Scene}
 	if req.Excerpt != "" {
-		prompt += "仅凭日记对具体项目的感受填写简短忠实的comment和score，明确分数优先，否则按语气推断0到5星，步长0.5。没有评价用空串和-1，不能编造。已有项目按targets顺序从1编号，用review和对应target返回，纯文字项image=0,bbox=[]。图中菜品或环境直接附评，target=0。"
+		prompt += "读日记，逐项给出简短忠实的comment，每句评价必须给score。直接照用作者给的星数。没写星数也必须根据语气估分，0至5，步长0.5。例如特别热情4.5，清爽好吃4，有点咸2.5，很失望1。仅在正文未评价该项时填comment空串且score=-1。已有项目按targets顺序从1编号，用review和对应target返回，纯文字项image=0,bbox=[]。图中菜品或环境直接附评，target=0。最后检查所有非空comment的score均在0至5。"
 		if req.Discover {
 			prompt += "另列日记明确提及且评价的菜品为food，用原文菜名。"
 		} else if len(req.Photos) == 0 {

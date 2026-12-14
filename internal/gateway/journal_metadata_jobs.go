@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"github.com/tellyouwhat/backend/internal/journal/simulatortest"
+	"time"
 
 	"github.com/google/uuid"
 	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
@@ -108,6 +110,19 @@ func (s *Server) CreateJournalMetadataJob(ctx context.Context, r journalhttpapi.
 	}
 	if failure = s.operationsFailure(ctx, "journal.organize", id.String()); failure != nil {
 		return deny(failure)
+	}
+	// Signed development simulator identities intentionally have no App Attest
+	// row. The durable queue requires that foreign key. Finish in this request,
+	// retaining the same entitlement, consent, quota and provider checks.
+	if s.readAloudSimulatorAuthenticator != nil && s.app.BundleID == simulatortest.BundleID && simulatortest.IsKey(p.KeyID) && p.DeviceID == p.KeyID {
+		job := voice.OrganizationJob{ID: id.String(), Principal: p, IP: s.ipResolver(strictGinContext(ctx).Request), Metadata: true,
+			MetadataInput: &input, PostMetadata: input.PostOrganization, ExpiresAt: s.now().Add(24 * time.Hour)}
+		job.MetadataResult, job.State, job.Problem = s.executeMetadata(apiRequestContext(ctx), job)
+		output, failure := metadataJobResponse(job)
+		if failure != nil {
+			return deny(failure)
+		}
+		return journalhttpapi.CreateJournalMetadataJob202JSONResponse(output), nil
 	}
 	job, err := s.journalVoiceOrganizations.CreateMetadata(apiRequestContext(ctx), p, input, s.ipResolver(strictGinContext(ctx).Request))
 	if err != nil {
