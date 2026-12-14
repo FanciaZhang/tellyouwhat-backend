@@ -78,3 +78,22 @@ func TestDuplicateDishKeepsReviewAndTighterBox(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestRatingReviewCorrectsUniqueNamesAndSkipsAmbiguousIndices(t *testing.T) {
+	req := RatingRequest{Excerpt: "服务很好，环境很差。", Targets: []string{"环境", "服务", "卫生", "卫生"}}
+	rows, err := req.parse(`[{"type":"review","name":"服务","target":1,"score":4.5},{"type":"review","name":"环境","target":0,"score":0},{"type":"review","name":"卫生","target":1,"score":1},{"type":"review","name":"不相关","target":1,"score":2}]`)
+	if err != nil || len(rows) != 2 || rows[0].Target != 2 || *rows[0].Score != 4.5 || rows[1].Target != 1 || *rows[1].Score != 0 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestRatingBlankReviewsAreNotRetryableFailures(t *testing.T) {
+	req := RatingRequest{Excerpt: "去了泳池。", Targets: []string{"水质", "水温"}}
+	rows, err := req.parse(`[{"type":"review","name":"水质","target":1,"score":-1,"comment":""},{"type":"review","name":"水温","target":2,"score":"-1","comment":""}]`)
+	if err != nil || rows == nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	if _, err := req.parse(`[{"type":"review","name":"水质","target":1,"score":"oops","comment":""}]`); !errors.Is(err, ErrInvalidResult) {
+		t.Fatal(err)
+	}
+}

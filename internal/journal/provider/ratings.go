@@ -171,6 +171,25 @@ func (row ratingRow) item() (RatingItem, bool) {
 
 // The strict schema is the normal path. Tolerate a bare array, Markdown
 // fences and trailing commas without rewriting characters inside names.
+// Validate the model's 1-based position against the supplied label. A unique
+// exact label can recover an off-by-one index without rating a different row.
+func (req RatingRequest) reviewTarget(row ratingRow) int {
+	key := qualityName(row.Name)
+	if row.Target > 0 && row.Target <= len(req.Targets) && (key == "" || qualityName(req.Targets[row.Target-1]) == key) {
+		return row.Target
+	}
+	match := 0
+	for i, name := range req.Targets {
+		if qualityName(name) == key {
+			if match != 0 {
+				return 0
+			}
+			match = i + 1
+		}
+	}
+	return match
+}
+
 func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 	data := bytes.TrimSpace([]byte(text))
 	if bytes.HasPrefix(data, []byte("```")) && bytes.HasSuffix(data, []byte("```")) {
@@ -193,6 +212,7 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 	items := make([]RatingItem, 0, len(out.Items))
 	seen := map[string]int{}
 	boxes := map[[5]int]bool{}
+	unrated := 0
 	for _, raw := range out.Items {
 		var row ratingRow
 		if json.Unmarshal(raw, &row) != nil {
@@ -201,7 +221,11 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 		var item RatingItem
 		var key string
 		switch {
-		case row.Type == "review" && req.Excerpt != "" && row.Target > 0 && row.Target <= len(req.Targets):
+		case row.Type == "review" && req.Excerpt != "":
+			row.Target = req.reviewTarget(row)
+			if row.Target == 0 {
+				continue
+			}
 			item = RatingItem{Type: "review", Target: row.Target, Name: req.Targets[row.Target-1], Box: []int{}}
 			key = "review:" + strconv.Itoa(row.Target)
 		case req.Discover && row.Type == "food" && len(req.Photos) == 0:
@@ -229,10 +253,13 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 			}
 			boxes[box] = true
 		}
+		blankScore := false
 		if req.Excerpt != "" {
 			var number json.Number
 			if json.Unmarshal(row.Score, &number) == nil {
-				if value, err := number.Float64(); err == nil && value >= 0 && value <= 5 {
+				value, err := number.Float64()
+				blankScore = err == nil && value == -1
+				if err == nil && value >= 0 && value <= 5 {
 					score := float32(math.Round(value*2) / 2)
 					item.Score = &score
 				}
@@ -242,6 +269,11 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 			}
 		}
 		if item.Image == 0 && item.Score == nil && item.Comment == "" {
+			// -1 with an empty comment is the requested "no evaluation" sentinel.
+			// Returning an empty list here avoids a second paid attempt.
+			if blankScore && row.Comment == "" {
+				unrated++
+			}
 			continue
 		}
 		if key == "" {
@@ -263,7 +295,7 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 		seen[key] = len(items)
 		items = append(items, item)
 	}
-	if len(out.Items) > 0 && len(items) == 0 {
+	if len(out.Items) > unrated && len(items) == 0 {
 		return nil, ErrInvalidResult
 	}
 
