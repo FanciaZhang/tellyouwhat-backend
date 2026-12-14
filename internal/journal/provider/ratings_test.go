@@ -70,3 +70,11 @@ func TestGroupedGroundingAndIndependentReviews(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestDuplicateDishKeepsReviewAndTighterBox(t *testing.T) {
+	req := RatingRequest{Photos: []string{"one", "two"}, Excerpt: "鸡汤好喝"}
+	rows, err := req.parse(`[{"type":"food","image":1,"name":"鸡汤","bbox":[0,0,1000,1000]},{"type":"food","image":2,"name":"鸡汤","bbox":[20,30,890,900],"score":4,"comment":"好喝"}]`)
+	if err != nil || len(rows) != 1 || rows[0].Image != 2 || rows[0].Comment != "好喝" || *rows[0].Score != 4 {
+		t.Fatal(rows, err)
+	}
+}

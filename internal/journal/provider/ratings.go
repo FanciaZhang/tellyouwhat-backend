@@ -83,7 +83,7 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 	}
 	data := map[string]any{"scene": req.Scene}
 	if req.Excerpt != "" {
-		prompt += "读日记，逐项给出简短忠实的comment，每句评价必须给score。直接照用作者给的星数。没写星数也必须根据语气估分，0至5，步长0.5。例如特别热情4.5，清爽好吃4，有点咸2.5，很失望1。仅在正文未评价该项时填comment空串且score=-1。已有项目按targets顺序从1编号，用review和对应target返回，纯文字项image=0,bbox=[]。图中菜品或环境直接附评，target=0。最后检查所有非空comment的score均在0至5。"
+		prompt += "读日记，逐项给出简短忠实的comment，每句评价必须给score。直接照用作者给的星数。没写星数也必须根据语气估分，0至5，步长0.5。例如特别热情4.5，清爽好吃4，有点咸2.5，很失望1。仅在正文未评价该项时填comment空串且score=-1。已有项目按targets顺序从1编号，用review和对应target返回，纯文字项image=0,bbox=[]。图中菜品或环境直接附评，target=0。把原文和菜名逐项核对，尤其不要漏掉food的短评和星数。每道菜只给一个框，不能用整张桌面代替单道菜。"
 		if req.Discover {
 			prompt += "另列日记明确提及且评价的菜品为food，用原文菜名。"
 		} else if len(req.Photos) == 0 {
@@ -191,7 +191,7 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 		return nil, ErrInvalidResult
 	}
 	items := make([]RatingItem, 0, len(out.Items))
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	boxes := map[[5]int]bool{}
 	for _, raw := range out.Items {
 		var row ratingRow
@@ -247,10 +247,20 @@ func (req RatingRequest) parse(text string) ([]RatingItem, error) {
 		if key == "" {
 			key = item.Type + ":" + qualityName(item.Name)
 		}
-		if seen[key] {
+		if pos, duplicate := seen[key]; duplicate {
+			prior := &items[pos]
+			if prior.Score == nil {
+				prior.Score = item.Score
+			}
+			if prior.Comment == "" {
+				prior.Comment = item.Comment
+			}
+			if item.Type == "food" && item.Image != 0 && len(prior.Box) == 4 && prior.Box[2]-prior.Box[0] > 970 && prior.Box[3]-prior.Box[1] > 970 && (item.Box[2]-item.Box[0] < 970 || item.Box[3]-item.Box[1] < 970) {
+				prior.Image, prior.Box = item.Image, item.Box
+			}
 			continue
 		}
-		seen[key] = true
+		seen[key] = len(items)
 		items = append(items, item)
 	}
 	if len(out.Items) > 0 && len(items) == 0 {

@@ -128,3 +128,11 @@ func TestSimulatorMetadataUsesAuthorizedProviderWithoutAttestationRow(t *testing
 		}
 	}
 }
+
+func TestMetadataEmptyRelatedTagsRemainJSONArray(t *testing.T) {
+	response, err := journalOrganizeResponse(journalcontracts.OrganizeResponse{NewBookSuggestions: []journalcontracts.NewBookSuggestion{{Name: "餐饮"}}}, [16]byte{})
+	raw, _ := json.Marshal(response)
+	if err != nil || !strings.Contains(string(raw), "\"relatedTags\":[]") {
+		t.Fatal(string(raw), err)
+	}
+}

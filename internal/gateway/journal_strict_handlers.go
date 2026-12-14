@@ -196,7 +196,7 @@ func journalOrganizeResponse(response journalcontracts.OrganizeResponse, request
 	for _, suggestion := range response.NewBookSuggestions {
 		output.NewBookSuggestions = append(output.NewBookSuggestions, journalhttpapi.NewBookSuggestion{
 			Name: suggestion.Name, Description: suggestion.Description, Reason: suggestion.Reason,
-			RelatedTags: append([]string(nil), suggestion.RelatedTags...),
+			RelatedTags: append([]string{}, suggestion.RelatedTags...),
 		})
 	}
 	return output, nil
