@@ -361,6 +361,8 @@ func TestSimulatorPathAllowlist(t *testing.T) {
 	}{
 		{"POST", "/v1/privacy/consents", true}, {"POST", "/v1/journal/read-aloud/syntheses", true},
 		{"GET", "/v1/journal/read-aloud/allowance?purpose=preview", true}, {"GET", session, true}, {"DELETE", session, true}, {"GET", session + "/events?after=11520000", true},
+		{"POST", "/v1/journal/rating-items", true}, {"GET", "/v1/journal/rating-items", false},
+		{"POST", "/v1/journal/rating-items?debug=1", false},
 		{"POST", "/v1/journal/metadata-jobs", true}, {"POST", "/v1/journal/organize", false},
 		{"GET", "/v1/ai/quota", true}, {"DELETE", "/v1/privacy/data", false}, {"POST", "/v1/development/entitlement", false},
 		{"GET", session + "/events?after=1", false}, {"GET", session + "/events?after=11520002", false}, {"GET", session + "/events?after=02", false},
@@ -377,7 +379,7 @@ func TestSimulatorPathAllowlist(t *testing.T) {
 
 func TestVoiceIntegrationCapabilityIsExplicitAndCannotGrantPurchases(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/v1/ai/quota", "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs"} {
+	for _, path := range []string{"/v1/ai/quota", "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/rating-items"} {
 		method := "POST"
 		if path == "/v1/ai/quota" {
 			method = "GET"

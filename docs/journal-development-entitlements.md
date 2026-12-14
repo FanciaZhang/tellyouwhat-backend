@@ -21,7 +21,7 @@ a distinct subject from purchase accounting.
 
 Explicit simulator integration credentials use the existing signed, expiring
 registry and replay protection. A separately approved development grant is still
-required for voice and organizing; ordinary read-aloud credentials retain their
+required for voice, organizing and rating photo recognition; ordinary read-aloud credentials retain their
 narrow route allowlist. These requests use real providers, budgets and quotas,
 without creating an Apple attestation or purchase row.
 
