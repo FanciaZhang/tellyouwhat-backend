@@ -37,15 +37,15 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 		{"no consent", true, false, 100000, body, "", 403},
 		{"over quota", true, true, 1, body, "", 429},
 		{"not jpeg", true, true, 100000, `{"jpegBase64":"abcd"}`, "", 422},
-		{"bad box", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[500,20,400,700]}]}`, 502},
-		{"null coordinate", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[null,20,400,700]}]}`, 502},
+		{"bad box", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[500,20,400,700]}]}`, 502},
+		{"null coordinate", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[null,20,400,700]}]}`, 502},
 		{"missing items", true, true, 100000, body, `{}`, 502},
 		{"no food", true, true, 100000, body, `{"items":[]}`, 200},
-		{"two dishes", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[50,20,400,700]},{"name":"面","bbox":[500,20,900,700]}]}`, 200},
-		{"invalid then valid", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[1,2,700,900]}]}`, 200},
+		{"two dishes", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[50,20,400,700]},{"type":"food","name":"面","bbox":[500,20,900,700]}]}`, 200},
+		{"invalid then valid", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[1,2,700,900]}]}`, 200},
 		{"unavailable then valid", true, true, 100000, body, `{"items":[]}`, 200},
 		{"forbidden", true, true, 100000, body, "forbidden", 502},
-		{"room", true, true, 100000, body, `{"items":[{"name":"环境","bbox":[0,0,1000,1000]}]}`, 200},
+		{"room", true, true, 100000, body, `{"items":[{"type":"environment","name":"环境","bbox":[0,0,1000,1000]}]}`, 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {

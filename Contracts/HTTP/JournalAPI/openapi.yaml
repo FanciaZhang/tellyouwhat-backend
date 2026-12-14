@@ -1328,8 +1328,9 @@ components:
     RatingPhotoItem:
       type: object
       additionalProperties: false
-      required: [name, bbox]
+      required: [type, name, bbox]
       properties:
+        type: {type: string, enum: [food, environment]}
         name: {type: string, minLength: 1, maxLength: 48}
         bbox:
           type: array

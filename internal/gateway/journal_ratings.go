@@ -100,7 +100,7 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	}
 	items := make([]api.RatingPhotoItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, api.RatingPhotoItem{Name: row.Name, Bbox: row.Box})
+		items = append(items, api.RatingPhotoItem{Type: api.RatingPhotoItemType(row.Type), Name: row.Name, Bbox: row.Box})
 	}
 	return api.RecognizeJournalRatingItems200JSONResponse{Items: items}, nil
 }

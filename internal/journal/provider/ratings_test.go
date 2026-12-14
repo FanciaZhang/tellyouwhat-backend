@@ -10,17 +10,17 @@ import (
 
 func TestRatingRepairKeepsOnlyGroundedRows(t *testing.T) {
 	for _, raw := range []string{
-		`{"items":[{"name":" 茶,] ","bbox":[0,20,700,1000]}]}`,
-		`[{"name":"茶,]","bbox":["0","20",700.0,1000,]},]`,
-		"```json\n" + `{"items":[{"name":"茶,]","bbox":[0,20,700,1000]},],}` + "\n```",
-		`{"items":[null,{"name":"汤","bbox":[null,0,3,7]},{"name":"茶,]","bbox":[0,20,700,1000]},{"name":"茶","bbox":[0,20,700,1000]}]}`,
+		`{"items":[{"type":"food","name":" 茶,] ","bbox":[0,20,700,1000]}]}`,
+		`[{"type":"food","name":"茶,]","bbox":["0","20",700.0,1000,]},]`,
+		"```json\n" + `{"items":[{"type":"food","name":"茶,]","bbox":[0,20,700,1000]},],}` + "\n```",
+		`{"items":[null,{"type":"food","name":"汤","bbox":[null,0,3,7]},{"type":"food","name":"茶,]","bbox":[0,20,700,1000]},{"type":"food","name":"茶","bbox":[0,20,700,1000]}]}`,
 	} {
 		got, err := parseRatingItems(raw)
-		if err != nil || !reflect.DeepEqual(got, []RatingItem{{"茶,]", []int{0, 20, 700, 1000}}}) {
+		if err != nil || !reflect.DeepEqual(got, []RatingItem{{"food", "茶,]", []int{0, 20, 700, 1000}}}) {
 			t.Errorf("%q -> %v, %v", raw, got, err)
 		}
 	}
-	for _, raw := range []string{`null`, `{}`, `{"items":null}`, `{"items":[{"name":"汤","bbox":[false,0,3,7]}]}`, `[{"name":"汤","bbox":[0,0,0.9,1]}]`, `{"items":[`, `{"items":[{"name":"汤","bbox":[0,0,3,1001]}]}`} {
+	for _, raw := range []string{`null`, `{}`, `{"items":null}`, `{"items":[{"type":"food","name":"汤","bbox":[false,0,3,7]}]}`, `[{"type":"food","name":"汤","bbox":[0,0,0.9,1]}]`, `{"items":[`, `{"items":[{"type":"food","name":"汤","bbox":[0,0,3,1001]}]}`} {
 		if _, err := parseRatingItems(raw); !errors.Is(err, ErrInvalidResult) {
 			t.Errorf("accepted %q", raw)
 		}
@@ -44,8 +44,15 @@ func TestRetryRatingPolicy(t *testing.T) {
 }
 
 func TestRoomKeepsEntirePhoto(t *testing.T) {
-	got, err := parseRatingItems(`{"items":[{"name":"环境","bbox":[0,0,999,999]}]}`)
-	if err != nil || !reflect.DeepEqual(got, []RatingItem{{"环境", []int{0, 0, 1000, 1000}}}) {
+	got, err := parseRatingItems(`{"items":[{"type":"environment","name":"环境","bbox":[0,0,999,999]}]}`)
+	if err != nil || !reflect.DeepEqual(got, []RatingItem{{"environment", "环境", []int{0, 0, 1000, 1000}}}) {
 		t.Fatalf("room crop %v, %v", got, err)
+	}
+}
+
+func TestRatingDimensionComesFromTypeOnly(t *testing.T) {
+	rows, err := parseRatingItems(`[{"type":"environment","name":"餐厅内景","bbox":[1,1,997,998]},{"type":"service","name":"服务","bbox":[0,0,40,40]},{"type":"food","name":"环境","bbox":[4,4,30,30]}]`)
+	if err != nil || len(rows) != 2 || rows[0].Type != "environment" || rows[0].Name != "环境" || rows[1].Type != "food" {
+		t.Fatal(rows, err)
 	}
 }
