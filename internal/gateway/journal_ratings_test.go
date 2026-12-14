@@ -42,13 +42,24 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 		{"missing items", true, true, 100000, body, `{}`, 502},
 		{"no food", true, true, 100000, body, `{"items":[]}`, 200},
 		{"two dishes", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[50,20,400,700]},{"name":"面","bbox":[500,20,900,700]}]}`, 200},
+		{"invalid then valid", true, true, 100000, body, `{"items":[{"name":"汤","bbox":[1,2,700,900]}]}`, 200},
+		{"unavailable then valid", true, true, 100000, body, `{"items":[]}`, 200},
+		{"forbidden", true, true, 100000, body, "forbidden", 502},
 		{"room", true, true, 100000, body, `{"items":[{"name":"环境","bbox":[0,0,1000,1000]}]}`, 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
+				attempt := calls.Add(1)
+				if tc.label == "forbidden" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if attempt == 1 && tc.label == "unavailable then valid" {
+					w.WriteHeader(503)
+					return
+				}
 				var input struct {
 					Store *bool
 					Model string
@@ -61,7 +72,11 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != "journal-lite" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[0].URL != "data:image/jpeg;base64,"+encoded {
 					t.Error("unexpected Ark photo request")
 				}
-				fmt.Fprintf(w, `{"status":"completed","model":"journal-lite","usage":{"input_tokens":331,"output_tokens":45},"output":[{"content":[{"type":"output_text","text":%q}]}]}`, tc.result)
+				output := tc.result
+				if tc.label == "invalid then valid" && attempt == 1 {
+					output = "bad json"
+				}
+				fmt.Fprintf(w, `{"status":"completed","model":"journal-lite","usage":{"input_tokens":331,"output_tokens":45},"output":[{"content":[{"type":"output_text","text":%q}]}]}`, output)
 			}))
 			defer upstream.Close()
 			limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: tc.dailyTokens, MonthlyTokensPerTransaction: 200000})
@@ -71,6 +86,9 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 			var wantCalls int32
 			if tc.result != "" {
 				wantCalls = 1
+			}
+			if (tc.status == 502 && tc.label != "forbidden") || strings.Contains(tc.label, "then valid") {
+				wantCalls = 2
 			}
 			if res.Code != tc.status || calls.Load() != wantCalls || res.Header().Get("Cache-Control") != "no-store" || strings.Contains(res.Body.String(), encoded) {
 				t.Fatalf("status=%v calls=%d body=%s", res.Code, calls.Load(), res.Body.String())

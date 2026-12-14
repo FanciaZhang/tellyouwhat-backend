@@ -215,6 +215,10 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 	return PreparedOrganize{Body: encoded, Parameters: parameters, Version: version}, aliases, nil
 }
 
+type providerStatus int
+
+func (s providerStatus) Error() string { return fmt.Sprintf("provider status %d", int(s)) }
+
 func (c *Client) respond(ctx context.Context, encoded []byte, version string) (Result, error) {
 	url := strings.TrimRight(c.config.BaseURL, "/") + "/responses"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
@@ -236,7 +240,7 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 		return Result{}, errors.New("provider response too large")
 	}
 	if resp.StatusCode/100 != 2 {
-		return Result{}, fmt.Errorf("provider status %d", resp.StatusCode)
+		return Result{}, providerStatus(resp.StatusCode)
 	}
 	var envelope struct {
 		Status string `json:"status"`
@@ -273,6 +277,9 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 	}
 	metered.OutputText = text
 	if text == "" {
+		if version == ratingVersion {
+			return metered, ErrInvalidResult
+		}
 		return metered, errors.New("provider returned no output_text")
 	}
 	return metered, nil

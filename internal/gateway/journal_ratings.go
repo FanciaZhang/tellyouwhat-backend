@@ -70,40 +70,68 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	if owner == "" {
 		owner = p.KeyID
 	}
-	const reserve = model.RatingInput + model.RatingOutput
-	const op = contracts.Operation(model.RatingOperation)
-	request := apiRequestContext(ctx)
-	lease, err := s.quota.Acquire(request, quota.Identity{DeviceID: p.DeviceID, TransactionID: owner, IP: s.ipResolver(gin.Request)}, op, reserve, "", s.now())
-	if err != nil {
-		if errors.Is(err, quota.ErrExceeded) {
-			s.recordOperationRejection(ctx, model.RatingOperation, "quota")
-			code, msg := journalQuotaExceededResponse(err)
-			return deny(newAPIFailure(429, code, msg, key))
+	request, cancel := context.WithTimeout(apiRequestContext(ctx), 45*time.Second)
+	defer cancel()
+	// Each attempt must pass quota and cost protection independently. A
+	// repaired or partially usable result never reaches the retry path.
+	identity := quota.Identity{DeviceID: p.DeviceID, TransactionID: owner, IP: s.ipResolver(gin.Request)}
+	var rows []model.RatingItem
+	for attempt := 0; attempt < 2; attempt++ {
+		attemptID := key
+		if attempt > 0 {
+			select {
+			case <-request.Done():
+				return deny(newAPIFailure(502, "upstream_error", "rating recognition failed", key))
+			case <-time.After(500 * time.Millisecond):
+			}
+			attemptID = uuid.NewString()
 		}
-		return deny(newAPIFailure(503, "quota_unavailable", "quota service unavailable", key))
-	}
-	rows, result, err := s.journalRatings.RatingItems(costcontrol.WithAccess(request, p.KeyID, true), r.Body.JpegBase64)
-	if errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		lease.Release(0)
-		return deny(newAPIFailure(503, "ai_paused", "service protection active", key))
-	}
-	tokens, known := result.KnownTokenTotal()
-	if known {
-		settlement, cancel := context.WithTimeout(context.WithoutCancel(request), 2*time.Second)
-		defer cancel()
-		if s.usage.Record(settlement, usage.Record{RequestID: key, KeyID: p.KeyID, DeviceID: p.DeviceID, TransactionID: owner, Operation: op, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, OccurredAt: s.now()}) != nil {
-			tokens = reserve
+		var err error
+		rows, f, err = s.ratingAttempt(request, identity, p.KeyID, key, attemptID, r.Body.JpegBase64)
+		if f != nil {
+			return deny(f)
 		}
-	} else {
-		tokens = reserve
-	}
-	lease.Release(tokens)
-	if err != nil {
-		return deny(newAPIFailure(502, "upstream_error", "rating recognition failed", key))
+		if err == nil {
+			break
+		}
+		if attempt != 0 || !model.RetryRating(err) {
+			return deny(newAPIFailure(502, "upstream_error", "rating recognition failed", key))
+		}
 	}
 	items := make([]api.RatingPhotoItem, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, api.RatingPhotoItem{Name: row.Name, Bbox: row.Box})
 	}
 	return api.RecognizeJournalRatingItems200JSONResponse{Items: items}, nil
+}
+
+func (s *Server) ratingAttempt(request context.Context, identity quota.Identity, keyID, key, attemptID, jpeg string) ([]model.RatingItem, *apiFailure, error) {
+	const reserve = model.RatingInput + model.RatingOutput
+	const op = contracts.Operation(model.RatingOperation)
+	lease, err := s.quota.Acquire(request, identity, op, reserve, "", s.now())
+	if err != nil {
+		if errors.Is(err, quota.ErrExceeded) {
+			s.recordOperationRejection(request, model.RatingOperation, "quota")
+			code, msg := journalQuotaExceededResponse(err)
+			return nil, newAPIFailure(429, code, msg, key), nil
+		}
+		return nil, newAPIFailure(503, "quota_unavailable", "quota service unavailable", key), nil
+	}
+	rows, result, err := s.journalRatings.RatingItems(costcontrol.WithAccess(request, keyID, true), jpeg)
+	if errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrBudgetExceeded) {
+		lease.Release(0)
+		return nil, newAPIFailure(503, "ai_paused", "service protection active", key), nil
+	}
+	tokens, known := result.KnownTokenTotal()
+	if known {
+		settlement, cancel := context.WithTimeout(context.WithoutCancel(request), 2*time.Second)
+		defer cancel()
+		if s.usage.Record(settlement, usage.Record{RequestID: attemptID, KeyID: keyID, DeviceID: identity.DeviceID, TransactionID: identity.TransactionID, Operation: op, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, OccurredAt: s.now()}) != nil {
+			tokens = reserve
+		}
+	} else {
+		tokens = reserve
+	}
+	lease.Release(tokens)
+	return rows, nil, err
 }
