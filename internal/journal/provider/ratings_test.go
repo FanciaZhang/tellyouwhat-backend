@@ -154,3 +154,26 @@ func TestRatingLongUnicodeReviewRetainsFirst240Characters(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestRatingAvoidsBorrowingAnotherDishInSameEntry(t *testing.T) {
+	req := RatingRequest{Photos: []string{"one"}, Excerpt: "馄饨太咸，葱油拌面很香。"}
+	got, err := req.parse(`{"dishes":[
+ {"name":"馄饨","writtenName":"葱油拌面","image":1,"bbox":[5,5,415,500],"comment":"很香","score":4.5},
+ {"name":"拌面","writtenName":"葱油拌面","image":1,"bbox":[500,5,995,500],"comment":"很香","score":4.5}
+ ]}`)
+	if err != nil || len(got) != 2 || got[0].Name != "馄饨" || got[0].Score != nil || got[0].Comment != "" ||
+		got[1].Name != "葱油拌面" || got[1].Comment != "很香" || got[1].Score == nil || *got[1].Score != 4.5 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestRatingUnmatchedPhotoRequiresAnchoredOriginalQuote(t *testing.T) {
+	req := RatingRequest{Photos: []string{"one"}, Excerpt: "馄饨太咸，拌面很香。"}
+	got, err := req.parse(`{"dishes":[
+ {"name":"馄饨","writtenName":"","image":1,"bbox":[5,5,415,500],"comment":"馄饨太咸","score":2},
+ {"name":"拌面","writtenName":"","image":1,"bbox":[500,5,995,500],"comment":"拌面太咸","score":2}
+ ]}`)
+	if err != nil || len(got) != 2 || got[0].Score == nil || got[0].Comment != "馄饨太咸" || got[1].Score != nil || got[1].Comment != "" {
+		t.Fatal(got, err)
+	}
+}
