@@ -97,3 +97,11 @@ func TestRatingBlankReviewsAreNotRetryableFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRatingDetectsDishesIndependentlyOfReviewTargets(t *testing.T) {
+	req := RatingRequest{Photos: []string{"jpeg", "room"}, Excerpt: "水饺皮厚，馄饨不错。", Targets: []string{"环境", "服务"}}
+	got, err := req.parse(`{"dishes":[{"name":"水饺","image":1,"bbox":[10,20,400,600],"score":2,"comment":"皮厚"},{"name":"馄饨","image":1,"bbox":[510,20,900,600],"score":4,"comment":"不错"}],"roomImage":2,"reviews":[{"name":"服务","target":2,"score":3,"comment":"一般"}]}`)
+	if err != nil || len(got) != 4 || got[0].Type != "environment" || got[0].Image != 2 || got[1].Name != "水饺" || got[2].Name != "馄饨" || got[3].Target != 2 {
+		t.Fatal(got, err)
+	}
+}
