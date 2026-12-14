@@ -42,3 +42,10 @@ func TestRetryRatingPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomKeepsEntirePhoto(t *testing.T) {
+	got, err := parseRatingItems(`{"items":[{"name":"环境","bbox":[0,0,999,999]}]}`)
+	if err != nil || !reflect.DeepEqual(got, []RatingItem{{"环境", []int{0, 0, 1000, 1000}}}) {
+		t.Fatalf("room crop %v, %v", got, err)
+	}
+}
