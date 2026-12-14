@@ -20,9 +20,13 @@ illustrations and read-aloud use this same decision; development read-aloud uses
 a distinct subject from purchase accounting.
 
 Explicit simulator integration credentials use the existing signed, expiring
-registry and replay protection. A separately approved development grant is still
-required for voice, organizing and rating photo recognition; ordinary read-aloud credentials retain their
-narrow route allowlist. These requests use real providers, budgets and quotas,
+registry and replay protection. Voice, organizing and rating photo recognition also require
+a separate server-side grant. Ordinary read-aloud credentials retain their
+narrow route allowlist. Standing operator approval covers routine tests and
+reasonable retries within its scope. Reuse a valid credential during the run
+and issue a new one when needed without prompting for each request. The
+simulator registry permits a lifetime of up to 24 hours. Each request is
+signed separately. This test identity never supplies Apple App Attest proof. These requests use real providers, budgets and quotas,
 without creating an Apple attestation or purchase row.
 
 Journal cloud AI consent is one all-or-nothing decision dated 2026-11-03. Every
@@ -40,8 +44,8 @@ to that one current choice; it does not create voice/illustration route grants o
 paid entitlements. The row expires with the credential and restart cannot recreate
 withdrawn consent. Real Apple identities retain their normal transactional,
 three-row privacy repository. No schema change, fake Apple key or purchase is
-needed. Text organizing retains its durable, expiring nonce store; media-bearing
-requests remain denied for constrained simulator credentials.
+needed. Text organizing retains its durable, expiring nonce store. Only the
+specifically allowed media routes can use a simulator credential with a grant.
 Simulator private keys are never
 compiled into device or Release builds. The test producer removes its credential
 and grant when verification ends; expiry and the registry's fixed size cap bound
