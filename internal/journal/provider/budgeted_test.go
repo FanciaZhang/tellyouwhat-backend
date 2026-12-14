@@ -71,7 +71,7 @@ func TestBudgetedOrganizerReservesBeforeCallAndSettlesMeteredFailure(t *testing.
 
 type ratingStub struct{ organizerStub }
 
-func (stub *ratingStub) RatingItems(context.Context, string) ([]RatingItem, Result, error) {
+func (stub *ratingStub) RatingItems(context.Context, RatingRequest) ([]RatingItem, Result, error) {
 	stub.calls++
 	return nil, stub.result, stub.err
 }
@@ -87,7 +87,7 @@ func TestRatingPhotoReservesBeforeSendingAndSettlesInvalidResults(t *testing.T) 
 	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1_000_000_000, OutputNanosPerMillionTokens: 2_000_000_000}
 	next := &ratingStub{organizerStub{result: Result{InputTokens: 331, OutputTokens: 45}, err: ErrInvalidResult}}
 	client := NewBudgetedClient(next, controller, "journal", price)
-	if _, _, err := client.RatingItems(context.Background(), "fixture"); !errors.Is(err, ErrInvalidResult) {
+	if _, _, err := client.RatingItems(context.Background(), RatingRequest{Photos: []string{"fixture"}}); !errors.Is(err, ErrInvalidResult) {
 		t.Fatalf("invalid model result: %v", err)
 	}
 	reserved, _ := price.Cost(RatingInput, RatingOutput)
@@ -97,7 +97,7 @@ func TestRatingPhotoReservesBeforeSendingAndSettlesInvalidResults(t *testing.T) 
 		t.Fatalf("wrong rating settlement: calls=%d actual=%d", next.calls, store.actual)
 	}
 	store.deny = costcontrol.ErrBudgetExceeded
-	if _, _, err := client.RatingItems(context.Background(), "fixture"); !errors.Is(err, costcontrol.ErrBudgetExceeded) || next.calls != 1 {
+	if _, _, err := client.RatingItems(context.Background(), RatingRequest{Photos: []string{"fixture"}}); !errors.Is(err, costcontrol.ErrBudgetExceeded) || next.calls != 1 {
 		t.Fatalf("budget rejection: %v calls=%d", err, next.calls)
 	}
 }

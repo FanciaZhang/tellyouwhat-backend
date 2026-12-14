@@ -1313,9 +1313,19 @@ components:
     RatingPhoto:
       type: object
       additionalProperties: false
-      required: [jpegBase64]
+      required: [photos, excerpt, targets, scene, discover]
       properties:
-        jpegBase64: {type: string, minLength: 4, maxLength: 819200}
+        photos:
+          type: array
+          maxItems: 5
+          items: {type: string, minLength: 4, maxLength: 819200}
+        excerpt: {type: string, maxLength: 2400}
+        targets:
+          type: array
+          maxItems: 100
+          items: {type: string, minLength: 1, maxLength: 80}
+        scene: {type: string, maxLength: 32}
+        discover: {type: boolean, description: Allow dish names from the text for a new suggested dining table.}
     RatingPhotoResult:
       type: object
       additionalProperties: false
@@ -1323,19 +1333,23 @@ components:
       properties:
         items:
           type: array
-          maxItems: 32
+          maxItems: 132
           items: {$ref: '#/components/schemas/RatingPhotoItem'}
     RatingPhotoItem:
       type: object
       additionalProperties: false
       required: [type, name, bbox]
       properties:
-        type: {type: string, enum: [food, environment]}
+        type: {type: string, enum: [food, environment, review]}
         name: {type: string, minLength: 1, maxLength: 48}
+        image: {type: integer, minimum: 1, maximum: 5, description: One-based photo number for a visual item.}
+        target: {type: integer, minimum: 1, maximum: 100, description: One-based target number for a review.}
+        score: {type: number, minimum: 0, maximum: 5}
+        comment: {type: string, maxLength: 240}
         bbox:
           type: array
           description: Left, top, right, bottom in upright image coordinates scaled to 0…1000.
-          minItems: 4
+          minItems: 0
           maxItems: 4
           items: {type: integer, minimum: 0, maximum: 1000}
     VoiceOrganizationRequest:
@@ -1598,6 +1612,7 @@ components:
         - newBookSuggestions
         - quota
       properties:
+        ratingTemplate: {type: string, maxLength: 32}
         requestID:
           type: string
           format: uuid

@@ -239,8 +239,10 @@ func requestBodyLimit(method, path string) int64 {
 		return 64 << 10
 	case "POST /v1/ai/requests", "POST /v1/ai/streams", "POST /v1/ai/job-capabilities", "POST /v1/ai/jobs":
 		return contracts.DefaultBodyLimit
-	case "POST /v1/journal/metadata-jobs", "POST /v1/journal/rating-items":
+	case "POST /v1/journal/metadata-jobs":
 		return journalcontracts.MaxBodyBytes
+	case "POST /v1/journal/rating-items":
+		return 5 << 20
 	default:
 		if method == http.MethodPost && strings.HasPrefix(path, "/v1/journal/illustrations/") && strings.HasSuffix(path, "/cancel") {
 			return 1024

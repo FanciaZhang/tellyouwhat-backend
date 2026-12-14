@@ -25,7 +25,7 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
-	body := `{"jpegBase64":"` + encoded + `"}`
+	body := `{"photos":["` + encoded + `"],"targets":[],"scene":"dining","excerpt":"","discover":false}`
 	cases := []struct {
 		label             string
 		entitled, consent bool
@@ -36,7 +36,7 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 		{"no subscription", false, true, 100000, body, "", 403},
 		{"no consent", true, false, 100000, body, "", 403},
 		{"over quota", true, true, 1, body, "", 429},
-		{"not jpeg", true, true, 100000, `{"jpegBase64":"abcd"}`, "", 422},
+		{"not jpeg", true, true, 100000, `{"photos":["abcd"],"targets":[],"scene":"dining","excerpt":"","discover":false}`, "", 422},
 		{"bad box", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[500,20,400,700]}]}`, 502},
 		{"null coordinate", true, true, 100000, body, `{"items":[{"type":"food","name":"汤","bbox":[null,20,400,700]}]}`, 502},
 		{"missing items", true, true, 100000, body, `{}`, 502},

@@ -157,7 +157,7 @@ func TestProviderReturnsCuratedCompatibleOutputAndKeepsUsage(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if payload["instructions"] != promptconfig.OrganizePrompt+"\n\n"+promptconfig.TagSelectionPrompt {
+		if payload["instructions"] != promptconfig.OrganizePrompt+"\n\n"+promptconfig.TagSelectionPrompt+ratingTemplatePrompt {
 			t.Error("provider did not receive the quality instructions")
 		}
 		schema := payload["text"].(map[string]any)["format"].(map[string]any)["schema"].(map[string]any)
@@ -192,5 +192,17 @@ func TestProviderReturnsCuratedCompatibleOutputAndKeepsUsage(t *testing.T) {
 	encoded, _ := json.Marshal(curateOrganization(contracts.OrganizeRequest{}, contracts.ModelResult{}))
 	if strings.Contains(string(encoded), "\"tags\":null") || strings.Contains(string(encoded), "\"existingBookRecommendations\":null") || strings.Contains(string(encoded), "\"newBookSuggestions\":null") {
 		t.Fatalf("empty results must remain JSON arrays for the App decoder: %s", encoded)
+	}
+}
+
+func TestRatingSuggestionIsOptionalAndCannotInvalidateOrganization(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{{"\"swimming\"", "swimming"}, {"\"unknown\"", ""}, {"{}", ""}, {"null", ""}} {
+		var result contracts.ModelResult
+		if err := json.Unmarshal([]byte("{\"ratingTemplate\":"+tc.raw+"}"), &result); err != nil {
+			t.Fatal(err)
+		}
+		if got := curateOrganization(contracts.OrganizeRequest{}, result); string(got.RatingTemplate) != tc.want {
+			t.Fatal(got)
+		}
 	}
 }

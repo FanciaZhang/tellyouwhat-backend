@@ -32,7 +32,7 @@ func TestConfiguredOrganizeMatchesPreviewAndRecordsActualModel(t *testing.T) {
 		if !reflect.DeepEqual(want, got) {
 			t.Error("production and preview requests differ")
 		}
-		if got["instructions"] != policy.Journal.Organize.Prompt+"\n\n"+promptconfig.TagSelectionPrompt {
+		if got["instructions"] != policy.Journal.Organize.Prompt+"\n\n"+promptconfig.TagSelectionPrompt+ratingTemplatePrompt {
 			t.Error("the configured prompt or shared tag rules are missing")
 		}
 		if got["model"] != "selected-lite" || got["temperature"] != temperature || got["max_output_tokens"] != float64(2048) {

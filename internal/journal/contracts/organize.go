@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -104,6 +105,7 @@ type OrganizeResponse struct {
 	AnalysisVersion             string                       `json:"analysisVersion"`
 	Tags                        []Tag                        `json:"tags"`
 	ExistingBookRecommendations []ExistingBookRecommendation `json:"existingBookRecommendations"`
+	RatingTemplate              RatingTemplate               `json:"ratingTemplate,omitempty"`
 	NewBookSuggestions          []NewBookSuggestion          `json:"newBookSuggestions"`
 	Quota                       Quota                        `json:"quota"`
 }
@@ -240,11 +242,27 @@ func validExplanation(value string) bool {
 	return strings.TrimSpace(value) == value && value != "" && utf8.RuneCountInString(value) <= MaxReasonRunes
 }
 
+type RatingTemplate string
+
+// This advisory field must never invalidate usable tags or book recommendations.
+func (t *RatingTemplate) UnmarshalJSON(raw []byte) error {
+	*t = ""
+	var id string
+	if json.Unmarshal(raw, &id) == nil {
+		switch id {
+		case "dining", "drinks", "stay", "shopping", "massage", "fitness", "care", "beauty", "birth", "travel", "fun", "transport", "swimming", "weight":
+			*t = RatingTemplate(id)
+		}
+	}
+	return nil
+}
+
 type ModelResult struct {
 	SuggestedTitle              *string                      `json:"title,omitempty"`
 	IllustrationSuggestions     IllustrationSuggestions      `json:"illustrationSuggestions,omitempty"`
 	Tags                        []Tag                        `json:"tags"`
 	ExistingBookRecommendations []ExistingBookRecommendation `json:"existingBookRecommendations"`
+	RatingTemplate              RatingTemplate               `json:"ratingTemplate,omitempty"`
 	NewBookSuggestions          []NewBookSuggestion          `json:"newBookSuggestions"`
 }
 

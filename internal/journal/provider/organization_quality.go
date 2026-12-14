@@ -17,6 +17,8 @@ const MaxOrganizationTags = 5
 func organizationSchema() map[string]any {
 	schema := contracts.ResponseSchema()
 	properties := schema["properties"].(map[string]any)
+	schema["required"] = append(schema["required"].([]string), "ratingTemplate")
+	properties["ratingTemplate"] = map[string]any{"type": "string"}
 	properties["tags"].(map[string]any)["maxItems"] = MaxOrganizationTags
 	suggestions := properties["newBookSuggestions"].(map[string]any)
 	suggestions["maxItems"] = 1
@@ -104,6 +106,7 @@ func curateOrganization(request contracts.OrganizeRequest, result contracts.Mode
 	curated := contracts.ModelResult{
 		Tags:                        CurateOrganizationTags(request, result.Tags),
 		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{},
+		RatingTemplate:              result.RatingTemplate,
 		NewBookSuggestions:          []contracts.NewBookSuggestion{},
 		IllustrationSuggestions:     result.IllustrationSuggestions,
 	}

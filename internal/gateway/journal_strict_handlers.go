@@ -119,6 +119,7 @@ func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontr
 		AnalysisVersion:             analysisVersion,
 		Tags:                        result.Value.Tags,
 		ExistingBookRecommendations: result.Value.ExistingBookRecommendations,
+		RatingTemplate:              result.Value.RatingTemplate,
 		NewBookSuggestions:          result.Value.NewBookSuggestions,
 		SuggestedTitle:              result.Value.SuggestedTitle,
 		IllustrationSuggestions:     result.Value.IllustrationSuggestions,
@@ -175,6 +176,10 @@ func journalOrganizeResponse(response journalcontracts.OrganizeResponse, request
 			MonthlyTokensRemaining: response.Quota.MonthlyTokensRemaining,
 			Available:              response.Quota.Available,
 		},
+	}
+	if response.RatingTemplate != "" {
+		id := string(response.RatingTemplate)
+		output.RatingTemplate = &id
 	}
 	for _, tag := range response.Tags {
 		output.Tags = append(output.Tags, journalhttpapi.Tag{Name: tag.Name, Type: journalhttpapi.TagType(tag.Type)})

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image/jpeg"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,23 @@ func validRatingPhoto(value string) bool {
 	}
 	_, err = jpeg.Decode(bytes.NewReader(data))
 	return err == nil
+}
+
+func validRatingRequest(r api.RatingPhoto) bool {
+	if len(r.Photos) > 5 || len(r.Targets) > 100 || len([]rune(r.Excerpt)) > 2400 || len(r.Scene) > 32 || (r.Discover && (len(r.Photos) > 0 || (r.Scene != "dining" && r.Scene != "drinks"))) {
+		return false
+	}
+	for _, photo := range r.Photos {
+		if !validRatingPhoto(photo) {
+			return false
+		}
+	}
+	for _, target := range r.Targets {
+		if strings.TrimSpace(target) == "" || len([]rune(target)) > 80 {
+			return false
+		}
+	}
+	return len(r.Photos) > 0 || (strings.TrimSpace(r.Excerpt) != "" && (len(r.Targets) > 0 || r.Discover))
 }
 
 func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.RecognizeJournalRatingItemsRequestObject) (api.RecognizeJournalRatingItemsResponseObject, error) {
@@ -63,7 +81,7 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	if f = s.operationsFailure(ctx, model.RatingOperation, key); f != nil {
 		return deny(f)
 	}
-	if id == uuid.Nil || r.Body == nil || !validRatingPhoto(r.Body.JpegBase64) {
+	if id == uuid.Nil || r.Body == nil || !validRatingRequest(*r.Body) {
 		return deny(newAPIFailure(422, "contract_violation", "invalid rating photo", key))
 	}
 	owner := p.TransactionID
@@ -75,6 +93,7 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	// Each attempt must pass quota and cost protection independently. A
 	// repaired or partially usable result never reaches the retry path.
 	identity := quota.Identity{DeviceID: p.DeviceID, TransactionID: owner, IP: s.ipResolver(gin.Request)}
+	input := model.RatingRequest{Photos: r.Body.Photos, Excerpt: r.Body.Excerpt, Targets: r.Body.Targets, Scene: r.Body.Scene, Discover: r.Body.Discover}
 	var rows []model.RatingItem
 	for attempt := 0; attempt < 2; attempt++ {
 		attemptID := key
@@ -87,12 +106,16 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 			attemptID = uuid.NewString()
 		}
 		var err error
-		rows, f, err = s.ratingAttempt(request, identity, p.KeyID, key, attemptID, r.Body.JpegBase64)
+		rows, f, err = s.ratingAttempt(request, identity, p.KeyID, key, attemptID, input)
 		if f != nil {
 			return deny(f)
 		}
 		if err == nil {
 			break
+		}
+		// Let the caller salvage a smaller batch, without billing the full group twice.
+		if len(input.Photos) > 1 && errors.Is(err, model.ErrInvalidResult) {
+			return deny(newAPIFailure(502, "invalid_rating_group", "invalid rating group", key))
 		}
 		if attempt != 0 || !model.RetryRating(err) {
 			return deny(newAPIFailure(502, "upstream_error", "rating recognition failed", key))
@@ -100,13 +123,23 @@ func (s *Server) RecognizeJournalRatingItems(ctx context.Context, r api.Recogniz
 	}
 	items := make([]api.RatingPhotoItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, api.RatingPhotoItem{Type: api.RatingPhotoItemType(row.Type), Name: row.Name, Bbox: row.Box})
+		item := api.RatingPhotoItem{Type: api.RatingPhotoItemType(row.Type), Name: row.Name, Bbox: row.Box, Score: row.Score}
+		if row.Image > 0 {
+			item.Image = &row.Image
+		}
+		if row.Target > 0 {
+			item.Target = &row.Target
+		}
+		if row.Comment != "" {
+			item.Comment = &row.Comment
+		}
+		items = append(items, item)
 	}
 	return api.RecognizeJournalRatingItems200JSONResponse{Items: items}, nil
 }
 
-func (s *Server) ratingAttempt(request context.Context, identity quota.Identity, keyID, key, attemptID, jpeg string) ([]model.RatingItem, *apiFailure, error) {
-	const reserve = model.RatingInput + model.RatingOutput
+func (s *Server) ratingAttempt(request context.Context, identity quota.Identity, keyID, key, attemptID string, input model.RatingRequest) ([]model.RatingItem, *apiFailure, error) {
+	reserve := input.InputBudget() + model.RatingOutput
 	const op = contracts.Operation(model.RatingOperation)
 	lease, err := s.quota.Acquire(request, identity, op, reserve, "", s.now())
 	if err != nil {
@@ -117,7 +150,7 @@ func (s *Server) ratingAttempt(request context.Context, identity quota.Identity,
 		}
 		return nil, newAPIFailure(503, "quota_unavailable", "quota service unavailable", key), nil
 	}
-	rows, result, err := s.journalRatings.RatingItems(costcontrol.WithAccess(request, keyID, true), jpeg)
+	rows, result, err := s.journalRatings.RatingItems(costcontrol.WithAccess(request, keyID, true), input)
 	if errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrBudgetExceeded) {
 		lease.Release(0)
 		return nil, newAPIFailure(503, "ai_paused", "service protection active", key), nil
