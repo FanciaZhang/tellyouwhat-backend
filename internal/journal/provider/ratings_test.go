@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -131,5 +132,25 @@ func TestRatingExplicitlyUnmatchedPhotoHasNoBorrowedReview(t *testing.T) {
 	rows, err := req.parse(`{"dishes":[{"name":"甜点","writtenName":"","image":1,"bbox":[5,4,385,300],"comment":"太辣了","score":1}],"roomImage":0}`)
 	if err != nil || len(rows) != 1 || rows[0].Name != "甜点" || len(rows[0].Box) != 4 || rows[0].Score != nil || rows[0].Comment != "" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestRatingCoverAndReviewAreIndependent(t *testing.T) {
+	req := RatingRequest{Photos: []string{"partial", "full", "far"}, Excerpt: "卷饼很好，给4星"}
+	got, err := req.parse(`{"roomImage":"bad","dishes":[
+ {"name":"卷饼","image":1,"bbox":[10,20,1000,905],"comment":"很好","score":4},
+ {"name":"卷饼","image":2,"bbox":[150,200,540,600]},
+ {"name":"卷饼","image":3,"bbox":[150,200,355,485]}
+ ]}`)
+	if err != nil || len(got) != 1 || got[0].Image != 2 || got[0].Comment != "很好" || got[0].Score == nil || *got[0].Score != 4 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestRatingLongUnicodeReviewRetainsFirst240Characters(t *testing.T) {
+	text := strings.Repeat("🍜", 241)
+	got, err := (RatingRequest{Excerpt: text, Targets: []string{"口味"}}).parse(`{"reviews":[{"target":1,"score":0,"comment":"` + text + `"}]}`)
+	if err != nil || len(got) != 1 || got[0].Comment != strings.Repeat("🍜", 240) || got[0].Score == nil || *got[0].Score != 0 {
+		t.Fatal(got, err)
 	}
 }
