@@ -62,66 +62,11 @@ func (c *Client) Organize(ctx context.Context, request contracts.OrganizeRequest
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(prepared.Parameters.TimeoutSeconds)*time.Second)
 	defer cancel()
-	encoded := prepared.Body
-	url := strings.TrimRight(c.config.BaseURL, "/") + "/responses"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
+	metered, err := c.respond(ctx, prepared.Body, prepared.Version)
 	if err != nil {
-		return Result{}, err
+		return metered, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Result{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, contracts.MaxBodyBytes+1))
-	if err != nil {
-		return Result{}, err
-	}
-	if len(body) > contracts.MaxBodyBytes {
-		return Result{}, errors.New("provider response too large")
-	}
-	if resp.StatusCode/100 != 2 {
-		return Result{}, fmt.Errorf("provider status %d", resp.StatusCode)
-	}
-	var envelope struct {
-		Status string `json:"status"`
-		Model  string `json:"model"`
-		Output []struct {
-			Type    string                        `json:"type"`
-			Content []struct{ Type, Text string } `json:"content"`
-		} `json:"output"`
-		Usage struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Result{}, err
-	}
-	metered := Result{Model: envelope.Model, ConfigVersion: prepared.Version, InputTokens: envelope.Usage.InputTokens, OutputTokens: envelope.Usage.OutputTokens}
-	if envelope.Status != "" && envelope.Status != "completed" {
-		return metered, fmt.Errorf("%w: provider response status %q", ErrInvalidResult, envelope.Status)
-	}
-	if envelope.Usage.InputTokens < 0 || envelope.Usage.OutputTokens < 0 {
-		return metered, fmt.Errorf("%w: provider returned negative token usage", ErrInvalidResult)
-	}
-	var text string
-	for _, output := range envelope.Output {
-		for _, content := range output.Content {
-			if content.Type == "refusal" {
-				return metered, ErrRefusal
-			}
-			if content.Type == "output_text" {
-				text += content.Text
-			}
-		}
-	}
-	metered.OutputText = text
-	if text == "" {
-		return metered, errors.New("provider returned no output_text")
-	}
+	text := metered.OutputText
 	if request.IllustrationSuggestionsEnabled || request.PostOrganization {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(text), &fields); err != nil {
@@ -268,4 +213,67 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 	}
 
 	return PreparedOrganize{Body: encoded, Parameters: parameters, Version: version}, aliases, nil
+}
+
+func (c *Client) respond(ctx context.Context, encoded []byte, version string) (Result, error) {
+	url := strings.TrimRight(c.config.BaseURL, "/") + "/responses"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
+	if err != nil {
+		return Result{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Result{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, contracts.MaxBodyBytes+1))
+	if err != nil {
+		return Result{}, err
+	}
+	if len(body) > contracts.MaxBodyBytes {
+		return Result{}, errors.New("provider response too large")
+	}
+	if resp.StatusCode/100 != 2 {
+		return Result{}, fmt.Errorf("provider status %d", resp.StatusCode)
+	}
+	var envelope struct {
+		Status string `json:"status"`
+		Model  string `json:"model"`
+		Output []struct {
+			Type    string                        `json:"type"`
+			Content []struct{ Type, Text string } `json:"content"`
+		} `json:"output"`
+		Usage struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return Result{}, err
+	}
+	metered := Result{Model: envelope.Model, ConfigVersion: version, InputTokens: envelope.Usage.InputTokens, OutputTokens: envelope.Usage.OutputTokens}
+	if envelope.Status != "" && envelope.Status != "completed" {
+		return metered, fmt.Errorf("%w: provider response status %q", ErrInvalidResult, envelope.Status)
+	}
+	if envelope.Usage.InputTokens < 0 || envelope.Usage.OutputTokens < 0 {
+		return metered, fmt.Errorf("%w: provider returned negative token usage", ErrInvalidResult)
+	}
+	var text string
+	for _, output := range envelope.Output {
+		for _, content := range output.Content {
+			if content.Type == "refusal" {
+				return metered, ErrRefusal
+			}
+			if content.Type == "output_text" {
+				text += content.Text
+			}
+		}
+	}
+	metered.OutputText = text
+	if text == "" {
+		return metered, errors.New("provider returned no output_text")
+	}
+	return metered, nil
 }

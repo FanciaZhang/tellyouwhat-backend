@@ -43,19 +43,25 @@ func (client *BudgetedClient) Organize(ctx context.Context, request contracts.Or
 		input = len(prepared.Body) + 1024
 		output = prepared.Parameters.MaxOutputTokens
 	}
-	reserved, err := price.Cost(input, output)
-	if err != nil {
-		return Result{}, err
-	}
 	operation := "journal.organize.lite"
 	if pro {
 		operation = "journal.organize.pro"
+	}
+	return client.meter(ctx, operation, price, input, output, func() (Result, error) {
+		return client.next.Organize(ctx, request, pro)
+	})
+}
+
+func (client *BudgetedClient) meter(ctx context.Context, operation string, price costcontrol.TokenPrice, input, output int, run func() (Result, error)) (Result, error) {
+	reserved, err := price.Cost(input, output)
+	if err != nil {
+		return Result{}, err
 	}
 	lease, err := client.controller.Reserve(ctx, client.appID, operation, "ark", reserved)
 	if err != nil {
 		return Result{}, err
 	}
-	result, providerErr := client.next.Organize(ctx, request, pro)
+	result, providerErr := run()
 	actual, costErr := price.Cost(result.InputTokens, result.OutputTokens)
 	_, known := result.KnownTokenTotal()
 	if costErr != nil {

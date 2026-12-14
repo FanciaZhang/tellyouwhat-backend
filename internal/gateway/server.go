@@ -180,6 +180,7 @@ type Dependencies struct {
 	RequiredConsentScopes      []string
 	AllowedConsentScopes       []string
 	JournalOrganizer           JournalOrganizer
+	JournalRatings             journalprovider.RatingRecognizer
 	JournalAnalysisVersion     string
 	ManagedProduct             ManagedProduct
 	HTTPMiddleware             []gin.HandlerFunc
@@ -230,6 +231,7 @@ type Server struct {
 	requiredConsentScopes      []string
 	allowedConsentScopes       map[string]struct{}
 	journalOrganizer           JournalOrganizer
+	journalRatings             journalprovider.RatingRecognizer
 	journalAnalysisVersion     string
 	managedProduct             ManagedProduct
 	httpMiddleware             []gin.HandlerFunc
@@ -306,6 +308,7 @@ func New(dependencies Dependencies) *Server {
 		requiredConsentScopes:      append([]string(nil), dependencies.RequiredConsentScopes...),
 		allowedConsentScopes:       allowedConsentScopes,
 		journalOrganizer:           dependencies.JournalOrganizer,
+		journalRatings:             dependencies.JournalRatings,
 		journalAnalysisVersion:     dependencies.JournalAnalysisVersion,
 		managedProduct:             dependencies.ManagedProduct,
 		httpMiddleware:             append([]gin.HandlerFunc(nil), dependencies.HTTPMiddleware...),

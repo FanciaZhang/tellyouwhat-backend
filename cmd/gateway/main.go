@@ -586,7 +586,9 @@ func buildAppHandler(
 			LiteModel: appConfig.JournalAI.LiteModel, ProModel: appConfig.JournalAI.ProModel,
 		}, &http.Client{})
 		if costController != nil {
-			model = journalprovider.NewBudgetedClient(model, costController, string(app.ID), platform.AICost.JournalArk)
+			budgeted := journalprovider.NewBudgetedClient(model, costController, string(app.ID), platform.AICost.JournalArk)
+			dependencies.JournalRatings = budgeted
+			model = budgeted
 		}
 		organizer := &journalservice.Organizer{
 			Model: model, Config: storage.prompts, LiteMaxCharacters: 6_000, LiteMaxBooks: 24, LiteMaxTags: 80,

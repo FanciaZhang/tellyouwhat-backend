@@ -19,6 +19,27 @@ tags:
 - name: Journal
 - name: AI
 paths:
+  /v1/journal/rating-items:
+    post:
+      operationId: recognizeJournalRatingItems
+      tags: [Journal]
+      summary: Locate rateable dishes or a restaurant interior in one selected photo.
+      parameters:
+        - $ref: '#/components/parameters/RequestIDHeader'
+      security:
+        - {AppAttestKeyID: [], AppAttestAssertion: [], AppAttestNonce: [], AppAttestTimestamp: [], AppAttestRequestID: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RatingPhoto'}
+      responses:
+        '200':
+          description: Names and boxes only. No suggested scores.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RatingPhotoResult'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/journal/voice/organizations:
     post:
       operationId: createJournalVoiceOrganization
@@ -569,6 +590,33 @@ components:
           schema:
             "$ref": "#/components/schemas/ErrorResponse"
   schemas:
+    RatingPhoto:
+      type: object
+      additionalProperties: false
+      required: [jpegBase64]
+      properties:
+        jpegBase64: {type: string, minLength: 4, maxLength: 819200}
+    RatingPhotoResult:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/RatingPhotoItem'}
+    RatingPhotoItem:
+      type: object
+      additionalProperties: false
+      required: [name, bbox]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 48}
+        bbox:
+          type: array
+          description: Left, top, right, bottom in upright image coordinates scaled to 0…1000.
+          minItems: 4
+          maxItems: 4
+          items: {type: integer, minimum: 0, maximum: 1000}
     VoiceOrganizationRequest:
       type: object
       additionalProperties: false
