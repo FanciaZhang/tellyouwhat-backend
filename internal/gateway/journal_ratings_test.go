@@ -73,12 +73,12 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 						}
 					}
 				}
-				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != "journal-lite" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[0].URL != "data:image/jpeg;base64,"+encoded {
+				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != "journal-lite" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[1].URL != "data:image/jpeg;base64,"+encoded {
 					t.Error("unexpected Ark photo request")
 				}
 				if tc.label == "long journal" {
 					var data struct{ Excerpt string }
-					if json.Unmarshal([]byte(input.Input[0].Content[1].Text), &data) != nil || data.Excerpt != prefix {
+					if json.Unmarshal([]byte(input.Input[0].Content[0].Text), &data) != nil || data.Excerpt != prefix {
 						t.Error("expected the first 10000 scalars in a single Ark request")
 					}
 				}

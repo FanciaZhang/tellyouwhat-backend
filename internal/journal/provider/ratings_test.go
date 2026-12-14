@@ -105,3 +105,31 @@ func TestRatingDetectsDishesIndependentlyOfReviewTargets(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestRatingWrittenNameResolvesBeforeDeduplication(t *testing.T) {
+	req := RatingRequest{Photos: []string{"first", "later"}, Excerpt: "点了桂花拿铁和冰拿铁。前者很好，给4星。后者太淡。"}
+	got, err := req.parse(`{"dishes":[
+ {"name":"拿铁","writtenName":"桂花拿铁","image":1,"bbox":[0,0,420,550],"score":4,"comment":"很好"},
+ {"name":"拿铁","writtenName":"冰拿铁","image":1,"bbox":[450,30,900,580],"score":2,"comment":"太淡"},
+ {"name":"咖啡","writtenName":"桂花拿铁","image":2,"bbox":[10,10,600,810],"score":3},
+ {"name":"蛋糕","writtenName":"焦糖千层","image":2,"bbox":[670,20,995,580],"comment":"太淡","score":2}
+ ],"reviews":[],"roomImage":0}`)
+	if err != nil || len(got) != 3 || got[0].Name != "桂花拿铁" || got[1].Name != "冰拿铁" || got[0].Score == nil || *got[0].Score != 4 || got[1].Comment != "太淡" || got[2].Name != "蛋糕" || got[2].Score != nil || got[2].Comment != "" {
+		t.Fatalf("ratings=%v err=%v", got, err)
+	}
+}
+func TestRatingNoTextDoesNotTrustWrittenName(t *testing.T) {
+	req := RatingRequest{Photos: []string{"photo"}}
+	rows, err := req.parse(`{"dishes":[{"name":"馄饨","writtenName":"虾肉馄饨","image":1,"bbox":[20,30,400,500],"comment":"鲜","score":5}],"roomImage":0}`)
+	if err != nil || len(rows) != 1 || rows[0].Name != "馄饨" || rows[0].Score != nil || rows[0].Comment != "" {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestRatingExplicitlyUnmatchedPhotoHasNoBorrowedReview(t *testing.T) {
+	req := RatingRequest{Photos: []string{"one"}, Excerpt: "甜点还没上。米粉太辣了。"}
+	rows, err := req.parse(`{"dishes":[{"name":"甜点","writtenName":"","image":1,"bbox":[5,4,385,300],"comment":"太辣了","score":1}],"roomImage":0}`)
+	if err != nil || len(rows) != 1 || rows[0].Name != "甜点" || len(rows[0].Box) != 4 || rows[0].Score != nil || rows[0].Comment != "" {
+		t.Fatal(rows, err)
+	}
+}
