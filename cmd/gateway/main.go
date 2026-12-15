@@ -549,6 +549,7 @@ func buildAppHandler(
 			if err != nil {
 				return nil, err
 			}
+			speech.Logger = logger
 			dependencies.ReadAloudSessions = speech
 			dependencies.ReadAloudAccess = access
 			speechPrivacy.sessions = speech

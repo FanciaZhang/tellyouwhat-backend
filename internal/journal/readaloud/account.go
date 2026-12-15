@@ -3,6 +3,7 @@ package readaloud
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
@@ -22,6 +23,7 @@ type AccountSynthesizer struct {
 	grant    Grant
 	revision string
 	now      func() time.Time
+	logger   *slog.Logger
 }
 
 func NewAccountSynthesizer(store ReservationRepository, provider Synthesizer, grant Grant, revision string, now func() time.Time) (*AccountSynthesizer, error) {
@@ -31,7 +33,7 @@ func NewAccountSynthesizer(store ReservationRepository, provider Synthesizer, gr
 	if store == nil || provider == nil || revision == "" || !grant.Valid(now()) {
 		return nil, ErrInput
 	}
-	return &AccountSynthesizer{store, provider, grant, revision, now}, nil
+	return &AccountSynthesizer{store, provider, grant, revision, now, slog.Default()}, nil
 }
 
 func (s *AccountSynthesizer) Synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (SynthesisUsage, error) {
@@ -65,7 +67,7 @@ func (s *AccountSynthesizer) synthesizeClaimed(ctx context.Context, input Synthe
 		}
 		return SynthesisUsage{}, err
 	}
-	usage, err := s.provider.Synthesize(ctx, input, emit)
+	usage, err := s.attempts(ctx, input, emit)
 	known := usage.UsageKnown && usage.Characters >= 0 && usage.Characters <= MaximumTextBytes*2 && (usage.Characters > 0 || err != nil)
 	state, actual := "unknown", 0
 	if known {
@@ -79,13 +81,10 @@ func (s *AccountSynthesizer) synthesizeClaimed(ctx context.Context, input Synthe
 	if costcontrol.IsCancellation(ctx, err) {
 		state = "cancelled"
 	}
-	// The project controller rejected admission before a paid call was made.
-	if errors.Is(err, costcontrol.ErrBudgetExceeded) || errors.Is(err, costcontrol.ErrConcurrencyExceeded) || errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrPaused) {
-		state, actual, known = "failed", 0, true
-	}
 	settleContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if e := s.store.Finish(settleContext, s.grant.Subject, r.ID, state, actual, known); e != nil {
+		s.logger.ErrorContext(settleContext, "journal read aloud settlement failed", "request_id", r.ID, "state", state, "usage_known", known)
 		return usage, errors.Join(err, ErrSettlement)
 	}
 	return usage, err

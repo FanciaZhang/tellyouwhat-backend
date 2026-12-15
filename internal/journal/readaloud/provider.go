@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,22 +29,49 @@ const (
 )
 
 var (
-	ErrInput       = errors.New("invalid read-aloud input")
-	ErrProvider    = errors.New("read-aloud provider unavailable")
-	ErrIncomplete  = errors.New("incomplete read-aloud audio")
-	voiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	ErrInput           = errors.New("invalid read-aloud input")
+	ErrProvider        = errors.New("read-aloud provider unavailable")
+	errProviderDial    = fmt.Errorf("%w: dial failed", ErrProvider)
+	errProviderTimeout = fmt.Errorf("%w: timeout", ErrProvider)
+	ErrIncomplete      = errors.New("incomplete read-aloud audio")
+	voiceIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 // ProviderError never includes the upstream response body, which may echo text.
 type ProviderError struct {
 	Status, Code int
 	LogID        string
+	busy         bool
+	retryAfter   time.Duration
 }
 
 func (e *ProviderError) Error() string {
 	return fmt.Sprintf("read-aloud provider failed (HTTP %d, code %d)", e.Status, e.Code)
 }
 func (e *ProviderError) Unwrap() error { return ErrProvider }
+
+// 45000000 covers both concurrency and permanent rejections. Retain
+// only the classification, never the message (which may quote the input).
+func providerFailure(response *http.Response, code int, message, logID string) *ProviderError {
+	if code == 0 {
+		code, _ = strconv.Atoi(response.Header.Get("X-Api-Status-Code"))
+	}
+	if message == "" {
+		message = response.Header.Get("X-Api-Message")
+	}
+	e := &ProviderError{Status: response.StatusCode, Code: code, LogID: logID,
+		busy: code == 45000000 && strings.EqualFold(strings.TrimSpace(message), "quota exceeded for types: concurrency")}
+	if raw := response.Header.Get("Retry-After"); raw != "" {
+		if seconds, err := strconv.ParseUint(raw, 10, 32); err == nil {
+			e.retryAfter = time.Duration(seconds) * time.Second
+		} else if until, err := http.ParseTime(raw); err == nil {
+			e.retryAfter = time.Until(until)
+		} else {
+			e.retryAfter = time.Minute // Malformed delay: do not retry immediately.
+		}
+	}
+	return e
+}
 
 type Synthesis struct {
 	RequestID string
@@ -60,6 +89,25 @@ type SynthesisUsage struct {
 	UsageKnown bool
 	AudioBytes int
 	LogID      string
+}
+
+type providerUsage struct {
+	TextWords *int `json:"text_words"`
+}
+
+// A failure can include usage. An interim count prevents replay, but only
+// the final count can close a reservation.
+func (u *SynthesisUsage) report(usage *providerUsage, terminal, success bool) error {
+	if usage == nil || usage.TextWords == nil {
+		return nil
+	}
+	count := *usage.TextWords
+	if count < 0 || count > MaximumTextBytes*2 || (count == 0 && success) {
+		return ErrIncomplete
+	}
+	u.Characters = max(u.Characters, count)
+	u.UsageKnown = terminal && count > 0 && u.Characters == count
+	return nil
 }
 
 type Synthesizer interface {
@@ -115,7 +163,7 @@ func (input Synthesis) Valid() bool {
 }
 
 func (provider *Provider) Synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (result SynthesisUsage, err error) {
-	if provider == nil || !input.Valid() || emit == nil {
+	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return result, ErrInput
 	}
 	if input.OnTimings != nil && (!supportsSubtitles(input)) {
@@ -125,7 +173,7 @@ func (provider *Provider) Synthesize(ctx context.Context, input Synthesis, emit 
 }
 
 func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (result SynthesisUsage, err error) {
-	if provider == nil || !input.Valid() || emit == nil {
+	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return result, ErrInput
 	}
 	additions := map[string]any{"post_process": map[string]int{"pitch": input.Pitch}}
@@ -160,6 +208,14 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return SynthesisUsage{UsageKnown: true}, errProviderDial
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return result, errProviderTimeout
+		}
 		return result, ErrProvider
 	}
 	defer response.Body.Close()
@@ -168,27 +224,42 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 		result.LogID = logID
 	}
 	if response.StatusCode != http.StatusOK {
-		return result, &ProviderError{Status: response.StatusCode, LogID: result.LogID}
+		var failure struct {
+			Code    int            `json:"code"`
+			Message string         `json:"message"`
+			Usage   *providerUsage `json:"usage"`
+		}
+		_ = json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure)
+		if err := result.report(failure.Usage, true, false); err != nil {
+			return result, err
+		}
+		return result, providerFailure(response, failure.Code, failure.Message, result.LogID)
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, int64(MaximumAudioBytes*2)))
 	var subtitles []subtitle
 	for {
 		var frame struct {
-			Code     *int      `json:"code"`
-			Data     []byte    `json:"data"`
-			Sentence *subtitle `json:"sentence"`
-			Usage    *struct {
-				TextWords *int `json:"text_words"`
-			} `json:"usage"`
+			Code     *int           `json:"code"`
+			Message  string         `json:"message"`
+			Data     []byte         `json:"data"`
+			Sentence *subtitle      `json:"sentence"`
+			Usage    *providerUsage `json:"usage"`
 		}
 		if err := decoder.Decode(&frame); err != nil {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				return result, errProviderTimeout
+			}
 			return result, ErrIncomplete
 		}
 		if frame.Code == nil {
 			return result, ErrIncomplete
+		}
+		if err := result.report(frame.Usage, *frame.Code != 0, *frame.Code == 20_000_000); err != nil {
+			return result, err
 		}
 		switch *frame.Code {
 		case 0, 20_000_000:
@@ -213,18 +284,10 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 				if result.AudioBytes == 0 || result.AudioBytes%2 != 0 {
 					return result, ErrIncomplete
 				}
-				if frame.Usage != nil && frame.Usage.TextWords != nil {
-					count := *frame.Usage.TextWords
-					if count <= 0 || count > MaximumTextBytes*2 {
-						return result, ErrIncomplete
-					}
-					result.Characters = count
-					result.UsageKnown = true
-				}
 				return result, nil
 			}
 		default:
-			return result, &ProviderError{Status: response.StatusCode, Code: *frame.Code, LogID: result.LogID}
+			return result, providerFailure(response, *frame.Code, frame.Message, result.LogID)
 		}
 	}
 }

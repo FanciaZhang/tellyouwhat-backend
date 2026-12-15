@@ -112,7 +112,7 @@ func (provider *Provider) synthesizePhrases(ctx context.Context, input Synthesis
 		part.Text = input.Text[start:end]
 		part.OnTimings = nil
 		before := total.AudioBytes
-		if strings.TrimSpace(part.Text) == "" {
+		if !hasSpeech(part.Text) {
 			start = end
 			continue
 		}

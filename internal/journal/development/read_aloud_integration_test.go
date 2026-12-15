@@ -1,7 +1,9 @@
 package development
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +14,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/journal/readaloud"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Explicitly enabled, synthetic-only acceptance. The cumulative ledger is
 // supplied by the operator; restarting this test never resets its 50 CNY cap.
-func TestConfiguredReadAloudTiming(t *testing.T) {
+func configuredReadAloud(t *testing.T) (*readaloud.MeteredSynthesizer, string) {
+	t.Helper()
 	key, directory := os.Getenv("JOURNAL_SYNTHETIC_READ_ALOUD_KEY_FILE"), os.Getenv("JOURNAL_SYNTHETIC_READ_ALOUD_OUTPUT")
 	if key == "" || directory == "" {
 		t.Skip("explicit configured-provider acceptance only")
@@ -41,6 +45,11 @@ func TestConfiguredReadAloudTiming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return metered, directory
+}
+
+func TestConfiguredReadAloudTiming(t *testing.T) {
+	metered, directory := configuredReadAloud(t)
 	for _, sample := range []struct{ name, text, dialect string }{
 		{"long", strings.Repeat("沿着河岸慢慢往前走阳光从树叶的缝隙里落下来今天不需要赶路只想把这些安静的片刻认真记下来", 5), ""},
 		{"dialect", strings.Repeat("今天沿着河边走了一会儿，慢慢记下路上的风景。", 3), "beijing"},
@@ -77,5 +86,82 @@ func TestConfiguredReadAloudTiming(t *testing.T) {
 			}
 			t.Logf("configured synthesis: bytes=%d cues=%d characters=%d", len(pcm), len(cues), usage.Characters)
 		})
+	}
+}
+
+type syntheticSpeechCatalog struct{ readaloud.CatalogRevision }
+
+func (c syntheticSpeechCatalog) Current(context.Context) (readaloud.CatalogRevision, error) {
+	return c.CatalogRevision, nil
+}
+
+// Exercise the modified session path with the real provider, without changing
+// the deployed gateway, catalog, entitlement records or a user database.
+func TestConfiguredReadAloudJournalProjection(t *testing.T) {
+	metered, _ := configuredReadAloud(t)
+	db := testutil.MySQL(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	voice, _, err := readaloud.VerifyVoice(ctx, readaloud.Voice{
+		ID: "zh_female_xiaohe_uranus_bigtts", Name: "小何", Languages: []string{"zh-cn"}, Styles: []string{"natural"},
+		ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "早上好。"}, metered, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voice.Enabled = true
+	catalog := syntheticSpeechCatalog{readaloud.CatalogRevision{Catalog: readaloud.Catalog{Version: uuid.NewString(), DefaultVoiceID: voice.ID, Voices: []readaloud.Voice{voice}}}}
+	public, err := catalog.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	quota := readaloud.QuotaStore{DB: db}
+	grant := readaloud.Grant{Subject: readaloud.Subject{AppID: "journal", ID: uuid.NewString()}, Purpose: "journal", Start: now.Add(-time.Minute), End: now.Add(time.Hour), Limit: 64}
+	service, err := readaloud.NewSessionService(ctx, quota, metered, catalog, func(context.Context, readaloud.Subject, string) error { return nil }, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { service.Run(); close(done) }()
+	defer func() { service.Close(); <-done }()
+	command := readaloud.SessionCommand{Purpose: grant.Purpose, VoiceRevision: public.Voices[0].Revision, Synthesis: readaloud.Synthesis{RequestID: uuid.NewString(), VoiceID: voice.ID, Style: "natural", Text: "🌱|---|---|"}}
+	if _, err := service.Create(ctx, grant, command); !errors.Is(err, readaloud.ErrUnreadableText) {
+		t.Fatal("silent request admitted", err)
+	}
+	command.Text = "## 🌿**清晨**\u200b，我在[河边](https://example.org/private)散步。"
+	if _, err := service.Create(ctx, grant, command); err != nil {
+		t.Fatal(err)
+	}
+	offset := 0
+	for {
+		info, frames, changed, err := service.Read(ctx, grant.Subject, command.RequestID, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, frame := range frames {
+			if frame.Offset != offset || len(frame.PCM) == 0 || len(frame.PCM)%2 != 0 {
+				t.Fatal("broken PCM cursor")
+			}
+			offset = frame.Sequence
+		}
+		if offset < info.LastSequence {
+			continue
+		}
+		if info.State == "succeeded" {
+			row, err := quota.Get(ctx, grant.Subject, command.RequestID)
+			if err != nil || !row.UsageKnown || row.Characters != len([]rune("清晨，我在河边散步。")) || row.ActualCharacters <= 0 || offset == 0 || len(info.Timings) == 0 || info.Timings[0].UTF16Location != 7 {
+				t.Fatalf("unexpected stream: error=%v, characters=%d actual=%d, bytes=%d timings=%v", err, row.Characters, row.ActualCharacters, offset, info.Timings)
+			}
+			t.Logf("synthetic session: characters=%d actual=%d bytes=%d timings=%d", row.Characters, row.ActualCharacters, offset, len(info.Timings))
+			break
+		}
+		if info.State != "preparing" && info.State != "running" {
+			t.Fatalf("unexpected terminal: %s %s", info.State, info.Problem)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-changed:
+		}
 	}
 }

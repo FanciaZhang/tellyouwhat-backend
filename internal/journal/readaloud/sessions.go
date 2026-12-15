@@ -3,6 +3,7 @@ package readaloud
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -74,6 +75,8 @@ type audioSession struct {
 // Only bounded, short-lived audio lives here. The durable repository owns
 // idempotency and accounting; a restart can never start a paid request again.
 type SessionService struct {
+	// Set the gateway logger before starting the service.
+	Logger    *slog.Logger
 	store     SessionRepository
 	provider  Synthesizer
 	catalog   CatalogReader
@@ -97,7 +100,7 @@ func NewSessionService(parent context.Context, store SessionRepository, provider
 		now = time.Now
 	}
 	ctx, cancel := context.WithCancel(parent)
-	return &SessionService{store: store, provider: provider, catalog: catalog, authorize: authorize, now: now, ctx: ctx, cancel: cancel, sessions: map[string]*audioSession{}}, nil
+	return &SessionService{Logger: slog.Default(), store: store, provider: provider, catalog: catalog, authorize: authorize, now: now, ctx: ctx, cancel: cancel, sessions: map[string]*audioSession{}}, nil
 }
 func (s *SessionService) Close() {
 	s.mu.Lock()
@@ -222,6 +225,18 @@ func (s *SessionService) Create(ctx context.Context, grant Grant, command Sessio
 		return SessionInfo{}, err
 	}
 	command.RequestID = request.ID
+	// Bind the receipt to the exact submitted input, even if two requests
+	// would sound alike. Charge only for the projected text.
+	speech := speechText{text: command.Text}
+	if command.Purpose == "journal" {
+		speech = projectSpeech(command.Text)
+		if !hasSpeech(speech.text) {
+			s.Logger.InfoContext(ctx, "journal read aloud rejected", "request_id", request.ID, "reason", "no_readable_text")
+			return SessionInfo{}, ErrUnreadableText
+		}
+		command.Text = speech.text
+		request.Characters, _ = CharacterCount(speech.text)
+	}
 	if err = s.authorize(ctx, accessSubject, command.Purpose); err != nil {
 		return SessionInfo{}, err
 	}
@@ -284,15 +299,32 @@ func (s *SessionService) Create(ctx context.Context, grant Grant, command Sessio
 	close(item.initialized)
 	info := item.info
 	s.mu.Unlock()
-	go func() { defer s.jobs.Done(); s.run(work, grant, command, item, record) }()
+	go func() { defer s.jobs.Done(); s.run(work, grant, command, item, record, speech) }()
 	return info, nil
 }
 
 func unbufferedSession(r RequestRecord) SessionInfo {
 	return SessionInfo{ID: r.ID, Purpose: r.Purpose, State: r.State, ExpiresAt: r.ExpiresAt, Problem: "audio_unavailable"}
 }
-func (s *SessionService) run(ctx context.Context, grant Grant, command SessionCommand, item *audioSession, record RequestRecord) {
+func (s *SessionService) run(ctx context.Context, grant Grant, command SessionCommand, item *audioSession, record RequestRecord, speech speechText) {
 	defer item.cancel()
+	command.OnTimings = func(timings []Timing) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ctx.Err() != nil || s.sessions[item.info.ID] != item {
+			return context.Canceled
+		}
+		if !validTimings(timings, utf16Length(speech.text)) {
+			return ErrIncomplete
+		}
+		timings = speech.originalTimings(timings)
+		if !slices.Equal(item.info.Timings, timings) {
+			item.info.Timings = slices.Clone(timings)
+			item.info.TimingRevision++
+			s.signalLocked(item)
+		}
+		return nil
+	}
 	provider := synthesisFunc(func(ctx context.Context, input Synthesis, emit func([]byte) error) (SynthesisUsage, error) {
 		if err := ctx.Err(); err != nil {
 			return SynthesisUsage{UsageKnown: true}, err
@@ -309,22 +341,6 @@ func (s *SessionService) run(ctx context.Context, grant Grant, command SessionCo
 			return SynthesisUsage{UsageKnown: true}, ErrVoiceChanged
 		}
 		written := 0
-		input.OnTimings = func(timings []Timing) error {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if ctx.Err() != nil || s.sessions[item.info.ID] != item {
-				return context.Canceled
-			}
-			if !validTimings(timings, utf16Length(input.Text)) {
-				return ErrIncomplete
-			}
-			if !slices.Equal(item.info.Timings, timings) {
-				item.info.Timings = slices.Clone(timings)
-				item.info.TimingRevision++
-				s.signalLocked(item)
-			}
-			return nil
-		}
 		usage, err := s.provider.Synthesize(ctx, input, func(data []byte) error {
 			if e := emit(data); e != nil {
 				return e
@@ -337,7 +353,7 @@ func (s *SessionService) run(ctx context.Context, grant Grant, command SessionCo
 		}
 		return usage, err
 	})
-	account := &AccountSynthesizer{store: s.store, provider: provider, grant: grant, revision: command.VoiceRevision, now: s.now}
+	account := &AccountSynthesizer{store: s.store, provider: provider, grant: grant, revision: command.VoiceRevision, now: s.now, logger: s.Logger}
 	usage, err := account.synthesizeClaimed(ctx, command.Synthesis, record, func(data []byte) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -380,6 +396,7 @@ func (s *SessionService) run(ctx context.Context, grant Grant, command SessionCo
 }
 
 func sessionProblem(err error) string {
+	var upstream *ProviderError
 	switch {
 	case errors.Is(err, ErrConsentRequired):
 		return "consent_required"
@@ -389,10 +406,12 @@ func sessionProblem(err error) string {
 		return "voice_changed"
 	case errors.Is(err, ErrSubscriptionRequired):
 		return "subscription_required"
-	case errors.Is(err, costcontrol.ErrBudgetExceeded), errors.Is(err, costcontrol.ErrProtectionActive):
+	case errors.Is(err, costcontrol.ErrBudgetExceeded), errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
 		return "budget_protected"
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded), errors.Is(err, ErrSessionBusy):
 		return "service_busy"
+	case errors.As(err, &upstream) && upstream.Code == 45002001:
+		return "no_readable_text"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):

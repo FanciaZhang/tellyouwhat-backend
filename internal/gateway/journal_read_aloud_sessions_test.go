@@ -355,6 +355,13 @@ func runReadAloudHTTPAccounting(t *testing.T, simulatorIdentity bool) {
 		call("POST", "/v1/privacy/consents", key, map[string]any{"consents": privacy.JournalCloudAIConsents(value)}, 200)
 	}
 	grantConsent("valid-key", true)
+	silent := request
+	silent.Text = "|---|---|🌱"
+	rejected := call("POST", base+"/syntheses", "valid-key", silent, 422)
+	if !strings.Contains(rejected.Body.String(), "read_aloud_no_readable_text") {
+		t.Fatal("missing readable text error")
+	}
+	// The rejected input must not have consumed the request ID or allowance.
 	call("POST", base+"/syntheses", "valid-key", request, 200)
 	streamPath := base + "/syntheses/" + request.RequestID.String() + "/events"
 	stream := call("GET", streamPath, "valid-key", nil, 200)
