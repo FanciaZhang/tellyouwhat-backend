@@ -43,10 +43,31 @@ func TestSpeechTextKeepsReadableContentAndUTF16Positions(t *testing.T) {
 	}
 }
 
+func TestFencedCodeUsesTheOpeningMarkerAndKeepsFollowingOffsets(t *testing.T) {
+	raw := "前文。\r\n````swift\r\nfirst()\r\n```\r\nsecond()\r\n~~~~\r\nthird()\r\n  ````` \r\n" +
+		"🌿读[这本书](https://example.org/private)。\n~~~~sql\nSELECT 42\n~~~~\n回家。"
+	p := projectSpeech(raw)
+	if p.text != "前文。 读这本书。 回家。" {
+		t.Fatalf("unexpected speech %q", p.text)
+	}
+	for _, label := range []string{"这本书", "回家"} {
+		loc := utf16Length(p.text[:strings.Index(p.text, label)])
+		original := utf16Length(raw[:strings.Index(raw, label)])
+		got := p.originalTimings([]Timing{{0, 100, loc, utf16Length(label)}})[0]
+		if got.UTF16Location != original || got.UTF16Length != utf16Length(label) {
+			t.Fatalf("offset of %s: %v", label, got)
+		}
+	}
+	if !strings.Contains(projectSpeech("````\n今天仍然去散步了。").text, "今天仍然去散步了。") {
+		t.Fatal("unpaired marker removed subsequent prose")
+	}
+}
+
 func TestJournalSpeechRejectsNonSpeechBeforeAdmissionAndBindsOriginal(t *testing.T) {
 	f := newSessionFixture(t)
 	ctx := context.Background()
-	for _, raw := range []string{"|---|---|", " 👨‍👨‍👧\u200d\uFE0F！", "\u200b\ufffc\ufffd\u0301\ue123\u3164", "www.example.test/token", "[](/private)", "\n~~~go\nprivate\n~~~"} {
+	for _, raw := range []string{"|---|---|", " 👨‍👨‍👧\u200d\uFE0F！", "\u200b\ufffc\ufffd\u0301\ue123\u3164", "www.example.test/token", "[](/private)", "\n~~~go\nprivate\n~~~",
+		"````\nexample\n```\nstill code\n`````"} {
 		f.command.Text = raw
 		if _, err := f.s.Create(ctx, f.grant, f.command); !errors.Is(err, ErrUnreadableText) {
 			t.Fatalf("silent fragment reached admission: %v", err)

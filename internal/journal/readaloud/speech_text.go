@@ -20,13 +20,36 @@ var (
 	ErrUnreadableText = errors.New("no readable text for synthesis")
 	// Drop destinations, never their visible labels. The gateway can receive
 	// pasted text directly, without the editor's rich-text projection.
-	speechLinks = regexp.MustCompile("(?ms)" +
-		"^[\\t ]*(?:```[^\\r\\n]*\\r?\\n.*?^[\\t ]*```|~~~[^\\r\\n]*\\r?\\n.*?^[\\t ]*~~~)[\\t ]*\\r?$|" +
-		`!?\[([^\[\]\r\n]*)\]\((?:[^()\r\n]|\([^()\r\n]*\))*\)`)
+	speechLinks  = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\((?:[^()\r\n]|\([^()\r\n]*\))*\)`)
+	speechFence  = regexp.MustCompile("(?m)^[\\t\\p{Zs}]*(`{3,}|~{3,})([^\\r\\n]*)\\r?$")
 	speechMarkup = regexp.MustCompile("(?im)" +
 		`(?:https?://|ftp://|file://|www\.|mailto:|data:[^,\s]+,)[^\s<>，。！？；、）】》]+|` +
 		`^[\t ]*(?:#{1,6}|[-+*>•])[\t ]+|\*{2,}|~{2,}|` + "`+")
 )
+
+// A longer Markdown fence can contain shorter fences as literal code.
+// Only elide a pair if the closing marker matches and is at least as long.
+func fencedSpeechRanges(text string) [][2]int {
+	if !strings.Contains(text, "```") && !strings.Contains(text, "~~~") {
+		return nil
+	}
+	var ranges [][2]int
+	var opener string
+	var start int
+	for _, m := range speechFence.FindAllStringSubmatchIndex(text, -1) {
+		marker, info := text[m[2]:m[3]], strings.TrimSpace(text[m[4]:m[5]])
+		if opener == "" {
+			if marker[0] == '`' && strings.ContainsRune(info, '`') {
+				continue
+			}
+			opener, start = marker, m[0]
+		} else if info == "" && strings.HasPrefix(marker, opener) {
+			ranges = append(ranges, [2]int{start, m[1]})
+			opener = ""
+		}
+	}
+	return ranges
+}
 
 func nonSpeech(r rune) bool {
 	switch r {
@@ -113,19 +136,24 @@ func projectSpeech(raw string) speechText {
 		}
 		appendPart(part[cursor:], true)
 	}
-	cursor := 0
-	for _, match := range speechLinks.FindAllStringSubmatchIndex(raw, -1) {
-		appendText(raw[cursor:match[0]])
-		if match[2] >= 0 {
-			appendPart(raw[match[0]:match[2]], false)
-			appendText(raw[match[2]:match[3]])
-			appendPart(raw[match[3]:match[1]], false)
-		} else {
-			appendPart(raw[match[0]:match[1]], false)
+	appendProse := func(part string) {
+		cursor := 0
+		for _, match := range speechLinks.FindAllStringSubmatchIndex(part, -1) {
+			appendText(part[cursor:match[0]])
+			appendPart(part[match[0]:match[2]], false)
+			appendText(part[match[2]:match[3]])
+			appendPart(part[match[3]:match[1]], false)
+			cursor = match[1]
 		}
-		cursor = match[1]
+		appendText(part[cursor:])
 	}
-	appendText(raw[cursor:])
+	cursor := 0
+	for _, span := range fencedSpeechRanges(raw) {
+		appendProse(raw[cursor:span[0]])
+		appendPart(raw[span[0]:span[1]], false)
+		cursor = span[1]
+	}
+	appendProse(raw[cursor:])
 	if result.String() == raw {
 		return speechText{text: raw}
 	}
