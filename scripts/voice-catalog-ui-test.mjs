@@ -44,6 +44,7 @@ await page.route('**/api/**',async route=>{
   if(body.id==='multi_male_cancel_voice_1_v3_uranus_bigtts'&&heldProbe){probeArrived();await heldProbe;}
   data={...probes.get(key),replayed:probeHTTPCalls>1};
   if(firstProbeResponseLost||body.id.startsWith('multi_male_unavailable_voice_')){firstProbeResponseLost=false;status=503;data={error:{message:'fixture: response was lost'}};}
+  if(body.id==='multi_female_access_v3_uranus_bigtts'){status=503;data={error:{code:'voice_provider_access_denied',message:'豆包拒绝合成，请核对当前环境的 API Key、所属项目和语音合成 3.0 权限。'}};}
  }
  else if(u.pathname===base+'/drafts'){
   const body=request.postDataJSON();assert.ok(body.voices.every(v=>v.verification===undefined&&v.resourceID===undefined));
@@ -197,6 +198,16 @@ try{
  assert.equal(actualProbeCalls,beforeBulk+bulk.length+5,'batch did not stop after three failed voices');
  assert.equal(await page.evaluate(()=>window.reauthChecks),1,'fresh server authentication was not reused for the batch');
  await page.setViewportSize({width:1100,height:900});await geometry();await capture('bulk-validation-desktop');
+ // A project-level rejection must stop immediately, before the next paid request.
+ current=null;await page.evaluate(()=>sessionStorage.clear());await page.evaluate(()=>openVoiceCatalog());
+ await importCandidates([voice('multi_female_access_v3_uranus_bigtts','知性女声 3.0',{rank:1}),voice('multi_male_next_v3_uranus_bigtts','云舟 3.0',{rank:2})]);
+ await page.getByRole('status').filter({hasText:'已导入 2 个'}).waitFor();
+ const attemptsBeforeDenial=probeHTTPCalls;
+ await page.locator('#voice-batch').click();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
+ await page.locator('#voice-batch-status').filter({hasText:'本轮已结束'}).waitFor();
+ assert.equal(probeHTTPCalls,attemptsBeforeDenial+1,'batch continued after a project access failure');
+ assert.match(await page.locator('#voice-batch-errors').innerText(),/所属项目/);
+ await geometry();await capture('provider-access-denied');
  // Direct publication is explicit, performs no probe, preserves passkey confirmation and excludes nonstandard billing.
  current=null;await page.evaluate(()=>sessionStorage.clear());await page.evaluate(()=>openVoiceCatalog());
  await importCandidates([voice('multi_male_direct_voice_v3_uranus_bigtts','直接开放'),voice('multi_male_paid_voice_v3_uranus_bigtts','额外付费',{billingClass:'premium'}),voice('multi_male_clone_voice_v3_uranus_bigtts','复刻声音',{billingClass:'voice-slot'})]);

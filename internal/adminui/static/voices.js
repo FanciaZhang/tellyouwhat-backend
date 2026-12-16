@@ -276,7 +276,8 @@ function voiceBatch(){
      voiceRememberProof(result.voice);voicePersist();sessionStorage.removeItem(key);success++;consecutive=0;
     }catch(error){
      consecutive++;const item=document.createElement('li');item.textContent=v.name+'：'+error.message+'（保留原请求待核对）';errors.append(item);
-     if(error.status===401||error.status===403||['voice_probe_quota_exceeded','voice_budget_protected','voice_service_busy'].includes(error.code))stopped=true;
+     if(error.status===401||error.status===403||['voice_probe_quota_exceeded','voice_budget_protected','voice_service_busy',
+      'voice_provider_access_denied','voice_provider_credits_exhausted'].includes(error.code))stopped=true;
     }
     processed++;status.textContent='已处理 '+processed+' / '+candidates.length+'，成功 '+success+'，待核对 '+(processed-success)+'。';
     if(consecutive>=3){status.textContent+='连续三项失败，已停止后续验证。';break;}

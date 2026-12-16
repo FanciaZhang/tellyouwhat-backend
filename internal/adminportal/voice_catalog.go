@@ -30,6 +30,8 @@ func (s *Server) voiceCatalogAccess(c *gin.Context, write, reauth bool) (adminau
 	return auth, true
 }
 func voiceCatalogFailure(c *gin.Context, err error) {
+	var upstream *readaloud.ProviderError
+	errors.As(err, &upstream)
 	switch {
 	case errors.Is(err, readaloud.ErrCatalog), errors.Is(err, readaloud.ErrInput):
 		writeFailure(c.Writer, 422, "voice_catalog_invalid", "请核对音色、费用类别、默认声音及已验证能力")
@@ -43,6 +45,10 @@ func voiceCatalogFailure(c *gin.Context, err error) {
 		writeFailure(c.Writer, 503, "voice_budget_protected", "项目费用保护已生效，未提交新的合成")
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		writeFailure(c.Writer, 429, "voice_service_busy", "服务正在处理其他请求，请稍后主动重试")
+	case upstream != nil && upstream.Code == "insufficient_credits":
+		writeFailure(c.Writer, 503, "voice_provider_credits_exhausted", "豆包合成额度不足，请检查当前项目的余额和计费状态。")
+	case upstream != nil && upstream.AccessDenied():
+		writeFailure(c.Writer, 503, "voice_provider_access_denied", "豆包拒绝合成，请核对当前环境的 API Key、所属项目和语音合成 3.0 权限。")
 	default:
 		writeFailure(c.Writer, 503, "voice_catalog_unavailable", "音色服务暂不可用，已发布目录保持不变")
 	}

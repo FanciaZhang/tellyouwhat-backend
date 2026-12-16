@@ -50,6 +50,10 @@ func TestRetryClassifiesOnlyDefiniteTransientRejections(t *testing.T) {
 		if delay, retry := transientFailure(err); retry != tc.retry || (tc.after == "1" && delay != time.Second) {
 			t.Fatalf("status=%d code=%s delay=%v retry=%v", tc.status, tc.code, delay, retry)
 		}
+		denied := tc.status == 401 || tc.status == 403 || tc.code == "voice_access_denied"
+		if (attemptReason(err) == "provider_access_denied") != denied {
+			t.Fatalf("wrong access classification: %d %s", tc.status, tc.code)
+		}
 	}
 	for _, err := range []error{ErrIncomplete, ErrProvider, errProviderTimeout, context.Canceled, context.DeadlineExceeded,
 		errors.Join(&ProviderError{Status: 503}, ErrSettlement), costcontrol.ErrProtectionActive, costcontrol.ErrPaused, costcontrol.ErrBudgetExceeded} {

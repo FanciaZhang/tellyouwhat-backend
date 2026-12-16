@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,32 @@ import (
 	"github.com/tellyouwhat/backend/internal/adminhttpapi"
 	"github.com/tellyouwhat/backend/internal/journal/readaloud"
 )
+
+func TestVoiceProbeReportsVendorAccessWithoutLeakingDetailsOrExpiringAdminSession(t *testing.T) {
+	for _, tc := range []struct {
+		status           int
+		code, want, hint string
+	}{
+		{403, "forbidden", "voice_provider_access_denied", "所属项目"},
+		{401, "", "voice_provider_access_denied", "API Key"},
+		{200, "invalid_api_key", "voice_provider_access_denied", "API Key"},
+		{200, "model_access_denied", "voice_provider_access_denied", "3.0"},
+		{403, "insufficient_credits", "voice_provider_credits_exhausted", "计费"},
+		{503, "internal_error", "voice_catalog_unavailable", "已发布目录保持不变"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		provider := &readaloud.ProviderError{Status: tc.status, Code: tc.code, LogID: "private-log"}
+		voiceCatalogFailure(c, fmt.Errorf("private-message: %w", provider))
+		var body struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusServiceUnavailable ||
+			body.Error.Code != tc.want || !strings.Contains(body.Error.Message, tc.hint) || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("provider %d/%s: %d %s", tc.status, tc.code, w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestVoiceCatalogDraftBodyIsBoundedWithoutChangingOtherAdminLimits(t *testing.T) {
 	router := gin.New()

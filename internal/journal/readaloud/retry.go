@@ -49,6 +49,8 @@ func attemptReason(err error) string {
 		return "provider_timeout"
 	case errors.Is(err, ErrIncomplete):
 		return "incomplete_audio"
+	case upstream != nil && upstream.AccessDenied():
+		return "provider_access_denied"
 	case upstream != nil && upstream.Code == "concurrent_limit_exceeded":
 		return "provider_concurrency"
 	case upstream != nil && (upstream.Code == "empty_text" || upstream.Code == "invalid_text"):

@@ -50,6 +50,19 @@ func (e *ProviderError) Error() string {
 }
 func (e *ProviderError) Unwrap() error { return ErrProvider }
 
+// The speech provider can reject access before streaming or in a stream
+// error frame. Neither is a failure of the administrator's login.
+func (e *ProviderError) AccessDenied() bool {
+	switch e.Code {
+	case "invalid_api_key", "missing_api_key", "invalid_authorization_header",
+		"unauthorized", "forbidden", "insufficient_permissions", "voice_access_denied", "model_access_denied":
+		return true
+	case "insufficient_credits":
+		return false
+	}
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
 func providerFailure(response *http.Response, code, logID string) *ProviderError {
 	switch code {
 	case "", "invalid_parameters", "missing_required_field", "invalid_voice_id", "invalid_voice_settings", "unsupported_model",
