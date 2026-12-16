@@ -2,6 +2,7 @@ package readaloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -152,7 +153,7 @@ func TestMySQLVoiceCatalogPublicationRollbackAndImmutableHistory(t *testing.T) {
 	input.Voices[0].Name = "新的展示名称"
 	input.Voices[0].Rank = 5
 	candidate := draftVoice()
-	candidate.ID = "candidate_voice"
+	candidate.ID = "multi_male_taocheng_v3_uranus_bigtts"
 	candidate.BillingClass = "unreviewed"
 	input.Voices = append(input.Voices, Configuration(candidate))
 	third, err := store.Draft(ctx, input, anotherMutation(m), now)
@@ -272,5 +273,52 @@ func TestMySQLVoiceCatalogProbeUsesSharedDailyQuotaAndReplaysWithoutProvider(t *
 	r, err = store.Draft(ctx, CatalogDraft{DefaultVoiceID: input.ID, Voices: []VoiceConfiguration{input}}, anotherMutation(m), now)
 	if err != nil || r.Voices[0].IsVerified() {
 		t.Fatal("new untested capability reused old proof", err)
+	}
+}
+func TestMySQLCatalogForAnotherModelAllowsFreshPublicationWithoutReusingVoices(t *testing.T) {
+	store, m, now := catalogTestStore(t)
+	ctx := context.Background()
+	voice := draftVoice()
+	voice.Enabled = true
+	other := voice
+	other.ResourceID = "another-model"
+	other.ID = "archived"
+	archived := CatalogRevision{Catalog: Catalog{Version: uuid.NewString(), DefaultVoiceID: other.ID, Voices: []Voice{other}}, CreatedBy: m.Actor, CreatedAt: now}
+	raw, err := json.Marshal(archived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.ExecContext(ctx, `INSERT INTO journal_voice_catalog_revisions(id,document,base_version,created_by,voice_count,enabled_count,created_at,published_at) VALUES(?,?, '',?,1,1,?,?)`, archived.Version, raw, m.Actor, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.ExecContext(ctx, `UPDATE journal_voice_catalog_current SET revision_id=? WHERE singleton_id=1`, archived.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Current(ctx); !errors.Is(err, ErrCatalog) {
+		t.Fatal("unusable public catalog", err)
+	}
+	base, err := store.EditingBase(ctx)
+	if err != nil || base.Version != archived.Version || base.DefaultVoiceID != "" || len(base.Voices) != 0 {
+		t.Fatal(base, err)
+	}
+	input := CatalogDraft{DefaultVoiceID: voice.ID, Voices: []VoiceConfiguration{Configuration(voice)}}
+	if _, err := store.Draft(ctx, input, m, now); !errors.Is(err, ErrCatalogConflict) {
+		t.Fatal("lost optimistic lock", err)
+	}
+	input.BaseVersion = base.Version
+	draft, err := store.Draft(ctx, input, anotherMutation(m), now)
+	if err != nil || len(draft.Voices) != 1 || draft.Voices[0].IsApproved() {
+		t.Fatal(draft, err)
+	}
+	if _, err := store.Publish(ctx, CatalogPublication{Revision: draft.Version, BaseVersion: base.Version, SkipSynthesisVerification: true}, anotherMutation(m), now); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := store.Current(ctx)
+	if err != nil || fresh.DefaultVoiceID != voice.ID || len(fresh.Voices) != 1 || fresh.Version != draft.Version {
+		t.Fatal(fresh, err)
+	}
+	original, err := store.Get(ctx, archived.Version)
+	if err != nil || len(original.Voices) != 1 || original.Voices[0].ResourceID != other.ResourceID {
+		t.Fatal("archive modified", err)
 	}
 }

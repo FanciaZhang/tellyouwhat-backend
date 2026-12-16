@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	Endpoint          = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
-	ResourceID        = "seed-tts-2.0"
+	Endpoint          = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech"
+	ResourceID        = "doubao-seed-tts-3.0"
 	SampleRate        = 24_000
 	MaximumTextBytes  = 900
 	MaximumAudioBytes = SampleRate * 2 * 240
@@ -34,33 +34,34 @@ var (
 	errProviderDial    = fmt.Errorf("%w: dial failed", ErrProvider)
 	errProviderTimeout = fmt.Errorf("%w: timeout", ErrProvider)
 	ErrIncomplete      = errors.New("incomplete read-aloud audio")
-	voiceIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	voiceIDPattern     = regexp.MustCompile(`^multi_(female|male)_[a-zA-Z0-9_-]{1,94}_v3_uranus_bigtts$`)
 )
 
-// ProviderError never includes the upstream response body, which may echo text.
+// The provider message, request body and unknown error codes can echo private
+// journal text. Only keep documented machine codes for retry and diagnostics.
 type ProviderError struct {
-	Status, Code int
-	LogID        string
-	busy         bool
-	retryAfter   time.Duration
+	Status      int
+	Code, LogID string
+	retryAfter  time.Duration
 }
 
 func (e *ProviderError) Error() string {
-	return fmt.Sprintf("read-aloud provider failed (HTTP %d, code %d)", e.Status, e.Code)
+	return fmt.Sprintf("read-aloud provider failed (HTTP %d, code %s)", e.Status, e.Code)
 }
 func (e *ProviderError) Unwrap() error { return ErrProvider }
 
-// 45000000 covers both concurrency and permanent rejections. Retain
-// only the classification, never the message (which may quote the input).
-func providerFailure(response *http.Response, code int, message, logID string) *ProviderError {
-	if code == 0 {
-		code, _ = strconv.Atoi(response.Header.Get("X-Api-Status-Code"))
+func providerFailure(response *http.Response, code, logID string) *ProviderError {
+	switch code {
+	case "", "invalid_parameters", "missing_required_field", "invalid_voice_id", "invalid_voice_settings", "unsupported_model",
+		"text_too_long", "empty_text", "invalid_text", "invalid_output_format", "bad_request", "malformed_json",
+		"invalid_content_type", "request_too_large", "invalid_api_key", "missing_api_key", "invalid_authorization_header",
+		"unauthorized", "insufficient_credits", "forbidden", "insufficient_permissions", "voice_access_denied",
+		"model_access_denied", "voice_not_found", "model_not_found", "pronunciation_dictionary_not_found",
+		"rate_limit_exceeded", "concurrent_limit_exceeded", "internal_error":
+	default:
+		code = "unknown"
 	}
-	if message == "" {
-		message = response.Header.Get("X-Api-Message")
-	}
-	e := &ProviderError{Status: response.StatusCode, Code: code, LogID: logID,
-		busy: code == 45000000 && strings.EqualFold(strings.TrimSpace(message), "quota exceeded for types: concurrency")}
+	e := &ProviderError{Status: response.StatusCode, Code: code, LogID: logID}
 	if raw := response.Header.Get("Retry-After"); raw != "" {
 		if seconds, err := strconv.ParseUint(raw, 10, 32); err == nil {
 			e.retryAfter = time.Duration(seconds) * time.Second
@@ -85,29 +86,11 @@ type Synthesis struct {
 }
 
 type SynthesisUsage struct {
-	Characters int
-	UsageKnown bool
-	AudioBytes int
-	LogID      string
-}
-
-type providerUsage struct {
-	TextWords *int `json:"text_words"`
-}
-
-// A failure can include usage. An interim count prevents replay, but only
-// the final count can close a reservation.
-func (u *SynthesisUsage) report(usage *providerUsage, terminal, success bool) error {
-	if usage == nil || usage.TextWords == nil {
-		return nil
-	}
-	count := *usage.TextWords
-	if count < 0 || count > MaximumTextBytes*2 || (count == 0 && success) {
-		return ErrIncomplete
-	}
-	u.Characters = max(u.Characters, count)
-	u.UsageKnown = terminal && count > 0 && u.Characters == count
-	return nil
+	BillableCharacters int // Supplier units; Han characters count twice.
+	Characters         int
+	UsageKnown         bool
+	AudioBytes         int
+	LogID              string
 }
 
 type Synthesizer interface {
@@ -150,12 +133,12 @@ func (input Synthesis) Valid() bool {
 		return false
 	}
 	switch input.Dialect {
-	case "", "beijing", "dongbei", "henan", "shaanxi", "shanghai", "sichuan", "tianjin", "yue":
+	case "", "changsha", "beijing", "dongbei", "henan", "shaanxi", "shanghai", "sichuan", "tianjin", "yue":
 	default:
 		return false
 	}
 	switch input.Language {
-	case "", "zh-cn", "en", "ja", "ko", "fr", "de", "es-mx", "es-es", "pt-br", "pt", "id", "it", "th", "vi", "ru", "fil", "ms", "ar", "pl", "tr", "sv", "nl", "no", "uk", "fi", "da", "cs", "hu", "el", "ro", "hi":
+	case "", "zh-cn", "en", "en-gb", "yue", "ja", "ko", "fr", "de", "es-mx", "es-es", "pt-br", "pt", "id", "it", "th", "vi", "ru", "fil", "ms", "ar", "pl", "tr", "sv", "nl", "no", "uk", "fi", "da", "cs", "hu", "el", "ro", "hi":
 	default:
 		return false
 	}
@@ -166,7 +149,7 @@ func (provider *Provider) Synthesize(ctx context.Context, input Synthesis, emit 
 	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return result, ErrInput
 	}
-	if input.OnTimings != nil && (!supportsSubtitles(input)) {
+	if input.OnTimings != nil && !supportsSubtitles(input) {
 		return provider.synthesizePhrases(ctx, input, emit)
 	}
 	return provider.synthesize(ctx, input, emit)
@@ -176,33 +159,28 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return result, ErrInput
 	}
-	additions := map[string]any{"post_process": map[string]int{"pitch": input.Pitch}}
-	if input.Dialect != "" {
-		additions["explicit_dialect"] = input.Dialect
-	}
-	if input.Language != "" {
-		additions["explicit_language"] = input.Language
-	}
+	script := renderSpeech(input.Text)
+	settings := map[string]any{"pitch": input.Pitch, "fidelity_boost": true}
 	switch input.Style {
 	case "calm":
-		additions["context_texts"] = []string{"请平静、舒缓地忠实朗读，不增删文字。"}
+		settings["instructions"] = []string{"请平静、舒缓地忠实朗读，不增删文字。"}
 	case "storytelling":
-		additions["context_texts"] = []string{"请用自然讲述的语气忠实朗读，不增删文字。"}
+		settings["instructions"] = []string{"请用自然讲述的语气忠实朗读，不增删文字。"}
 	}
-	extra, _ := json.Marshal(additions)
-	body, _ := json.Marshal(map[string]any{"req_params": map[string]any{
-		"text": input.Text, "speaker": input.VoiceID, "additions": string(extra),
-		"audio_params": map[string]any{"format": "pcm", "sample_rate": SampleRate, "speech_rate": 0, "enable_subtitle": input.OnTimings != nil},
-	}})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.endpoint, bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]any{
+		"model_id": ResourceID, "text": script.wire, "language_code": input.languageCode(),
+		"output_format":  map[string]any{"format": "pcm", "sample_rate": SampleRate},
+		"voice_settings": settings, "enable_subtitle": input.OnTimings != nil,
+		"enable_inline_tag": script.inline,
+	})
+	endpoint := strings.TrimRight(provider.endpoint, "/") + "/" + url.PathEscape(input.VoiceID) + "/streaming"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return result, ErrInput
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Api-Key", provider.apiKey)
-	request.Header.Set("X-Api-Resource-Id", ResourceID)
-	request.Header.Set("X-Api-Request-Id", input.RequestID)
-	request.Header.Set("X-Control-Require-Usage-Tokens-Return", "*")
+	request.Header.Set("X-Request-Id", input.RequestID)
 	response, err := provider.client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -224,27 +202,18 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 		result.LogID = logID
 	}
 	if response.StatusCode != http.StatusOK {
-		var failure struct {
-			Code    int            `json:"code"`
-			Message string         `json:"message"`
-			Usage   *providerUsage `json:"usage"`
-		}
+		var failure streamFrame
 		_ = json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure)
-		if err := result.report(failure.Usage, true, false); err != nil {
+		if err := result.recordUsage(failure, false); err != nil {
 			return result, err
 		}
-		return result, providerFailure(response, failure.Code, failure.Message, result.LogID)
+		return result, providerFailure(response, failure.Error.Code, result.LogID)
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, int64(MaximumAudioBytes*2)))
 	var subtitles []subtitle
+	ready := false
 	for {
-		var frame struct {
-			Code     *int           `json:"code"`
-			Message  string         `json:"message"`
-			Data     []byte         `json:"data"`
-			Sentence *subtitle      `json:"sentence"`
-			Usage    *providerUsage `json:"usage"`
-		}
+		var frame streamFrame
 		if err := decoder.Decode(&frame); err != nil {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
@@ -255,39 +224,110 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 			}
 			return result, ErrIncomplete
 		}
-		if frame.Code == nil {
-			return result, ErrIncomplete
-		}
-		if err := result.report(frame.Usage, *frame.Code != 0, *frame.Code == 20_000_000); err != nil {
+		if err := result.recordUsage(frame, frame.Event == "final" && frame.IsFinal && frame.Reason == "TTS_STREAM_FINAL_REASON_CLOSED"); err != nil {
 			return result, err
 		}
-		switch *frame.Code {
-		case 0, 20_000_000:
-			if input.OnTimings != nil && frame.Sentence != nil && len(subtitles) < MaximumTextBytes {
-				subtitles = append(subtitles, *frame.Sentence)
-				if timings := alignedTimings(input.Text, subtitles); len(timings) > 0 {
-					if err := input.OnTimings(timings); err != nil {
+		if frame.Event == "error" {
+			return result, providerFailure(response, frame.Error.Code, result.LogID)
+		}
+		if !ready {
+			if frame.Event != "ready" {
+				return result, ErrIncomplete
+			}
+			ready = true
+			continue
+		}
+		switch frame.Event {
+		case "audio":
+			if len(frame.Audio) == 0 || len(frame.Audio) > MaximumAudioBytes-result.AudioBytes {
+				return result, ErrIncomplete
+			}
+			result.AudioBytes += len(frame.Audio)
+			if err := emit(frame.Audio); err != nil {
+				return result, err
+			}
+		case "alignment":
+			if input.OnTimings != nil && len(frame.Words) > 0 && len(frame.Words) <= MaximumTextBytes && len(subtitles) < MaximumTextBytes {
+				subtitles = append(subtitles, frame.subtitle)
+				if timings := alignedTimings(script.spoken.text, subtitles); len(timings) > 0 {
+					if err := input.OnTimings(script.spoken.originalTimings(timings)); err != nil {
 						return result, err
 					}
 				}
 			}
-			if len(frame.Data) > 0 {
-				if len(frame.Data) > MaximumAudioBytes-result.AudioBytes {
-					return result, ErrIncomplete
-				}
-				result.AudioBytes += len(frame.Data)
-				if err := emit(frame.Data); err != nil {
-					return result, err
-				}
+		case "final":
+			if !frame.IsFinal || frame.Reason != "TTS_STREAM_FINAL_REASON_CLOSED" || result.AudioBytes == 0 || result.AudioBytes%2 != 0 {
+				return result, ErrIncomplete
 			}
-			if *frame.Code == 20_000_000 {
-				if result.AudioBytes == 0 || result.AudioBytes%2 != 0 {
-					return result, ErrIncomplete
-				}
-				return result, nil
-			}
+			// Subscriber quota uses original code points, never provider units.
+			result.Characters, _ = CharacterCount(input.Text)
+			return result, nil
 		default:
-			return result, providerFailure(response, *frame.Code, frame.Message, result.LogID)
+			return result, ErrIncomplete
 		}
 	}
+}
+
+func (u *SynthesisUsage) recordUsage(frame streamFrame, closed bool) error {
+	if frame.Usage.Characters == nil {
+		return nil
+	}
+	count := *frame.Usage.Characters
+	if count < 0 || count > MaximumTextBytes*2 || count < u.BillableCharacters {
+		return ErrIncomplete
+	}
+	u.BillableCharacters = count
+	u.UsageKnown = closed && count > 0
+	return nil
+}
+
+type streamFrame struct {
+	Usage struct {
+		Characters *int `json:"characters"`
+	} `json:"usage"`
+	Event string `json:"event"`
+	Audio []byte `json:"audio"`
+	subtitle
+	IsFinal bool   `json:"is_final"`
+	Reason  string `json:"reason"`
+	Error   struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+func (input Synthesis) languageCode() string {
+	// Sending plain "zh" neutralizes even the dedicated regional voices.
+	if input.Dialect == "" && (input.Language == "" || input.Language == "zh-cn") {
+		switch input.VoiceID {
+		case "multi_male_cantonesemalevoicedb_3_v3_uranus_bigtts", "multi_female_cantonesefemalevoicedb_4_v3_uranus_bigtts":
+			return "yue"
+		case "multi_female_sichuandialectfemalevoicedb_3_v3_uranus_bigtts":
+			return "zh-CN-x-sichuan"
+		case "multi_female_henandialectfemalevoicedb_1_v3_uranus_bigtts":
+			return "zh-CN-x-henan"
+		case "multi_female_changshadialectfemalevoicedb_1_v3_uranus_bigtts":
+			return "zh-CN-x-changsha"
+		}
+	}
+	if input.Dialect == "yue" {
+		return "yue"
+	}
+	if input.Dialect != "" {
+		return "zh-CN-x-" + input.Dialect
+	}
+	switch input.Language {
+	case "":
+		return "auto"
+	case "zh-cn":
+		return "zh"
+	case "en-gb":
+		return "en-GB"
+	case "es-es":
+		return "es"
+	case "es-mx":
+		return "es-MX"
+	case "pt-br":
+		return "pt-BR"
+	}
+	return input.Language
 }

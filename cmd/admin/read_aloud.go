@@ -14,14 +14,7 @@ import (
 )
 
 func readAloudServices(database *sql.DB, limits costcontrol.Limits) (adminportal.VoiceDiscovery, *readaloud.CatalogProbe, error) {
-	var discovery adminportal.VoiceDiscovery
-	if path := os.Getenv("JOURNAL_TTS_INVENTORY_CREDENTIALS_FILE"); path != "" {
-		value, err := readaloud.NewDiscoveryFromFile(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		discovery = value
-	}
+	discovery := readaloud.Discovery{}
 	path := os.Getenv("JOURNAL_TTS_API_KEY_FILE")
 	if path == "" {
 		return discovery, nil, nil

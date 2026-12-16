@@ -216,6 +216,9 @@ func (s *SessionService) Create(ctx context.Context, grant Grant, command Sessio
 			return SessionInfo{}, ErrInput
 		}
 		command.Text = voice.ProbeText
+		if command.Language != "" && command.Language != voice.Languages[0] && slices.Contains(voice.Languages, command.Language) {
+			command.Text = languageProbeSamples[command.Language]
+		}
 	}
 	if !voice.Allows(command.Synthesis) || voice.policyHash() != command.VoiceRevision {
 		return SessionInfo{}, ErrVoiceChanged
@@ -410,7 +413,7 @@ func sessionProblem(err error) string {
 		return "budget_protected"
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded), errors.Is(err, ErrSessionBusy):
 		return "service_busy"
-	case errors.As(err, &upstream) && upstream.Code == 45002001:
+	case errors.As(err, &upstream) && (upstream.Code == "empty_text" || upstream.Code == "invalid_text"):
 		return "no_readable_text"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"

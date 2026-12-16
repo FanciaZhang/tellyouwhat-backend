@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,8 +100,19 @@ func (s CatalogStore) Get(ctx context.Context, id string) (CatalogRevision, erro
 	}
 	return catalogRevision(s.DB.QueryRowContext(ctx, `SELECT document,published_at FROM journal_voice_catalog_revisions WHERE id=?`, id))
 }
-func (s CatalogStore) Current(ctx context.Context) (CatalogRevision, error) {
+
+// EditingBase keeps the optimistic lock when switching the active model.
+// An archived catalog is never a source of voices or synthetic approvals.
+func (s CatalogStore) EditingBase(ctx context.Context) (CatalogRevision, error) {
 	r, err := catalogRevision(s.DB.QueryRowContext(ctx, `SELECT r.document,r.published_at FROM journal_voice_catalog_current c JOIN journal_voice_catalog_revisions r ON r.id=c.revision_id WHERE c.singleton_id=1`))
+	if err == nil && slices.ContainsFunc(r.Voices, func(v Voice) bool { return v.ResourceID != ResourceID }) {
+		r.Voices = []Voice{}
+		r.DefaultVoiceID = ""
+	}
+	return r, err
+}
+func (s CatalogStore) Current(ctx context.Context) (CatalogRevision, error) {
+	r, err := s.EditingBase(ctx)
 	if err == nil {
 		err = r.ValidatePublication()
 	}

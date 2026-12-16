@@ -131,10 +131,8 @@ func (voice Voice) Validate() error {
 func (voice Voice) policyHash() string {
 	// Presentation-only edits do not invalidate audio or require paid synthesis.
 	texts := []string{voice.ProbeText}
-	for i, language := range voice.Languages {
-		if i > 0 {
-			texts = append(texts, languageProbeSamples[language])
-		}
+	for _, language := range voice.Languages {
+		texts = append(texts, languageProbeSamples[language])
 	}
 	policy := struct {
 		ID, Resource, Billing       string
@@ -224,6 +222,9 @@ func (catalog Catalog) Public() (PublicCatalog, error) {
 func (voice Voice) probes() []Synthesis {
 	base := Synthesis{Text: voice.ProbeText, VoiceID: voice.ID, Style: "natural", Language: voice.Languages[0]}
 	result := []Synthesis{base}
+	// The first case is the full public preview. Keep capability checks
+	// short to fit multilingual voices within the probe's one-minute budget.
+	base.Text = languageProbeSamples[base.Language]
 	for _, language := range voice.Languages[1:] {
 		probe := base
 		probe.Language = language

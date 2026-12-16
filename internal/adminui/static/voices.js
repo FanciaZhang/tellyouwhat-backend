@@ -10,7 +10,7 @@ function voicePolicy(v){return JSON.stringify([v.id,v.billingClass,v.probeText,v
 function voiceRememberProof(v){if(v.verification)voices.proofs.set(v.id,{policy:voicePolicy(v),value:v.verification});}
 function voiceProof(v){const p=voices.proofs.get(v.id);return p?.policy===voicePolicy(v)?p.value:null;}
 function voiceApproved(v){return !!voiceProof(v)||(voices.data.current?.voices||[]).some(old=>old.id===v.id&&old.approvedPolicySHA256&&voicePolicy(old)===voicePolicy(v));}
-function voiceStorage(){return 'voice-editor:'+state.user.id;}
+function voiceStorage(){return 'voice-editor-v3:'+state.user.id;}
 function voicePersist(){
  ai.dirty=true;
  sessionStorage.setItem(voiceStorage(),JSON.stringify({edit:voices.edit,proofs:[...voices.proofs]}));
@@ -34,11 +34,11 @@ async function openVoiceCatalog(){
   ai.dirty=Array.isArray(saved?.edit?.voices);voices.page=0;voiceList();
  });
 }
-function voiceControls(){return '<div class="ai-actions"><button id="voice-sync" data-ai-work '+(!voices.data.writesEnabled||!voices.data.syncEnabled?'disabled':'')+'>同步官方候选</button><button id="voice-add" '+(!voices.data.writesEnabled?'disabled':'')+'>添加音色</button><button id="voice-import" '+(!voices.data.writesEnabled?'disabled':'')+'>导入候选</button><input id="voice-import-file" type="file" accept="application/json,.json" hidden><button id="voice-batch" '+(!voices.data.writesEnabled||!voices.data.probesEnabled?'disabled':'')+'>批量验证候选</button><button id="voice-direct" data-ai-work '+(!voices.data.writesEnabled?'disabled':'')+'>直接开放候选（不试听）</button><button id="voice-history">历史版本</button><button id="voice-discard" class="quiet">放弃本机草稿并刷新</button></div>';}
+function voiceControls(){return '<div class="ai-actions"><button id="voice-sync" data-ai-work '+(!voices.data.writesEnabled||!voices.data.syncEnabled?'disabled':'')+'>载入 3.0 音色</button><button id="voice-add" '+(!voices.data.writesEnabled?'disabled':'')+'>添加音色</button><button id="voice-import" '+(!voices.data.writesEnabled?'disabled':'')+'>导入候选</button><input id="voice-import-file" type="file" accept="application/json,.json" hidden><button id="voice-batch" '+(!voices.data.writesEnabled||!voices.data.probesEnabled?'disabled':'')+'>批量验证候选</button><button id="voice-direct" data-ai-work '+(!voices.data.writesEnabled?'disabled':'')+'>直接开放候选（不试听）</button><button id="voice-history">历史版本</button><button id="voice-discard" class="quiet">放弃本机草稿并刷新</button></div>';}
 function voiceList(){
  aiNavigate('voices');
  const current=voices.data.current,stale=voices.edit.baseVersion!==(current?.version||'');
- aiFrame('手记 · 朗读音色','仅开放标准公共音色。可合成验证，也可由管理员确认后直接发布。',
+ aiFrame('手记 · 朗读音色','仅开放豆包 3.0 标准公共音色。可合成验证，也可由管理员确认后直接发布。',
   '<div class="card voice-catalog">'+(stale?'<p class="notice error">本机草稿基于较早版本，请先合并最新目录。</p><button id="voice-rebase" data-ai-work>合并最新发布版</button>':'')+
   voiceControls()+'<div class="prompt-two voice-filters"><label>搜索音色<input id="voice-search" type="search" value="'+aiEscape(voices.query)+'" placeholder="名称、说明或 ID"></label><label>语言<select id="voice-language"><option value="">全部语言</option>'+[...new Set(voices.edit.voices.flatMap(v=>v.languages))].sort().map(v=>'<option value="'+aiEscape(v)+'" '+(v===voices.language?'selected':'')+'>'+aiEscape(v)+'</option>').join('')+'</select></label></div><p id="voice-count" class="muted"></p><div id="voice-rows" class="ai-list"></div><div id="voice-pages" class="ai-actions"></div><div class="ai-foot"><span class="muted" id="voice-save-status">'+(ai.dirty?'有未发布的修改 · 已暂存在本机':'当前为已发布目录')+'</span><button id="voice-save" class="primary" data-ai-work '+(!voices.data.writesEnabled||stale?'disabled':'')+'>保存草稿并预览</button></div></div>',voiceBack);
  const render=()=>{
@@ -83,7 +83,7 @@ function voiceEditor(index,newVoice=false){
  aiNavigate('voice-editor');const v=voices.edit.voices[index],proof=voiceProof(v),writable=voices.data.writesEnabled;
  aiFrame(v.name||'新音色','能力变更后需要重新验证或由管理员确认。名称和排序不影响已有确认。',
   '<form class="card prompt-form" id="voice-form"><fieldset '+(!writable?'disabled':'')+'><legend>展示与调用</legend>'+
-  voiceField(v,'id','稳定音色 ID','text','required pattern="(?:[A-Za-z0-9_]|-){1,128}" '+(!newVoice&&voices.data.current?.voices.some(old=>old.id===v.id)?'readonly':''))+
+  voiceField(v,'id','稳定音色 ID','text','required pattern="multi_(?:male|female)_(?:[A-Za-z0-9_]|-){1,94}_v3_uranus_bigtts" '+(!newVoice&&voices.data.current?.voices.some(old=>old.id===v.id)?'readonly':''))+
   voiceField(v,'name','名称','text','required maxlength="80"')+voiceField(v,'description','说明','textarea','maxlength="500"')+
   '<div class="prompt-two">'+voiceField(v,'rank','排序（小的在前）','number','required min="0" max="10000" step="1"')+'<label>计费类别<select name="billingClass">'+Object.entries(voiceBilling).map(([id,name])=>'<option value="'+id+'" '+(v.billingClass===id?'selected':'')+'>'+name+'</option>').join('')+'</select></label></div>'+
   voiceField({...v,languages:v.languages.join(', ')},'languages','语言代码（逗号分隔，例如 zh-cn, en）','text','required')+
@@ -212,6 +212,7 @@ function voiceHistory(cursor='',previous=[]){
    if(ai.dirty&&!confirm('用历史内容替换本机未发布草稿？'))return;
    aiWork(async generation=>{
     const r=await api(voiceBase+'/revisions/'+encodeURIComponent(rows[Number(b.dataset.voiceRestore)].version));if(generation!==ai.generation)return;
+    if(!r.voices.every(v=>v.resourceID==='doubao-seed-tts-3.0'))throw new Error('当前模型不支持此版本的音色');
     r.voices.forEach(voiceRememberProof);
     voices.edit={baseVersion:voices.data.current?.version||'',defaultVoiceID:r.defaultVoiceID,voices:r.voices.map(voiceConfiguration)};
     voicePersist();voiceList();notice('历史内容已载入草稿，仍需预览和确认发布。');
@@ -225,7 +226,7 @@ function voiceImportCandidates(input){
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['voices','defaultVoiceID','baseVersion'].includes(k))||!Array.isArray(input.voices)||!input.voices.length||input.voices.length>5000)throw new Error('请导入包含 voices 数组的候选 JSON，最多 5000 个声音');
  const keys=Object.keys(voiceConfiguration({})),seen=new Set();
  const candidates=input.voices.map(value=>{
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!keys.includes(k))||typeof value.id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(value.id)||seen.has(value.id)||typeof value.name!=='string'||!value.name.trim()||[...value.name].length>80||!Array.isArray(value.languages)||!value.languages.length||value.languages.some(v=>typeof v!=='string'||!v))throw new Error('候选包含无效或重复的音色，或夹带验证证据；尚未导入任何修改');
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!keys.includes(k))||typeof value.id!=='string'||!/^multi_(?:male|female)_[A-Za-z0-9_-]{1,94}_v3_uranus_bigtts$/.test(value.id)||seen.has(value.id)||typeof value.name!=='string'||!value.name.trim()||[...value.name].length>80||!Array.isArray(value.languages)||!value.languages.length||value.languages.some(v=>typeof v!=='string'||!v))throw new Error('候选包含无效或重复的音色，或夹带验证证据；尚未导入任何修改');
   seen.add(value.id);
   for(const key of ['styles','dialects'])if(value[key]!==undefined&&(!Array.isArray(value[key])||value[key].some(v=>typeof v!=='string')))throw new Error('候选能力列表格式无效');
   if(value.description!==undefined&&(typeof value.description!=='string'||[...value.description].length>500)||typeof value.probeText!=='string'||!value.probeText.trim()||new TextEncoder().encode(value.probeText).length>180||value.supportsPitch!==undefined&&typeof value.supportsPitch!=='boolean'||!Number.isInteger(value.rank)||value.rank<0||value.rank>10000||value.billingClass!==undefined&&!Object.hasOwn(voiceBilling,value.billingClass))throw new Error('候选名称、短句、费用或排序格式无效');

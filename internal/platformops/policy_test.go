@@ -80,7 +80,7 @@ type readAloudProvider struct{ calls int }
 
 func (p *readAloudProvider) Synthesize(_ context.Context, _ readaloud.Synthesis, emit func([]byte) error) (readaloud.SynthesisUsage, error) {
 	p.calls++
-	return readaloud.SynthesisUsage{Characters: 2, UsageKnown: true, AudioBytes: 2}, emit([]byte{1, 2})
+	return readaloud.SynthesisUsage{Characters: 2, BillableCharacters: 4, UsageKnown: true, AudioBytes: 2}, emit([]byte{1, 2})
 }
 
 func TestReadAloudMySQLPauseBlocksNewPaidCallsBeforeReservation(t *testing.T) {
@@ -91,7 +91,7 @@ func TestReadAloudMySQLPauseBlocksNewPaidCallsBeforeReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	play := func() error {
-		_, err := speaker.Synthesize(context.Background(), readaloud.Synthesis{RequestID: uuid.NewString(), Text: "测试", VoiceID: "zh_female_xiaohe_uranus_bigtts"}, func([]byte) error { return nil })
+		_, err := speaker.Synthesize(context.Background(), readaloud.Synthesis{RequestID: uuid.NewString(), Text: "测试", VoiceID: "multi_female_zhixingnv_v3_uranus_bigtts"}, func([]byte) error { return nil })
 		return err
 	}
 	for _, appPause := range []bool{true, false} {
@@ -162,7 +162,7 @@ func TestReadAloudMySQLAutomaticProtectionAndSingleRecoveryProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = speaker.Synthesize(ctx, readaloud.Synthesis{RequestID: uuid.NewString(), Text: "测试", VoiceID: "zh_female_xiaohe_uranus_bigtts"}, func([]byte) error { return nil })
+	_, err = speaker.Synthesize(ctx, readaloud.Synthesis{RequestID: uuid.NewString(), Text: "测试", VoiceID: "multi_female_zhixingnv_v3_uranus_bigtts"}, func([]byte) error { return nil })
 	if !errors.Is(err, costcontrol.ErrProtectionActive) || provider.calls != 0 {
 		t.Fatal("automatic protection allowed paid TTS", err, provider.calls)
 	}

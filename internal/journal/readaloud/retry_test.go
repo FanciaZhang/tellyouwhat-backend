@@ -21,19 +21,19 @@ func TestRetryClassifiesOnlyDefiniteTransientRejections(t *testing.T) {
 	for _, tc := range []struct {
 		status      int
 		body, after string
-		code        int
+		code        string
 		retry       bool
 	}{
-		{200, `{"code":55000000,"message":"private"}`, "", 55000000, true},
-		{200, `{"code":45000000,"message":"quota exceeded for types: concurrency"}`, "", 45000000, true},
-		{400, `{"code":45000000,"message":"quota exceeded for types: concurrency"}`, "", 45000000, true},
-		{400, `{"code":45000000,"message":"bad input"}`, "", 45000000, false},
-		{200, `{"code":45000000,"message":"speaker permission denied"}`, "", 45000000, false},
-		{200, `{"code":45002001,"message":"No readable text!"}`, "", 45002001, false},
-		{429, "", "1", 0, true}, {429, "", "30", 0, false}, {429, "", "invalid", 0, false},
-		{502, "private", "", 0, true}, {503, "", "", 0, true}, {504, "", "", 0, true},
-		{503, `{"code":45000001,"message":"private"}`, "", 45000001, false},
-		{401, "", "", 0, false}, {403, "", "", 0, false}, {400, "", "", 0, false}, {307, "", "", 0, false},
+		{200, `{"event":"error","error":{"code":"internal_error","message":"private"}}`, "", "internal_error", true},
+		{200, `{"event":"error","error":{"code":"concurrent_limit_exceeded"}}`, "", "concurrent_limit_exceeded", true},
+		{429, `{"event":"error","error":{"code":"rate_limit_exceeded"}}`, "1", "rate_limit_exceeded", true},
+		{400, `{"event":"error","error":{"code":"invalid_text"}}`, "", "invalid_text", false},
+		{403, `{"event":"error","error":{"code":"forbidden"}}`, "", "forbidden", false},
+		{200, `{"event":"error","error":{"code":"voice_access_denied"}}`, "", "voice_access_denied", false},
+		{429, "", "1", "", true}, {429, "", "30", "", false}, {429, "", "invalid", "", false},
+		{502, "private", "", "", true}, {503, "", "", "", true}, {504, "", "", "", true},
+		{503, `{"event":"error","error":{"code":"private"}}`, "", "unknown", false},
+		{401, "", "", "", false}, {402, "", "", "", false}, {403, "", "", "", false}, {400, "", "", "", false}, {307, "", "", "", false},
 	} {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Retry-After", tc.after)
@@ -48,7 +48,7 @@ func TestRetryClassifiesOnlyDefiniteTransientRejections(t *testing.T) {
 			t.Fatalf("unsafe classification: %v", err)
 		}
 		if delay, retry := transientFailure(err); retry != tc.retry || (tc.after == "1" && delay != time.Second) {
-			t.Fatalf("status=%d code=%d delay=%v retry=%v", tc.status, tc.code, delay, retry)
+			t.Fatalf("status=%d code=%s delay=%v retry=%v", tc.status, tc.code, delay, retry)
 		}
 	}
 	for _, err := range []error{ErrIncomplete, ErrProvider, errProviderTimeout, context.Canceled, context.DeadlineExceeded,
@@ -59,30 +59,19 @@ func TestRetryClassifiesOnlyDefiniteTransientRejections(t *testing.T) {
 	}
 }
 
-func TestUsageOnFailedStreamPreventsAutomaticReplay(t *testing.T) {
-	for _, tc := range []struct {
-		status int
-		body   string
-		known  bool
-	}{
-		{200, `{"code":55000000,"usage":{"text_words":1}}`, true},
-		{503, `{"code":55000000,"usage":{"text_words":1}}`, true},
-		{200, `{"code":0,"usage":{"text_words":1}}{"code":55000000}`, false},
-	} {
-		var calls atomic.Int32
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(tc.status)
-			fmt.Fprint(w, tc.body)
-		}))
-		p, _ := NewProvider(server.URL, "test", server.Client())
-		ledger := &reservationFixture{}
-		s, _ := NewAccountSynthesizer(ledger, p, quotaGrant(time.Now()), "revision", time.Now)
-		usage, err := s.Synthesize(context.Background(), validSynthesis(), func([]byte) error { return nil })
-		server.Close()
-		if !errors.Is(err, ErrProvider) || calls.Load() != 1 || usage.Characters != 1 || ledger.known != tc.known {
-			t.Fatal("reported usage lost or replayed", tc.status, usage, err)
-		}
+func TestPartialV3StreamIsNotBilledAsCompleteOrReplayed(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, readyFrame+`{"event":"audio","audio":"AQI="}{"event":"error","error":{"code":"internal_error"}}`)
+	}))
+	defer server.Close()
+	p, _ := NewProvider(server.URL, "test", server.Client())
+	ledger := &reservationFixture{}
+	s, _ := NewAccountSynthesizer(ledger, p, quotaGrant(time.Now()), "revision", time.Now)
+	usage, err := s.Synthesize(context.Background(), validSynthesis(), func([]byte) error { return nil })
+	if !errors.Is(err, ErrProvider) || calls.Load() != 1 || usage.AudioBytes != 2 || ledger.known {
+		t.Fatal("uncertain usage lost or replayed", usage, err)
 	}
 }
 
@@ -115,7 +104,7 @@ func TestProviderCannotReadTextReturnsAnActionableTerminalState(t *testing.T) {
 	var calls atomic.Int32
 	f.s.provider = synthesisFunc(func(context.Context, Synthesis, func([]byte) error) (SynthesisUsage, error) {
 		calls.Add(1)
-		return SynthesisUsage{}, &ProviderError{Status: 200, Code: 45002001}
+		return SynthesisUsage{}, &ProviderError{Status: 200, Code: "empty_text"}
 	})
 	if _, err := f.s.Create(context.Background(), f.grant, f.command); err != nil {
 		t.Fatal(err)
@@ -151,9 +140,9 @@ func TestJournalSpeechRetryRechecksAccessAndChargesOneCustomerClaim(t *testing.T
 			t.Error("unfiltered source reached provider")
 		}
 		if len(traceIDs) == 1 {
-			return SynthesisUsage{}, &ProviderError{Status: 200, Code: 55000000, LogID: "private-response"}
+			return SynthesisUsage{}, &ProviderError{Status: 200, Code: "internal_error", LogID: "private-response"}
 		}
-		return SynthesisUsage{AudioBytes: 2, Characters: 2, UsageKnown: true}, emit([]byte{1, 0})
+		return SynthesisUsage{AudioBytes: 2, Characters: 2, BillableCharacters: 4, UsageKnown: true}, emit([]byte{1, 0})
 	})
 	f.s.provider, err = NewMeteredSynthesizer(attempt, controller, StandardCharacterNanos)
 	if err != nil {
@@ -179,7 +168,7 @@ func TestJournalSpeechRetryRechecksAccessAndChargesOneCustomerClaim(t *testing.T
 	if len(traceIDs) != 2 || traceIDs[0] != row.ID || traceIDs[1] == row.ID || len(costs.attempts) != 2 || costs.attempts[0].ID == costs.attempts[1].ID || !slices.Equal(costs.settled, []bool{false, true}) {
 		t.Fatal("separate cost accounting lost")
 	}
-	if !strings.Contains(logs.String(), `"provider_code":55000000`) || !strings.Contains(logs.String(), `"reason":"recovered"`) || strings.Contains(logs.String(), "private-response") || strings.Contains(logs.String(), "合") || strings.Contains(logs.String(), f.grant.Subject.ID) {
+	if !strings.Contains(logs.String(), `"provider_code":"internal_error"`) || !strings.Contains(logs.String(), `"reason":"recovered"`) || strings.Contains(logs.String(), "private-response") || strings.Contains(logs.String(), "合") || strings.Contains(logs.String(), f.grant.Subject.ID) {
 		t.Fatal("missing or unsafe retry diagnostics")
 	}
 }

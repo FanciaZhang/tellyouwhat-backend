@@ -84,12 +84,12 @@ func TestPhraseSplitNeverSubmitsAnEmptySuffix(t *testing.T) {
 	calls := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
-		fmt.Fprint(w, `{"code":0,"data":"`+strings.Repeat("AAAA", 32)+`"}{"code":20000000,"usage":{"text_words":40}}`)
+		fmt.Fprint(w, readyFrame+`{"event":"audio","audio":"`+strings.Repeat("AAAA", 32)+`"}`+closedFrame)
 	}))
 	defer server.Close()
 	p, _ := NewProvider(server.URL, "test", server.Client())
 	input := validSynthesis()
-	input.Dialect, input.Text = "beijing", strings.Repeat("正", 40)+"。"
+	input.Language, input.Text = "hi", strings.Repeat("正", 40)+"。"
 	input.OnTimings = func(cues []Timing) error {
 		if len(cues) != 1 || cues[0].UTF16Length != 40 {
 			t.Error("wrong phrase range")

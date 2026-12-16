@@ -60,12 +60,12 @@ func metered(t *testing.T, store *spendStore, provider Synthesizer) *MeteredSynt
 }
 func TestMeteredSpeechCountsUnicodeAndSettlesProviderUsage(t *testing.T) {
 	store := &spendStore{}
-	p := &spendingProvider{usage: SynthesisUsage{Characters: 7, UsageKnown: true, AudioBytes: 2}}
+	p := &spendingProvider{usage: SynthesisUsage{Characters: 7, BillableCharacters: 8, UsageKnown: true, AudioBytes: 2}}
 	s := metered(t, store, p)
 	input := validSynthesis()
 	input.Text = "你a e\u0301🙂\n"
 	_, err := s.Synthesize(context.Background(), input, func([]byte) error { return nil })
-	if err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 7*StandardCharacterNanos || store.attempts[0].Operation != "journal.read_aloud" || !store.known || store.actual != 7*StandardCharacterNanos {
+	if err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 8*StandardCharacterNanos || store.attempts[0].Operation != "journal.read_aloud" || !store.known || store.actual != 8*StandardCharacterNanos {
 		t.Fatal("wrong character reservation or actual settlement", err, store)
 	}
 	if _, err = CharacterCount(string([]byte{0xff})); err == nil {
@@ -107,5 +107,16 @@ func TestMeteredSpeechDoesNotReleaseZeroUsageForSuccessfulAudio(t *testing.T) {
 	_, err := metered(t, store, p).Synthesize(context.Background(), validSynthesis(), func([]byte) error { return nil })
 	if err != nil || store.known || len(store.attempts) != 1 {
 		t.Fatal("nonempty synthesis falsely settled as free", err, store)
+	}
+}
+
+func TestV3PricingDoesNotDoubleSubscriberQuotas(t *testing.T) {
+	for text, want := range map[string]int{"你好，world!": 11, "日本のアニメ": 8, "a😇\n": 3, "𠀀": 2, "": 0} {
+		if billableCharacters(text) != want {
+			t.Fatalf("incorrect V3 cost for %q", text)
+		}
+	}
+	if n, _ := CharacterCount("今天"); n != 2 || StandardCharacterNanos != 150000 {
+		t.Fatal("incorrect user allowance or 3.0 price")
 	}
 }

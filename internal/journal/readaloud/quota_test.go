@@ -20,7 +20,7 @@ func TestUnitRequestFingerprintBindsAllPaidInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*Synthesis){
-		func(s *Synthesis) { s.Text += "。" }, func(s *Synthesis) { s.VoiceID = "another_voice" },
+		func(s *Synthesis) { s.Text += "。" }, func(s *Synthesis) { s.VoiceID = "multi_male_m191_v3_uranus_bigtts" },
 		func(s *Synthesis) { s.Pitch = 1 }, func(s *Synthesis) { s.Style = "calm" },
 		func(s *Synthesis) { s.Dialect = "yue" }, func(s *Synthesis) { s.Language = "en" },
 	} {

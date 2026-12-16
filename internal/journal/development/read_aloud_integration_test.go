@@ -57,7 +57,7 @@ func TestConfiguredReadAloudTiming(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			var pcm []byte
 			var cues []readaloud.Timing
-			input := readaloud.Synthesis{RequestID: uuid.NewString(), Text: sample.text, VoiceID: "zh_female_xiaohe_uranus_bigtts", Style: "natural", Dialect: sample.dialect,
+			input := readaloud.Synthesis{RequestID: uuid.NewString(), Text: sample.text, VoiceID: "multi_female_zhixingnv_v3_uranus_bigtts", Style: "natural", Dialect: sample.dialect,
 				OnTimings: func(values []readaloud.Timing) error { cues = append([]readaloud.Timing(nil), values...); return nil }}
 			usage, callErr := metered.Synthesize(t.Context(), input, func(data []byte) error { pcm = append(pcm, data...); return nil })
 			receipt := struct {
@@ -104,7 +104,7 @@ func TestConfiguredReadAloudJournalProjection(t *testing.T) {
 	defer cancel()
 	now := time.Now().UTC()
 	voice, _, err := readaloud.VerifyVoice(ctx, readaloud.Voice{
-		ID: "zh_female_xiaohe_uranus_bigtts", Name: "小何", Languages: []string{"zh-cn"}, Styles: []string{"natural"},
+		ID: "multi_female_zhixingnv_v3_uranus_bigtts", Name: "知性女声 3.0", Languages: []string{"zh-cn"}, Styles: []string{"natural"},
 		ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "早上好。"}, metered, now)
 	if err != nil {
 		t.Fatal(err)

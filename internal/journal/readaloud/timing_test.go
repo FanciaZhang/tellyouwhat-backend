@@ -36,29 +36,25 @@ func TestSubtitlePositionsUseOriginalUTF16AndReplayInAudioOrder(t *testing.T) {
 
 func TestUnsupportedSubtitleVoiceUsesBoundedRealPhraseBoundaries(t *testing.T) {
 	input := validSynthesis()
-	input.Dialect = "beijing"
+	input.Language = "hi"
 	input.Text = strings.Repeat("这是没有标点的合成测试文字", 9)
 	var received []Timing
 	total, calls := 0, 0
 	input.OnTimings = func(cues []Timing) error { received = cues; return nil }
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Params struct {
-				Text  string `json:"text"`
-				Audio struct {
-					Subtitle bool `json:"enable_subtitle"`
-				} `json:"audio_params"`
-			} `json:"req_params"`
+			Text     string
+			Subtitle bool `json:"enable_subtitle"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if len(body.Params.Text) > 120 || body.Params.Audio.Subtitle {
+		if len(body.Text) > 120 || body.Subtitle {
 			t.Error("unbounded or unsupported subtitle request")
 		}
 		calls++
-		fmt.Fprintf(w, `{"code":0,"data":%q}`+"\n", base64.StdEncoding.EncodeToString(make([]byte, 48000)))
-		fmt.Fprintf(w, `{"code":20000000,"usage":{"text_words":%d}}`, utf8.RuneCountInString(body.Params.Text))
+		fmt.Fprintf(w, readyFrame+`{"event":"audio","audio":%q}`+"\n", base64.StdEncoding.EncodeToString(make([]byte, 48000)))
+		fmt.Fprintln(w, closedFrame)
 	}))
 	defer server.Close()
 	provider, _ := NewProvider(server.URL, "synthetic-key", server.Client())
@@ -71,13 +67,13 @@ func TestUnsupportedSubtitleVoiceUsesBoundedRealPhraseBoundaries(t *testing.T) {
 	}
 }
 
-func TestSubtitleSupportFallsBackForOtherScriptsAndDialects(t *testing.T) {
+func TestV3SubtitleSupportFollowsLanguageTable(t *testing.T) {
 	for _, test := range []struct {
 		text, language, dialect string
 		want                    bool
 	}{
 		{"今天 walking 123 😀。", "", "", true}, {"English text.", "en", "", true},
-		{"今日は", "", "", false}, {"привет", "", "", false}, {"bonjour", "fr", "", false}, {"今天", "zh-cn", "beijing", false},
+		{"今日は", "ja", "", true}, {"привет", "ru", "", true}, {"bonjour", "fr", "", true}, {"今天", "zh-cn", "beijing", true}, {"hej", "sv", "", false},
 	} {
 		input := validSynthesis()
 		input.Text = test.text

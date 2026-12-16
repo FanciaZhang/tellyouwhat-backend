@@ -38,6 +38,9 @@ func nonSpeech(r rune) bool {
 }
 
 func hasSpeech(text string) bool {
+	if strings.Contains(text, "[") {
+		text = expressionTag.ReplaceAllString(text, "")
+	}
 	for _, r := range text {
 		if (unicode.IsLetter(r) || unicode.IsNumber(r)) && !nonSpeech(r) {
 			return true
@@ -69,7 +72,10 @@ func projectSpeech(raw string) speechText {
 				}
 				continue
 			}
-			if nonSpeech(r) {
+			if emojiExpression(r) != "" && emojiExpression(previous) != "" {
+				continue
+			}
+			if nonSpeech(r) && emojiExpression(r) == "" {
 				if (r >= 0x1F000 && r <= 0x1FAFF || r >= 0x2600 && r <= 0x27BF) && asciiWord(previous) {
 					icon = start
 				}

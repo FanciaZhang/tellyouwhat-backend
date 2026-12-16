@@ -51,7 +51,7 @@ func (s *Server) GetVoiceCatalog(c *gin.Context) {
 	if _, ok := s.voiceCatalogAccess(c, false, false); !ok {
 		return
 	}
-	current, err := s.config.VoiceCatalog.Current(c.Request.Context())
+	current, err := s.config.VoiceCatalog.EditingBase(c.Request.Context())
 	var value any = current
 	if errors.Is(err, readaloud.ErrCatalogNotFound) {
 		value = nil

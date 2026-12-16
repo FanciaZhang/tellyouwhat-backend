@@ -23,16 +23,16 @@ func transientFailure(err error) (time.Duration, bool) {
 		return 0, false
 	}
 	switch e.Status {
-	case http.StatusBadRequest:
-		return e.retryAfter, e.busy
 	case http.StatusOK, http.StatusTooManyRequests, http.StatusInternalServerError,
 		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		// 45000000 also covers invalid payloads and permissions. Only a
-		// confirmed concurrency rejection is transient.
-		return e.retryAfter, e.busy || e.Code == 55000000 || (e.Code == 0 && e.Status != http.StatusOK)
-	default:
-		return 0, false
+		switch e.Code {
+		case "rate_limit_exceeded", "concurrent_limit_exceeded", "internal_error":
+			return e.retryAfter, true
+		case "":
+			return e.retryAfter, e.Status != http.StatusOK
+		}
 	}
+	return 0, false
 }
 
 func attemptReason(err error) string {
@@ -49,9 +49,9 @@ func attemptReason(err error) string {
 		return "provider_timeout"
 	case errors.Is(err, ErrIncomplete):
 		return "incomplete_audio"
-	case upstream != nil && upstream.busy:
+	case upstream != nil && upstream.Code == "concurrent_limit_exceeded":
 		return "provider_concurrency"
-	case upstream != nil && upstream.Code == 45002001:
+	case upstream != nil && (upstream.Code == "empty_text" || upstream.Code == "invalid_text"):
 		return "no_readable_text"
 	case errors.Is(err, ErrProvider):
 		return "provider_error"
@@ -89,7 +89,7 @@ func (s *AccountSynthesizer) attempts(ctx context.Context, input Synthesis, emit
 		}
 		delay, transient := transientFailure(err)
 		retry := attempt == 1 && s.grant.Purpose == "journal" && transient && ctx.Err() == nil &&
-			!output && usage.AudioBytes == 0 && usage.Characters == 0
+			!output && usage.AudioBytes == 0 && usage.Characters == 0 && usage.BillableCharacters == 0
 		if retry {
 			delay = max(delay, time.Duration(300+rand.IntN(251))*time.Millisecond)
 			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+time.Second {
@@ -97,7 +97,8 @@ func (s *AccountSynthesizer) attempts(ctx context.Context, input Synthesis, emit
 			}
 		}
 		// Allowlist fields only: no provider messages, text, credentials or identities.
-		var status, code int
+		var status int
+		var code string
 		var upstream *ProviderError
 		if errors.As(err, &upstream) {
 			status, code = upstream.Status, upstream.Code

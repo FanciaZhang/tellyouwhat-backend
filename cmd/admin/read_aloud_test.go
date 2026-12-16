@@ -10,13 +10,12 @@ import (
 )
 
 func TestReadAloudServicesAreExplicitAndBudgeted(t *testing.T) {
-	t.Setenv("JOURNAL_TTS_INVENTORY_CREDENTIALS_FILE", "")
 	t.Setenv("JOURNAL_TTS_API_KEY_FILE", "")
 	t.Setenv("JOURNAL_TTS_PROBE_DAILY_CHARACTERS", "")
 	limits := costcontrol.Limits{MonthlyBudgetNanos: costcontrol.NanosPerCNY * 10, MaxConcurrent: 2, LeaseDuration: time.Minute}
 	d, p, err := readAloudServices(nil, limits)
-	if err != nil || d != nil || p != nil {
-		t.Fatal("unconfigured services enabled", err)
+	if err != nil || d == nil || p != nil {
+		t.Fatal("public listing unavailable or paid provider enabled without credentials", err)
 	}
 	file := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(file, []byte("fixture-key"), 0600); err != nil {
@@ -24,7 +23,7 @@ func TestReadAloudServicesAreExplicitAndBudgeted(t *testing.T) {
 	}
 	t.Setenv("JOURNAL_TTS_API_KEY_FILE", file)
 	d, p, err = readAloudServices(nil, limits)
-	if err != nil || d != nil || p == nil || p.Provider == nil || p.Quotas == nil || p.DailyCharacters != 33333 {
+	if err != nil || d == nil || p == nil || p.Provider == nil || p.Quotas == nil || p.DailyCharacters != 33333 {
 		t.Fatal("missing budgeted probe wiring", err)
 	}
 	t.Setenv("JOURNAL_TTS_PROBE_DAILY_CHARACTERS", "-1")

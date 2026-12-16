@@ -4,14 +4,26 @@ import (
 	"context"
 	"errors"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 )
 
-// The configured price is CNY nanos per Unicode code point, not UTF-8 byte or
-// user-perceived grapheme. Standard TTS 2.0 is 3 CNY per 10,000 characters.
-const StandardCharacterNanos int64 = 300_000
+// V3 costs CNY 1.50 per 10,000 billable characters. Subscriber
+// allowances continue to use actual text length, independent of vendor pricing.
+const StandardCharacterNanos int64 = 150_000
+
+func billableCharacters(text string) int {
+	count := 0
+	for _, r := range text {
+		count++
+		if unicode.Is(unicode.Han, r) {
+			count++
+		}
+	}
+	return count
+}
 
 var ErrSettlement = errors.New("read-aloud cost settlement unavailable")
 
@@ -36,22 +48,25 @@ func CharacterCount(text string) (int, error) {
 }
 
 func (s *MeteredSynthesizer) Synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (SynthesisUsage, error) {
-	if s == nil || !input.Valid() || emit == nil {
+	if s == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return SynthesisUsage{}, ErrInput
 	}
 	if err := ctx.Err(); err != nil {
 		return SynthesisUsage{}, err
 	}
-	characters, _ := CharacterCount(input.Text)
-	lease, err := s.costs.Reserve(ctx, "journal", "journal.read_aloud", ResourceID, int64(characters)*s.nanosPerCharacter)
+	var estimate int64
+	for _, part := range input.phrases() {
+		estimate += int64(billableCharacters(renderSpeech(part.text).wire)) * s.nanosPerCharacter
+	}
+	lease, err := s.costs.Reserve(ctx, "journal", "journal.read_aloud", ResourceID, estimate)
 	if err != nil {
 		return SynthesisUsage{}, err
 	}
 	usage, err := s.provider.Synthesize(ctx, input, emit)
 	actual := int64(0)
-	known := usage.UsageKnown && usage.Characters >= 0 && usage.Characters <= MaximumTextBytes*2 && (usage.Characters > 0 || err != nil)
+	known := usage.UsageKnown && usage.BillableCharacters >= 0 && usage.BillableCharacters <= MaximumTextBytes*2 && (usage.BillableCharacters > 0 || err != nil)
 	if known {
-		actual = int64(usage.Characters) * s.nanosPerCharacter
+		actual = int64(usage.BillableCharacters) * s.nanosPerCharacter
 	}
 	// Never release a reservation merely because the client disconnected, the
 	// provider response was truncated, or the result is unknown. Settle even when

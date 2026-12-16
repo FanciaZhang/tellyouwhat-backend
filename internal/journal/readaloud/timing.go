@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -87,19 +88,31 @@ func alignedTimings(text string, subtitles []subtitle) []Timing {
 	return result
 }
 
-// Unsupported subtitle languages use real phrase audio boundaries, not a
-// character/time estimate. All parts share the original quota reservation.
-func (provider *Provider) synthesizePhrases(ctx context.Context, input Synthesis, emit func([]byte) error) (total SynthesisUsage, err error) {
-	total.UsageKnown = true
-	var timings []Timing
+type speechPhrase struct {
+	start int
+	text  string
+}
+
+// The cost estimate and the provider must see the same phrase boundaries.
+// A tag can contain spaces, so consume a complete tag as one indivisible token.
+func (input Synthesis) phrases() []speechPhrase {
+	if input.OnTimings == nil || supportsSubtitles(input) {
+		return []speechPhrase{{text: input.Text}}
+	}
+	var parts []speechPhrase
+	tags := map[int]int{}
+	for _, match := range expressionTag.FindAllStringIndex(input.Text, -1) {
+		tags[match[0]] = match[1] - match[0]
+	}
 	for start := 0; start < len(input.Text); {
 		end, boundary := start, start
-		for offset, r := range input.Text[start:] {
-			size := len(string(r))
-			if offset+size > 120 {
+		for end < len(input.Text) {
+			r, size := utf8.DecodeRuneInString(input.Text[end:])
+			size = max(size, tags[end])
+			if end+size-start > 120 {
 				break
 			}
-			end = start + offset + size
+			end += size
 			if unicode.IsSpace(r) || strings.ContainsRune("。！？.!?；;，,", r) {
 				boundary = end
 			}
@@ -107,15 +120,25 @@ func (provider *Provider) synthesizePhrases(ctx context.Context, input Synthesis
 		if end < len(input.Text) && boundary > start {
 			end = boundary
 		}
+		if text := input.Text[start:end]; hasSpeech(text) {
+			parts = append(parts, speechPhrase{start, text})
+		}
+		start = end
+	}
+	return parts
+}
+
+// Unsupported subtitle languages use real phrase audio boundaries, not a
+// character/time estimate. All parts share the original quota reservation.
+func (provider *Provider) synthesizePhrases(ctx context.Context, input Synthesis, emit func([]byte) error) (total SynthesisUsage, err error) {
+	total.UsageKnown = true
+	var timings []Timing
+	for _, phrase := range input.phrases() {
 		part := input
 		part.RequestID = uuid.NewString()
-		part.Text = input.Text[start:end]
+		part.Text = phrase.text
 		part.OnTimings = nil
 		before := total.AudioBytes
-		if !hasSpeech(part.Text) {
-			start = end
-			continue
-		}
 		usage, callErr := provider.synthesize(ctx, part, func(data []byte) error {
 			if len(data) > MaximumAudioBytes-total.AudioBytes {
 				return ErrIncomplete
@@ -124,16 +147,16 @@ func (provider *Provider) synthesizePhrases(ctx context.Context, input Synthesis
 			return emit(data)
 		})
 		total.Characters += usage.Characters
+		total.BillableCharacters += usage.BillableCharacters
 		total.UsageKnown = total.UsageKnown && usage.UsageKnown
 		total.LogID = usage.LogID
 		if callErr != nil {
 			return total, callErr
 		}
-		timings = append(timings, Timing{before * 1000 / (SampleRate * 2), total.AudioBytes * 1000 / (SampleRate * 2), utf16Length(input.Text[:start]), utf16Length(part.Text)})
+		timings = append(timings, Timing{before * 1000 / (SampleRate * 2), total.AudioBytes * 1000 / (SampleRate * 2), utf16Length(input.Text[:phrase.start]), utf16Length(part.Text)})
 		if err = input.OnTimings(slices.Clone(timings)); err != nil {
 			return total, err
 		}
-		start = end
 	}
 	return total, nil
 }
@@ -154,12 +177,16 @@ func validTimings(timings []Timing, length int) bool {
 }
 
 func supportsSubtitles(input Synthesis) bool {
-	if input.Dialect != "" || (input.Language != "" && input.Language != "zh-cn" && input.Language != "en") {
+	// V3 rejects unsupported languages when subtitles are requested.
+	switch input.languageCode() {
+	case "cs", "da", "fi", "hi", "hu", "no", "sv":
 		return false
-	}
-	for _, r := range input.Text {
-		if unicode.IsLetter(r) && r > unicode.MaxASCII && !unicode.Is(unicode.Han, r) {
-			return false
+	case "auto":
+		// Without an explicit language we cannot assume timestamp support.
+		for _, r := range input.Text {
+			if unicode.IsLetter(r) && r > unicode.MaxASCII && !unicode.Is(unicode.Han, r) && !unicode.Is(unicode.Hiragana, r) && !unicode.Is(unicode.Katakana, r) && !unicode.Is(unicode.Hangul, r) {
+				return false
+			}
 		}
 	}
 	return true

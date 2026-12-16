@@ -2,7 +2,7 @@ package readaloud
 
 // Samples match the explicit language; provider output is not a translation check.
 var languageProbeSamples = map[string]string{
-	"zh-cn": "今天风很轻。", "en": "A quiet day.",
+	"zh-cn": "今天风很轻。", "en": "A quiet day.", "en-gb": "A quiet day.", "yue": "今日天氣好好。",
 	"ja": "今日は穏やかです。", "ko": "오늘은 조용한 날입니다.",
 	"fr": "Une journée paisible.", "de": "Ein ruhiger Tag.",
 	"es-mx": "Un día tranquilo.", "es-es": "Un día tranquilo.",

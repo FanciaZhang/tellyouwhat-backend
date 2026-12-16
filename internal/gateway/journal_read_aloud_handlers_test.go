@@ -30,13 +30,13 @@ func (catalogSpeechFixture) Synthesize(_ context.Context, _ readaloud.Synthesis,
 	return readaloud.SynthesisUsage{AudioBytes: 2}, emit([]byte{1, 2})
 }
 func TestReadAloudCatalogPublicHTTPAndConditionalCache(t *testing.T) {
-	voice := readaloud.Voice{ID: "synthetic_voice", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
+	voice := readaloud.Voice{ID: "multi_male_synthetic_v3_uranus_bigtts", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
 	voice, _, err := readaloud.VerifyVoice(context.Background(), voice, catalogSpeechFixture{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	candidate := voice
-	candidate.ID = "candidate_voice"
+	candidate.ID = "multi_female_candidate_v3_uranus_bigtts"
 	candidate.Enabled = false
 	current := &readAloudCatalogFixture{revision: readaloud.CatalogRevision{Catalog: readaloud.Catalog{Version: uuid.NewString(), DefaultVoiceID: voice.ID, Voices: []readaloud.Voice{candidate, voice}}}}
 	server := &Server{readAloudCatalog: current}
@@ -62,7 +62,7 @@ func TestReadAloudCatalogPublicHTTPAndConditionalCache(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil || len(catalog.Voices) != 1 || catalog.Voices[0].Dialects == nil {
 		t.Fatal("public metadata shape invalid", err, catalog)
 	}
-	for _, private := range []string{"probeText", "verification", "resourceID", "billingClass", "candidate_voice"} {
+	for _, private := range []string{"probeText", "verification", "resourceID", "billingClass", "multi_female_candidate_v3_uranus_bigtts"} {
 		if strings.Contains(response.Body.String(), private) {
 			t.Fatal("private/unpublished data leaked", private)
 		}

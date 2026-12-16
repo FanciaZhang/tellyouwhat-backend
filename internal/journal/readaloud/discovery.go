@@ -1,190 +1,130 @@
 package readaloud
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"slices"
 	"strings"
-	"time"
-
-	"github.com/volcengine/volcengine-go-sdk/service/speechsaasprod"
-	"github.com/volcengine/volcengine-go-sdk/volcengine"
-	"github.com/volcengine/volcengine-go-sdk/volcengine/credentials"
-	"github.com/volcengine/volcengine-go-sdk/volcengine/request"
-	"github.com/volcengine/volcengine-go-sdk/volcengine/session"
 )
 
-var (
-	ErrDiscovery            = errors.New("voice inventory unavailable")
-	ErrDiscoveryCredentials = errors.New("voice inventory credentials unavailable")
-)
+var ErrDiscovery = errors.New("voice inventory unavailable")
 
-type speakerInventoryAPI interface {
-	ListSpeakersWithContext(volcengine.Context, *speechsaasprod.ListSpeakersInput, ...request.Option) (*speechsaasprod.ListSpeakersOutput, error)
-}
-type Discovery struct{ api speakerInventoryAPI }
 type DiscoveryIssue struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
 }
+
 type DiscoveredVoices struct {
 	Voices        []VoiceConfiguration `json:"voices"`
 	Issues        []DiscoveryIssue     `json:"issues"`
 	ProviderCount int                  `json:"providerCount"`
 }
-type boundedInventoryTransport struct{ base http.RoundTripper }
-type inventoryBody struct {
-	io.Reader
-	io.Closer
+
+// The V3 public list has repeated entries across categories. Keep one stable
+// ID per voice in listening order. No runtime HTML scraping or account keys.
+// Source: https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh
+type publicVoice struct {
+	id, name, category, languages string
 }
 
-func (t boundedInventoryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	response, err := t.base.RoundTrip(r)
-	if err == nil {
-		response.Body = inventoryBody{io.LimitReader(response.Body, 4<<20), response.Body}
-	}
-	return response, err
+var publicVoices = []publicVoice{
+	{"multi_female_zhixingnv_v3_uranus_bigtts", "知性女声 3.0", "通用场景", "zh-cn ja ko fr de it vi th id ms fil"},
+	{"multi_male_m191_v3_uranus_bigtts", "云舟 3.0", "通用场景", "zh-cn ja ko es-es es-mx pt pt-br ru ar pl tr"},
+	{"multi_female_tuanzi_v3_uranus_bigtts", "团子 3.0", "通用场景", "zh-cn"},
+	{"multi_female_xiaohe_taiwan_v3_uranus_bigtts", "小何 3.0", "陪聊", "zh-cn"},
+	{"multi_female_wenrouxiaoya_v3_uranus_bigtts", "温柔小雅 3.0", "通用场景", "zh-cn ja ko fr it es-es pt-br"},
+	{"multi_male_shenyeboke_v3_uranus_bigtts", "深夜播客 3.0", "有声阅读", "zh-cn"},
+	{"multi_male_youyoujunzi_v3_uranus_bigtts", "悠悠君子 3.0", "通用场景", "zh-cn"},
+	{"multi_male_taocheng_v3_uranus_bigtts", "小天 3.0", "通用场景", "zh-cn ja ko de ru vi id"},
+	{"multi_female_kefunvsheng_v3_uranus_bigtts", "暖阳女声 3.0", "客服场景", "zh-cn"},
+	{"multi_female_wenroushunv_v3_uranus_bigtts", "温柔淑女 3.0", "通用场景", "zh-cn"},
+	{"multi_male_ruyayichen_v3_uranus_bigtts", "儒雅逸辰 3.0", "视频配音", "zh-cn"},
+	{"multi_male_qingcang_v3_uranus_bigtts", "擎苍 3.0", "有声阅读", "zh-cn"},
+	{"multi_male_yangguangqingnian_v3_uranus_bigtts", "阳光青年 3.0", "通用场景", "zh-cn"},
+	{"multi_female_liuchangnv_v3_uranus_bigtts", "流畅女声 3.0", "视频配音", "zh-cn"},
+	{"multi_female_xinlingjitang_v3_uranus_bigtts", "心灵鸡汤 3.0", "通用场景", "zh-cn"},
+	{"multi_female_yingyujiaoxue_v3_uranus_bigtts", "Tina老师 3.0", "教学场景", "zh-cn"},
+	{"multi_female_sichuandialectfemalevoicedb_3_v3_uranus_bigtts", "安逸川妹 3.0", "趣味口音", "zh-cn"},
+	{"multi_female_cantonesefemalevoicedb_4_v3_uranus_bigtts", "粤语小洁 3.0", "趣味口音", "zh-cn"},
+	{"multi_male_cantonesemalevoicedb_3_v3_uranus_bigtts", "粤语小滨 3.0", "趣味口音", "zh-cn"},
+	{"multi_female_changshadialectfemalevoicedb_1_v3_uranus_bigtts", "长沙小湘 3.0", "趣味口音", "zh-cn"},
+	{"multi_female_henandialectfemalevoicedb_1_v3_uranus_bigtts", "豫州小妮 3.0", "趣味口音", "zh-cn"},
+	{"multi_female_huoliyingxiao_nv_v3_uranus_bigtts", "活力小满 3.0", "客服场景", "zh-cn"},
+	{"multi_male_kailangdidi_v3_uranus_bigtts", "开朗弟弟 3.0", "陪聊", "zh-cn"},
+	{"multi_male_xuanyijieshuo_v3_uranus_bigtts", "悬疑解说 3.0", "有声阅读", "zh-cn"},
+	{"multi_female_tvbnv_v3_uranus_bigtts", "TVB女声 3.0", "视频配音", "zh-cn"},
+	{"multi_male_yizhipiannan_v3_uranus_bigtts", "译制片男 3.0", "视频配音", "zh-cn"},
+	{"multi_female_chunribu_v3_uranus_bigtts", "春日部姐姐 3.0", "陪聊", "zh-cn"},
+	{"multi_female_qiaopinv_v3_uranus_bigtts", "俏皮女声 3.0", "视频配音", "zh-cn"},
+	{"multi_female_shaoergushi_v3_uranus_bigtts", "少儿故事 3.0", "有声阅读", "zh-cn"},
+	{"multi_female_xiaoxue_v3_uranus_bigtts", "儿童绘本 3.0", "有声阅读", "zh-cn"},
+	{"multi_female_wenroucuishou_lingling_v3_uranus_bigtts", "外呼凌凌 3.0", "客服场景", "zh-cn"},
+	{"multi_female_jietingkefu_wanjun_v3_uranus_bigtts", "客服婉君 3.0", "客服场景", "zh-cn"},
+	{"multi_female_yingxiaokefu_xiaonan_v3_uranus_bigtts", "营销小楠 3.0", "客服场景", "zh-cn"},
+	{"multi_female_mizai_v3_uranus_bigtts", "黑猫侦探社咪仔 3.0", "视频配音", "zh-cn"},
+	{"multi_male_lanyinmianbao_v3_uranus_bigtts", "懒音绵宝 3.0", "视频配音", "zh-cn"},
+	{"multi_male_liangsangmengzai_v3_uranus_bigtts", "亮嗓萌仔 3.0", "视频配音", "zh-cn"},
+	{"multi_female_peiqi_v3_uranus_bigtts", "佩奇猪 3.0", "视频配音", "zh-cn"},
+	{"multi_male_sunwukong_v3_uranus_bigtts", "猴哥 3.0", "视频配音", "zh-cn"},
+	{"multi_male_jamie_v3_uranus_bigtts", "Jamie 3.0", "通用场景", "en fr de es-es es-mx nl sv no da fi uk"},
+	{"multi_female_stokie_v3_uranus_bigtts", "Stokie 3.0", "陪聊", "en-gb"},
+	{"multi_male_audiobooknick_v3_uranus_bigtts", "Peter 3.0", "有声阅读", "en"},
+	{"multi_female_dacey_v3_uranus_bigtts", "Dacey 3.0", "陪聊", "en fr es-es it nl vi th ms fil hi"},
+	{"multi_male_michael_v3_uranus_bigtts", "Hank 3.0", "教学场景", "en"},
+	{"multi_female_scarlet_p1_v3_uranus_bigtts", "Scarlet 3.0", "客服场景", "en"},
+	{"multi_male_tim_v3_uranus_bigtts", "Tim 3.0", "陪聊", "en"},
+	{"multi_female_lisaamused_v3_uranus_bigtts", "Grace 3.0", "陪聊", "en"},
+	{"multi_male_emompho_v3_uranus_bigtts", "Mpho 3.0", "陪聊", "en"},
+	{"multi_male_benukaudiobook_v3_uranus_bigtts", "Tobias 3.0", "有声阅读", "en-gb"},
+	{"multi_female_mel_v3_uranus_bigtts", "Mel 3.0", "教学场景", "en"},
+	{"multi_female_lisa_v3_uranus_bigtts", "Lisa 3.0", "陪聊", "en"},
+	{"multi_female_myra_v3_uranus_bigtts", "Myra 3.0", "教学场景", "en"},
+	{"multi_male_marcus_v3_uranus_bigtts", "Marcus 3.0", "有声阅读", "en"},
+	{"multi_female_wenrouzhishijieshuonv_v3_uranus_bigtts", "Megan 3.0", "客服场景", "en"},
+	{"multi_female_jenny_v3_uranus_bigtts", "Jenny 3.0", "客服场景", "en"},
+	{"multi_male_m208_v3_uranus_bigtts", "Levi 3.0", "有声阅读", "en ar tr pl cs hu el ro hi pt pt-br"},
+	{"multi_male_kevin_v3_uranus_bigtts", "Kevin 3.0", "教学场景", "en"},
+	{"multi_female_myra_cmb_v3_uranus_bigtts", "Sunny 3.0", "教学场景", "en"},
+	{"multi_female_emosarah_v3_uranus_bigtts", "Naomi 3.0", "陪聊", "en"},
+	{"multi_female_sarah_v3_uranus_bigtts", "Sarah 3.0", "客服场景", "en"},
+	{"multi_male_michael_kevin_v3_uranus_bigtts", "Michael_Kevin 3.0", "教学场景", "en"},
+	{"multi_male_mpho_v3_uranus_bigtts", "Owen 3.0", "有声阅读", "en"},
+	{"multi_female_lana_del_rey_parky_s_p1_v3_uranus_bigtts", "Ivy 3.0", "客服场景", "en"},
+	{"multi_female_zendaya_p1_v3_uranus_bigtts", "Zendaya 3.0", "教学场景", "en"},
+	{"multi_male_josh_coery_v3_uranus_bigtts", "Josiah 3.0", "教学场景", "en"},
+	{"multi_female_sharron_v3_uranus_bigtts", "Sharron 3.0", "趣味口音", "en"},
+	{"multi_female_rachel_p1_v3_uranus_bigtts", "Rachel 3.0", "趣味口音", "en"},
+	{"multi_male_motivational-coach_v3_uranus_bigtts", "Rory 3.0", "趣味口音", "en"},
+	{"multi_male_joker_v3_uranus_bigtts", "Joker 3.0", "趣味口音", "en"},
+	{"multi_male_michael-mouse_v3_uranus_bigtts", "Chip 3.0", "趣味口音", "en"},
 }
 
-// Inventory credentials are independent of the paid synthesis key. No default
-// profile, global environment credential, activation or purchase is used.
-func NewDiscoveryFromFile(path string) (*Discovery, error) {
-	raw, err := privateFile(path)
-	if err != nil {
-		return nil, ErrDiscoveryCredentials
-	}
-	var secret struct {
-		AccessKey string `json:"accessKey"`
-		SecretKey string `json:"secretKey"`
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(&secret) != nil || secret.AccessKey == "" || secret.SecretKey == "" || d.Decode(new(any)) != io.EOF {
-		return nil, ErrDiscoveryCredentials
-	}
-	client := &http.Client{Timeout: 15 * time.Second, Transport: boundedInventoryTransport{http.DefaultTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	cfg := volcengine.NewConfig().WithRegion("cn-beijing").WithEndpoint("https://open.volcengineapi.com").WithCredentials(credentials.NewStaticCredentials(secret.AccessKey, secret.SecretKey, "")).WithHTTPClient(client).WithMaxRetries(0)
-	s, err := session.NewSession(cfg)
-	if err != nil {
-		return nil, ErrDiscovery
-	}
-	return &Discovery{api: speechsaasprod.New(s)}, nil
-}
+// All voices within a language read the same public excerpt. Cloud previews
+// never use any part of a user's entry. Admission and publication remain
+// separate from listing public metadata.
+const diaryPreview = "回家的路上，雨停了。走到桥边时，我忽然想起，今天还没有好好看过天空。"
+const englishPreview = "On the way home, the rain stopped. At the bridge, I looked up at the sky for the first time that day."
 
-func (d *Discovery) Candidates(ctx context.Context) (DiscoveredVoices, error) {
-	result := DiscoveredVoices{Voices: []VoiceConfiguration{}, Issues: []DiscoveryIssue{}}
-	if d == nil || d.api == nil {
-		return result, ErrDiscovery
+type Discovery struct{}
+
+func (Discovery) Candidates(ctx context.Context) (DiscoveredVoices, error) {
+	if err := ctx.Err(); err != nil {
+		return DiscoveredVoices{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
+	result := DiscoveredVoices{ProviderCount: len(publicVoices), Voices: make([]VoiceConfiguration, 0, len(publicVoices)), Issues: []DiscoveryIssue{}}
 	seen := map[string]bool{}
-	expected := -1
-	for page := int32(1); page <= 50; page++ {
-		response, err := d.api.ListSpeakersWithContext(ctx, &speechsaasprod.ListSpeakersInput{ResourceIDs: []*string{volcengine.String(ResourceID)}, Page: volcengine.Int32(page), Limit: volcengine.String("100")})
-		if err != nil || response == nil || response.Total == nil || *response.Total < 0 || *response.Total > 5000 || len(response.Speakers) > 100 {
+	for i, v := range publicVoices {
+		voice := VoiceConfiguration{ID: v.id, Name: v.name, Description: v.category, Languages: strings.Fields(v.languages), Rank: i + 1,
+			BillingClass: "unreviewed", Styles: []string{"natural", "calm", "storytelling"}, SupportsPitch: true, Dialects: []string{}, ProbeText: diaryPreview}
+		if strings.HasPrefix(v.languages, "en") {
+			voice.ProbeText = englishPreview
+		} else if v.category == "通用场景" || v.category == "有声阅读" {
+			voice.Dialects = []string{"beijing", "dongbei", "henan", "shaanxi", "shanghai", "sichuan", "tianjin", "yue"}
+		}
+		if seen[v.id] || voice.Voice().Validate() != nil {
 			return DiscoveredVoices{}, ErrDiscovery
 		}
-		if expected < 0 {
-			expected = int(*response.Total)
-		} else if expected != int(*response.Total) {
-			return DiscoveredVoices{}, ErrDiscovery
-		}
-		for _, speaker := range response.Speakers {
-			if speaker == nil {
-				return DiscoveredVoices{}, ErrDiscovery
-			}
-			id := volcengine.StringValue(speaker.VoiceType)
-			if !voiceIDPattern.MatchString(id) || seen[id] {
-				return DiscoveredVoices{}, ErrDiscovery
-			}
-			seen[id] = true
-			voice, issue := discoveredVoice(speaker)
-			if issue != "" {
-				result.Issues = append(result.Issues, DiscoveryIssue{id, issue})
-			} else {
-				result.Voices = append(result.Voices, Configuration(voice))
-			}
-		}
-		result.ProviderCount = len(seen)
-		if len(seen) == expected {
-			return result, nil
-		}
-		if len(seen) > expected || len(response.Speakers) == 0 {
-			return DiscoveredVoices{}, ErrDiscovery
-		}
+		seen[v.id] = true
+		result.Voices = append(result.Voices, voice)
 	}
-	return DiscoveredVoices{}, ErrDiscovery
-}
-
-func inventoryLanguage(value string) string {
-	code := strings.ToLower(strings.ReplaceAll(value, "_", "-"))
-	switch code {
-	case "zh", "zh-cn", "cmn":
-		return "zh-cn"
-	case "en-us", "en-gb":
-		return "en"
-	case "es", "es-es":
-		return "es-es"
-	case "es-419":
-		return "es-mx"
-	case "nb", "nb-no":
-		return "no"
-	case "tl", "fil-ph":
-		return "fil"
-	}
-	for _, language := range []string{"ja", "ko", "fr", "de", "id", "it", "th", "vi", "ru", "ms", "ar", "pl", "tr", "sv", "nl", "uk", "fi", "da", "cs", "hu", "el", "ro", "hi"} {
-		if code == language || strings.HasPrefix(code, language+"-") {
-			return language
-		}
-	}
-	return code
-}
-func boundedProbeText(value string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(value) {
-		piece := string(r)
-		if b.Len()+len(piece) > 180 {
-			break
-		}
-		b.WriteString(piece)
-	}
-	return b.String()
-}
-func discoveredVoice(s *speechsaasprod.SpeakerForListSpeakersOutput) (Voice, string) {
-	v := Voice{ID: volcengine.StringValue(s.VoiceType), Name: strings.TrimSpace(volcengine.StringValue(s.Name)), Description: volcengine.StringValue(s.Description),
-		ResourceID: volcengine.StringValue(s.ResourceID), BillingClass: "unreviewed", Styles: []string{"natural"}, Dialects: []string{}, Rank: 1000, PreviewURL: volcengine.StringValue(s.TrialURL)}
-	if v.ResourceID != ResourceID {
-		return v, "unsupported_resource"
-	}
-	for _, language := range s.Languages {
-		if language == nil {
-			continue
-		}
-		code := inventoryLanguage(volcengine.StringValue(language.Language))
-		probe := Synthesis{RequestID: "ec298581-b2b5-41a3-8a15-107faeeae531", VoiceID: v.ID, Text: "test", Language: code}
-		if !probe.Valid() || code == "" {
-			continue
-		}
-		if !slices.Contains(v.Languages, code) {
-			v.Languages = append(v.Languages, code)
-		}
-		if v.ProbeText == "" {
-			v.ProbeText = boundedProbeText(volcengine.StringValue(language.Text))
-		}
-	}
-	if len(v.Languages) == 0 {
-		return v, "unsupported_language"
-	}
-	if v.ProbeText == "" {
-		v.ProbeText = languageProbeSamples[v.Languages[0]]
-	}
-	if v.Validate() != nil {
-		return v, "invalid_metadata"
-	}
-	return v, ""
+	return result, nil
 }

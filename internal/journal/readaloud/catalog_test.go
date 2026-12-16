@@ -26,7 +26,7 @@ func (s *catalogSynthesizer) Synthesize(_ context.Context, input Synthesis, emit
 }
 
 func draftVoice() Voice {
-	return Voice{ID: "zh_female_xiaohe_uranus_bigtts", Name: "小何", Languages: []string{"zh-cn", "en"},
+	return Voice{ID: "multi_female_zhixingnv_v3_uranus_bigtts", Name: "知性女声", Languages: []string{"zh-cn", "en"},
 		Styles: []string{"natural", "calm"}, Dialects: []string{"yue"}, SupportsPitch: true,
 		ResourceID: ResourceID, BillingClass: "standard", ProbeText: "今天的风很轻，适合停下来听一听。"}
 }
@@ -82,7 +82,7 @@ func TestPublicCatalogExcludesUnpublishedVoicesAndInternalFields(t *testing.T) {
 	voice, _, _ := VerifyVoice(context.Background(), draftVoice(), &catalogSynthesizer{}, time.Now())
 	voice.Enabled = true
 	private := draftVoice()
-	private.ID = "zh_male_m191_uranus_bigtts"
+	private.ID = "multi_male_m191_v3_uranus_bigtts"
 	private.Name = "候选声音"
 	result, err := (Catalog{Version: uuid.NewString(), DefaultVoiceID: voice.ID, Voices: []Voice{private, voice}}).Public()
 	if err != nil {
@@ -97,7 +97,7 @@ func TestPublicCatalogExcludesUnpublishedVoicesAndInternalFields(t *testing.T) {
 			t.Fatalf("internal catalog field leaked: %s", forbidden)
 		}
 	}
-	voice.Name = "小何 2.0"
+	voice.Name = "知性女声 3.0"
 	if !voice.IsVerified() {
 		t.Fatal("display name edit caused unnecessary paid probe")
 	}
@@ -181,6 +181,24 @@ func TestAdministratorApprovalDoesNotForgeSynthesisEvidenceOrAllowCostChanges(t 
 		mutate(&changed)
 		if changed.IsApproved() || changed.Allows(validSynthesis()) {
 			t.Fatal("approval survived capability or cost changes")
+		}
+	}
+}
+func TestCapabilityProbesOnlyUseTheFullPreviewOnce(t *testing.T) {
+	voices, err := (Discovery{}).Candidates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, configuration := range voices.Voices {
+		voice := configuration.Voice()
+		probes := voice.probes()
+		if probes[0].Text != voice.ProbeText {
+			t.Fatal("changed public preview")
+		}
+		for _, p := range probes[1:] {
+			if p.Text == "" || p.Text != languageProbeSamples[p.Language] {
+				t.Fatal("wrong capability probe text", p.Language)
+			}
 		}
 	}
 }
