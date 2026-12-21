@@ -23,9 +23,9 @@ try {
   });
   const click=selector=>page.locator(selector).click();
   const idle=()=>page.waitForFunction(()=>!state.busy);
-  async function capture(name) {
+  async function capture(name,fullPage=false) {
     const dir=process.env.ADMIN_SESSION_SCREENSHOT_DIR;
-    if(dir) await page.screenshot({path:path.join(dir,name+'.png')});
+    if(dir) await page.screenshot({path:path.join(dir,name+'.png'),fullPage});
   }
 
   await page.goto('https://admin.e2e.test/setup#token='+token);
@@ -33,10 +33,37 @@ try {
   await click('#setup');
   await click('#logout');
   await click('#login');
+  await page.locator('#workspace').waitFor();
+  await idle();
+  const apps=['health','journal','birthday','albums'];
+  const picker=page.locator('#app-picker');
+  assert.deepEqual(await picker.locator('option').evaluateAll(items=>items.map(item=>item.value)),apps);
+  for(const id of apps) {
+    if(await picker.inputValue()!==id) await picker.selectOption(id);
+    await idle();
+    const name='测试体验 '+id;
+    await click('#new-offer');
+    await page.locator('#offer-form [name=name]').fill(name);
+    await click('#offer-form button.primary');
+    await page.locator('#confirm-dialog').waitFor();
+    assert.ok((await page.locator('#preview').innerText()).includes(name));
+    await click('#confirm-create');
+    const deactivate=page.locator(`[data-deactivate="test-${id}"]`);
+    await deactivate.waitFor();
+    await idle();
+    assert.equal(await page.locator('#offers article').count(),1);
+    assert.equal(await deactivate.getAttribute('data-name'),name);
+    await capture('offer-'+id,true);
+    await deactivate.click();
+    await page.locator('#offers .inactive').waitFor();
+    await idle();
+    assert.equal(await deactivate.count(),0);
+  }
+  assert.deepEqual(ceremonies,['/api/v1/auth/setup/options','/api/v1/auth/login/options']);
   await click('#people-tab');
   await click('#invite-user');
   await page.locator('#invite-form [name=displayName]').fill('测试运营');
-  await page.locator('#invite-apps input').check();
+  await page.locator('#invite-apps input[value=journal]').check();
   const invite=page.locator('#invite-form button.primary');
   assert.equal(await invite.innerText(),'创建邀请');
   await capture('invitation');

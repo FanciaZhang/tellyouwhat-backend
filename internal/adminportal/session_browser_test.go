@@ -2,18 +2,60 @@ package adminportal
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/adminauth"
+	"github.com/tellyouwhat/backend/internal/appstoreconnect"
 	"github.com/tellyouwhat/backend/internal/journal/readaloud"
 	"github.com/tellyouwhat/backend/internal/testutil"
 )
+
+// Each App has an independent fake Apple inventory. The real admin handlers,
+// preview checks, audit and operation store run for every write.
+type sessionOffers struct {
+	OfferManager
+	mu    sync.Mutex
+	app   string
+	offer appstoreconnect.Offer
+}
+
+func (f *sessionOffers) ListOffers(context.Context) ([]appstoreconnect.Offer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.offer.ID == "" {
+		return nil, nil
+	}
+	return []appstoreconnect.Offer{f.offer}, nil
+}
+
+func (f *sessionOffers) CreateFreeOffer(_ context.Context, draft appstoreconnect.OfferDraft) (appstoreconnect.Offer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offer = appstoreconnect.Offer{
+		ID: "test-" + f.app, Name: draft.Name, Active: true, Duration: draft.Duration,
+		CustomerEligibilities: draft.CustomerEligibilities, AutoRenewEnabled: draft.AutoRenewEnabled,
+	}
+	return f.offer, nil
+}
+
+func (f *sessionOffers) DeactivateOffer(_ context.Context, id string) (appstoreconnect.Offer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.offer.ID != id {
+		return appstoreconnect.Offer{}, errors.New("unknown test offer")
+	}
+	f.offer.Active = false
+	return f.offer, nil
+}
 
 // Local browser, virtual authenticator and disposable database. No cloud or Apple requests.
 func TestAdminSessionBrowser(t *testing.T) {
@@ -29,15 +71,16 @@ func TestAdminSessionBrowser(t *testing.T) {
 	if err := repo.CreateBootstrapToken(t.Context(), adminauth.TokenHash(token), time.Now().Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	apps, appIDs, managers := sessionAppFixtures()
 	auth, err := adminauth.NewService(repo, adminauth.NewMemoryStateStore(time.Now), adminauth.Config{
-		RPID: "admin.e2e.test", Origin: "https://admin.e2e.test", AppIDs: []string{"journal"},
+		RPID: "admin.e2e.test", Origin: "https://admin.e2e.test", AppIDs: appIDs,
 	}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	catalog := &readaloud.CatalogStore{DB: db}
-	portal, err := NewServer(auth, nil, NewMySQLOperationStore(db), NewMySQLMetricsReader(db), Config{
-		Environment: "development", Apps: []AdminApp{{ID: "journal", DisplayName: "告你手记"}}, PreviewSigningKey: make([]byte, 32),
+	portal, err := NewServer(auth, managers, NewMySQLOperationStore(db), NewMySQLMetricsReader(db), Config{
+		Environment: "development", Apps: apps, WritesEnabled: true, PreviewSigningKey: make([]byte, 32),
 		VoiceCatalog: catalog, VoiceDiscovery: readaloud.Discovery{}, VoiceWritesEnabled: true,
 	}, time.Now)
 	if err != nil {
@@ -53,6 +96,19 @@ func TestAdminSessionBrowser(t *testing.T) {
 	cmd.Stdin = bytes.NewReader(input)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, strings.ReplaceAll(string(out), token, "[redacted]"))
+	}
+	for _, app := range apps {
+		for _, action := range []string{"offer.create", "offer.deactivate"} {
+			var count int
+			err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM admin_audit_events
+				WHERE app_id=? AND action=? AND target_id=? AND outcome='succeeded'`, app.ID, action, "test-"+app.ID).Scan(&count)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("%s %s: got %d successful audit events, want one", app.ID, action, count)
+			}
+		}
 	}
 	published, err := catalog.Current(t.Context())
 	if err != nil {
