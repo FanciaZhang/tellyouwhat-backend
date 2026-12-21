@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/journal/contracts"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
@@ -352,6 +353,39 @@ func TestFinalOrganizationOmitsFillerBetweenProtectedSections(t *testing.T) {
 	}
 }
 
+func TestFinalOrganizationExpandedProseIsNotLimitedByInputLengthOrParagraphCount(t *testing.T) {
+	plan := finalOmissionPlan("我记录下了沿河的风景。")
+	var prose []PolishParagraph
+	prose = append(prose, PolishParagraph{Text: strings.Repeat("我记录下了沿河的风景。", 650), Style: "body"})
+	for i := range 512 {
+		prose = append(prose, PolishParagraph{Text: fmt.Sprintf("第%d站。", i+1) + strings.Repeat("我记录下了沿河的风景。", 11), Style: "body"})
+	}
+	raw, err := json.Marshal(map[string]any{"groups": []any{map[string]any{"target": "T1", "paragraphs": prose}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := decodeFinalOrganization(string(raw), plan, false, nil)
+	if err != nil || len(result.Revisions) != 1 || len(result.Revisions[0].Paragraphs) != len(prose) {
+		t.Fatalf("lost expanded prose: %v", err)
+	}
+	for i, p := range result.Revisions[0].Paragraphs {
+		if p.Text != prose[i].Text || !slices.Equal(p.TargetIDs, []string{plan.Sections[0].Polish.Targets[0].ID}) {
+			t.Fatalf("paragraph %d lost its text or source", i)
+		}
+	}
+	prepared, err := PrepareRewrite(t.Context(), Snapshot{finalOrganization: &plan}, 0, "demo")
+	if err != nil || prepared.TimeoutSeconds != organizationTimeoutSeconds {
+		t.Fatalf("invalid whole recording deadline: %v", err)
+	}
+	node := finalOrganizationSchema(false)
+	for _, key := range []string{"properties", "groups", "items", "properties", "paragraphs", "items", "properties", "text"} {
+		node = node[key].(map[string]any)
+		if key == "paragraphs" && node["maxItems"] != nil || key == "text" && node["maxLength"] != nil {
+			t.Fatal("the model schema still caps the prose")
+		}
+	}
+}
+
 func TestFinalOrganizationOmitsOnlyVerifiedSpeech(t *testing.T) {
 	const aside = "哎哟，手被柜门夹了，好疼。"
 	const unrelated = "楼下还有一个装咖啡的杯套。"
@@ -383,9 +417,27 @@ func TestFinalOrganizationOmitsOnlyVerifiedSpeech(t *testing.T) {
 	}}) {
 		t.Fatal("only a whole verified turn can be removed from the body and recalled from the recording")
 	}
+	for _, tc := range []struct {
+		name, from, to, original string
+		section                  int
+	}{
+		{"foreign source", `"source":1`, `"source":2`, unrelated, 1},
+		{"changed quote", aside, "手有点疼。", aside, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeFinalOrganization(strings.Replace(draft, tc.from, tc.to, 1), plan, false, nil)
+			if err != nil || !got.PreservedSource || len(got.Revisions) != 2 {
+				t.Fatalf("a bad reference should preserve the original speech locally: %v", err)
+			}
+			repaired := got.Revisions[tc.section]
+			if len(repaired.Omissions) != 0 || !slices.ContainsFunc(repaired.Paragraphs, func(p PolishParagraph) bool {
+				return p.Text == tc.original
+			}) || got.Revisions[0].Paragraphs[0].Text != "我去南仓看了排练室。"+detail {
+				t.Fatal("the verified draft and the actual disputed speech must both survive")
+			}
+		})
+	}
 	for _, tc := range []struct{ name, from, to, code string }{
-		{"foreign source", `"source":1`, `"source":2`, "final_omission_source"},
-		{"changed quote", aside, "手有点疼。", "omission_quote"},
 		{"partial removal of blank group", unrelated, "一个装咖啡的杯套。", "final_output_missing_group"},
 		{"missing relevant detail", detail, "", "final_output_unanchored_group"},
 	} {
@@ -675,8 +727,8 @@ func syntheticFinalWorker(t *testing.T, plan OrganizationPlan, model Rewriter) (
 		ExpiresAt: now.Add(time.Hour), AvailableAt: now, Plan: &plan, Policy: &policy}}
 	service := OrganizationService{Store: store, Model: model, Now: func() time.Time { return now },
 		Authorize: func(context.Context, string) bool { return true },
-		Admit: func(context.Context, OrganizationJob, Snapshot) (func(RewriteResult, error), error) {
-			return func(RewriteResult, error) {}, nil
+		Admit: func(context.Context, attestation.Principal, string) (func(), error) {
+			return func() {}, nil
 		}}
 	return service, store, &now
 }

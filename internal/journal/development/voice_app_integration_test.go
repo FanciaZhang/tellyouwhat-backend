@@ -31,6 +31,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/platform/appregistry"
 	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 	"github.com/tellyouwhat/backend/internal/testutil"
 )
@@ -227,9 +228,9 @@ func syntheticVoiceAppHandler(t *testing.T, token string, prompts *promptconfig.
 				granted, err := access.HasManagedSubscription(ctx, principal)
 				approved, consentErr := consent.HasRequiredConsents(ctx, principal, []string{privacy.ManagedAIScope})
 				return owner == keyID && err == nil && granted && consentErr == nil && approved
-			}, Admit: func(context.Context, voice.OrganizationJob, voice.Snapshot) (func(voice.RewriteResult, error), error) {
-				return func(voice.RewriteResult, error) {}, nil
-			}}
+			}, Admit: voice.NewRewriteAdmission(quota.NewMemoryLimiter(quota.Limits{
+				MaxConcurrentPerDevice: 2, RequestsPerMinutePerDevice: 20,
+			}), now)}
 		workerContext, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { defer close(done); organizations.Run(workerContext) }()

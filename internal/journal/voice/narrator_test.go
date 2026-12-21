@@ -168,7 +168,7 @@ func TestOrdinaryContinuationUsesRawActorsInsteadOfOldGeneratedAttribution(t *te
 		t.Fatal("lost explicit other actor")
 	}
 	prepared, err := PrepareRewrite(context.Background(), s, 1, "fixture")
-	if err != nil || prepared.Parameters.ReasoningEffort != "disabled" || prepared.Parameters.MaxOutputTokens > 4096 || prepared.TimeoutSeconds != 90 {
+	if err != nil || prepared.Parameters.ReasoningEffort != "disabled" || prepared.TimeoutSeconds != 90 {
 		t.Fatal("multi-person perspective lacks bounded semantic reasoning", err)
 	}
 	policy := promptconfig.Defaults("fixture", "fixture", "fixture", 35)["journal"]

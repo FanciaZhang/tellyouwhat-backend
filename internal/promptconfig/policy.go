@@ -50,7 +50,14 @@ func (p Parameters) Validate() error {
 
 // Apply keeps structural output contracts and provider credentials out of configuration.
 func (p Parameters) Apply(body map[string]any) {
-	body["model"], body["max_output_tokens"] = p.Model, p.MaxOutputTokens
+	p.ApplyWithoutOutputLimit(body)
+	body["max_output_tokens"] = p.MaxOutputTokens
+}
+
+// ApplyWithoutOutputLimit lets the provider finish the response. An estimate
+// used for cost reservation must not also truncate a manuscript.
+func (p Parameters) ApplyWithoutOutputLimit(body map[string]any) {
+	body["model"] = p.Model
 	if p.ReasoningEffort == "disabled" {
 		body["thinking"] = map[string]string{"type": "disabled"}
 	} else {

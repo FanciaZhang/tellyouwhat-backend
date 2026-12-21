@@ -88,7 +88,7 @@ func writtenFormat(proof bool) writtenSchema {
 	meta["required"] = append(meta["required"].([]string), "title", "alternativeTitles")
 	return writtenObject([]string{"direction", "groups", "summary", "changes", "metadata"}, str(64), arr(1024, group), str(180), arr(3, str(18)), meta)
 }
-func writtenBudget(plan OrganizationPlan, count int) int {
+func writtenOutputEstimate(plan OrganizationPlan, count int) int {
 	n := len(plan.Sections[0].Polish.Targets)
 	if plan.Sections[0].WritingStyle == writtenProofreadStyle {
 		return 2048 + n*14 + count/2
@@ -155,26 +155,20 @@ func prepareWritten(plan OrganizationPlan, retries int, settings *promptconfig.J
 	}
 	params := settings.Voice.Parameters
 	params.ReasoningEffort = "disabled"
-	params.TimeoutSeconds = 230
-	budget := writtenBudget(plan, count)
-	if budget > 65536 {
-		return PreparedRewrite{}, polishInvalid("written_output_limit")
-	}
-	budget = max(budget, params.MaxOutputTokens)
+	estimate := max(writtenOutputEstimate(plan, count), params.MaxOutputTokens)
 	if retries > 0 && !proof {
 		instructions += "\n根据本次完整原稿重新写一篇。发送前对照所有组逐项检查 protected 原话、数字和单位是否完整且次数相同，from 是否覆盖每一块原稿，再检查段落与 JSON 是否完整。"
 		params.ReasoningEffort = "medium"
 		if retries > 1 {
 			params.ReasoningEffort = "high"
 		}
-		// Reasoning and manuscript text share the provider's output budget.
-		budget += 2048 * retries
+		// Reasoning is metered as output, even when it isn't shown in the draft.
+		estimate += 2048 * retries
 	}
-	params.MaxOutputTokens = min(65536, budget)
 	payload := map[string]any{"store": false, "stream": true, "instructions": instructions, "input": string(raw), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_written", "strict": true, "schema": writtenFormat(proof)}}}
-	params.Apply(payload)
+	params.ApplyWithoutOutputLimit(payload)
 	body, err := json.Marshal(payload)
-	return PreparedRewrite{Body: body, Parameters: params, Version: version, TimeoutSeconds: params.TimeoutSeconds}, err
+	return PreparedRewrite{Body: body, Parameters: params, Version: version, TimeoutSeconds: organizationTimeoutSeconds, EstimatedOutputTokens: estimate}, err
 }
 
 var writtenProtected = regexp.MustCompile(`(?i)https?://[^\s，。！？]+|[\w.-]+@[\w.-]+|[「『“"][^」』”"\n]*[」』”"]|[0-9０-９]+([.,:：][0-9０-９]+)*[年月日时分秒元公里斤岁个%％]*`)

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/attestation"
@@ -28,6 +27,14 @@ import (
 var ErrOrganizationNotFound = errors.New("organization task not found")
 var ErrOrganizationConflict = errors.New("organization task changed")
 var ErrOrganizationExpired = errors.New("organization task expired")
+
+// Leave time for settlement before the platform's 15-minute cost lease
+// expires. A complete recording can take several minutes to render.
+const (
+	organizationTimeout        = 14 * time.Minute
+	organizationLease          = organizationTimeout + time.Minute
+	organizationTimeoutSeconds = int(organizationTimeout / time.Second)
+)
 
 type OrganizationJob struct {
 	IP                                            string
@@ -58,7 +65,7 @@ type OrganizationService struct {
 	Model           Rewriter
 	Prompts         *promptconfig.Cache
 	Authorize       func(context.Context, string) bool
-	Admit           func(context.Context, OrganizationJob, Snapshot) (func(RewriteResult, error), error)
+	Admit           RewriteAdmission
 	Usage           func(context.Context, string, string, RewriteResult)
 	Now             func() time.Time
 	ExecuteMetadata func(context.Context, OrganizationJob) (*journalcontracts.OrganizeResponse, string, string)
@@ -84,15 +91,6 @@ func (s *OrganizationService) Create(ctx context.Context, principal attestation.
 		return OrganizationJob{}, ErrInvalid
 	}
 	now := s.Now()
-	if plan.Version == WrittenVersion {
-		count := 0
-		for _, target := range plan.Sections[0].Polish.Targets {
-			count += utf8.RuneCountInString(target.Text)
-		}
-		if writtenBudget(plan, count) > 65536 {
-			return OrganizationJob{}, ErrInvalid
-		}
-	}
 	job := OrganizationJob{Principal: principal, IP: ip, ID: id, OwnerID: owner, Digest: digest, State: "queued", Revision: 1, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now, Plan: &plan}
 	if plan.Version == OrganizationVersion {
 		job.Progress.TotalFragments = plan.fragmentCount()
@@ -264,12 +262,13 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	previous := job.Revision
 	job.Revision++
 	job.State = "running"
-	job.LeaseUntil = s.Now().Add(5 * time.Minute)
+	started := s.Now()
+	job.LeaseUntil = started.Add(organizationLease)
 	if err := s.Store.Save(ctx, job, previous); err != nil {
 		return err
 	}
 	claimed := job.Revision
-	settle, err := s.Admit(frozen, job, work.Snapshot)
+	release, err := s.Admit(frozen, job.Principal, job.IP)
 	if err != nil {
 		previous := job.Revision
 		job.Revision++
@@ -278,8 +277,8 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		job.Problem = "voice_organization_unavailable"
 		job.AvailableAt = s.Now().Add(5 * time.Second)
 		if errors.Is(err, quota.ErrExceeded) {
-			job.State = "failed"
-			job.Problem = "voice_quota_exhausted"
+			// A rate or concurrency slot can become available while the App is away.
+			job.Problem = "voice_session_busy"
 		}
 		if errors.Is(err, quota.ErrInvalidIdentity) {
 			job.State = "failed"
@@ -292,10 +291,10 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		}
 		return s.Store.Save(ctx, job, previous)
 	}
-	if settle == nil {
+	if release == nil {
 		return ErrInvalid
 	}
-	call, stop := context.WithTimeout(costcontrol.WithAccess(frozen, owner, true), 4*time.Minute)
+	call, stop := context.WithTimeout(costcontrol.WithAccess(frozen, owner, true), organizationTimeout)
 	written := job.Plan.Version == WrittenVersion
 	if written {
 		// Wake subscribers after the authoritative state has been committed.
@@ -308,7 +307,7 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	}
 	result, callErr := s.Model.Rewrite(call, work.Snapshot, 0)
 	stop()
-	settle(result, callErr)
+	release()
 	if s.Usage != nil {
 		s.Usage(ctx, owner, uuid.NewSHA1(uuid.NameSpaceOID, []byte(id+"/"+strconv.FormatUint(claimed, 10))).String(), result)
 	}
@@ -363,7 +362,7 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 			if job.Plan.Sections[0].WritingStyle == writtenProofreadStyle {
 				mode = "proofread"
 			}
-			slog.InfoContext(ctx, "journal written task settled", "mode", mode, "attempt", work.Snapshot.invalidResultRetries+1, "state", current.State, "queue_ms", job.LeaseUntil.Add(-5*time.Minute).Sub(job.AvailableAt).Milliseconds(), "elapsed_ms", s.Now().Sub(job.CreatedAt).Milliseconds(), "stage", result.Diagnostics.Stage, "validation_code", result.Diagnostics.ValidationCode, "problem", current.Problem)
+			slog.InfoContext(ctx, "journal written task settled", "mode", mode, "attempt", work.Snapshot.invalidResultRetries+1, "state", current.State, "queue_ms", started.Sub(job.AvailableAt).Milliseconds(), "elapsed_ms", s.Now().Sub(job.CreatedAt).Milliseconds(), "stage", result.Diagnostics.Stage, "validation_code", result.Diagnostics.ValidationCode, "problem", current.Problem)
 		}
 		return err
 	}

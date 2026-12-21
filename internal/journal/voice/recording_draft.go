@@ -48,19 +48,24 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 	if err != nil {
 		return job, err
 	}
-	settle, err := e.AdmitDraft(ctx, *job.principal, job.ip, work.Snapshot)
+	release, err := e.AdmitDraft(ctx, *job.principal, job.ip)
 	if errors.Is(err, quota.ErrExceeded) {
-		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "voice_quota_exhausted")
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingOrganizing, job.Result, "")
 	}
 	if err != nil {
 		next, saveErr := e.Store.Advance(job.owner, job.ID, job.Revision, RecordingOrganizing, job.Result, "")
 		return next, errors.Join(err, saveErr)
 	}
-	if settle == nil {
+	if release == nil {
 		return job, ErrInvalid
 	}
 	result, callErr := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), work.Snapshot, 0)
-	settle(result, callErr)
+	release()
+	if errors.Is(callErr, costcontrol.ErrConcurrencyExceeded) {
+		// Project concurrency is checked before dispatch. No provider work
+		// needs to be repeated and the completed transcript stays available.
+		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingOrganizing, job.Result, "")
+	}
 	if e.DraftUsage != nil {
 		e.DraftUsage(context.WithoutCancel(ctx), *job.principal, job.ID, result)
 	}

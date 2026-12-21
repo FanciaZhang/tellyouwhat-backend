@@ -56,14 +56,14 @@ func (stub *rewriteStub) Rewrite(context.Context, Snapshot, int) (RewriteResult,
 func TestBudgetedRewriteSettlesMeteredFailureAndBlocksBeforeProvider(t *testing.T) {
 	store := &voiceBudgetStore{}
 	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1_000_000_000, OutputNanosPerMillionTokens: 2_000_000_000}
-	next := &rewriteStub{result: RewriteResult{InputTokens: 10, OutputTokens: 20}, err: ErrInvalid}
+	next := &rewriteStub{result: RewriteResult{InputTokens: 10, OutputTokens: 90000}, err: ErrInvalid}
 	rewriter := NewBudgetedRewriter(next, voiceCostController(t, store), "journal", price)
 	snapshot := Snapshot{Revision: 1, Blocks: []Block{{ID: uuid.NewString(), Text: "正文"}}, Transcript: "口述"}
 	if _, err := rewriter.Rewrite(context.Background(), snapshot, 1); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("rewrite error = %v", err)
 	}
-	wantActual, _ := price.Cost(10, 20)
-	if next.calls != 1 || store.attempt.Operation != "journal.voice.rewrite" || !store.known || store.actual != wantActual {
+	wantActual, _ := price.Cost(10, 90000)
+	if next.calls != 1 || store.attempt.Operation != "journal.voice.rewrite" || !store.known || store.actual != wantActual || store.actual <= store.attempt.ReservedNanos {
 		t.Fatalf("calls=%d attempt=%+v actual=%d known=%v", next.calls, store.attempt, store.actual, store.known)
 	}
 	store.deny = costcontrol.ErrBudgetExceeded
@@ -341,7 +341,7 @@ func TestArkRewriterRetainsUsageWhenStructuredResultIsInvalid(t *testing.T) {
 	}
 }
 
-func TestRewriteReservationCoversActualWireInstructionsAndOutputLimit(t *testing.T) {
+func TestRewriteReservesProjectCostWithoutCappingProviderOutput(t *testing.T) {
 	for _, mode := range []string{"live", "bounded", "narrative", "dialogue"} {
 		t.Run(mode, func(t *testing.T) {
 			store := &voiceBudgetStore{}
@@ -351,14 +351,17 @@ func TestRewriteReservationCoversActualWireInstructionsAndOutputLimit(t *testing
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var wire struct {
 					Input, Instructions string
-					MaxOutput           int `json:"max_output_tokens"`
+					MaxOutput           json.RawMessage `json:"max_output_tokens"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 					t.Error(err)
 					w.WriteHeader(400)
 					return
 				}
-				cost, err := price.Cost(len(wire.Input)+len(wire.Instructions), wire.MaxOutput)
+				if wire.MaxOutput != nil {
+					t.Error("unexpected provider output cap")
+				}
+				cost, err := price.Cost(len(wire.Input)+len(wire.Instructions), 0)
 				if err != nil {
 					t.Error(err)
 				}
@@ -395,8 +398,13 @@ func TestRewriteReservationCoversActualWireInstructionsAndOutputLimit(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if needed := <-minimum; store.attempt.ReservedNanos < needed {
-				t.Fatalf("reserved %d does not cover wire text and output cap %d", store.attempt.ReservedNanos, needed)
+			prepared, err := PrepareRewrite(t.Context(), s, 1, "")
+			if err != nil || prepared.EstimatedOutputTokens <= 0 {
+				t.Fatalf("missing project cost estimate: %v", err)
+			}
+			output, _ := price.Cost(0, prepared.EstimatedOutputTokens)
+			if needed := <-minimum + output; store.attempt.ReservedNanos < needed {
+				t.Fatalf("reserved %d does not cover wire text and estimated output %d", store.attempt.ReservedNanos, needed)
 			}
 		})
 	}

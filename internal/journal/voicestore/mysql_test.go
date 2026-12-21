@@ -53,8 +53,8 @@ func fixture(t *testing.T, count int) (voicestore.Store, *voice.OrganizationServ
 		t.Fatal(err)
 	}
 	service := &voice.OrganizationService{Store: store, Now: func() time.Time { return now }, Authorize: func(context.Context, string) bool { return true },
-		Admit: func(context.Context, voice.OrganizationJob, voice.Snapshot) (func(voice.RewriteResult, error), error) {
-			return func(voice.RewriteResult, error) {}, nil
+		Admit: func(context.Context, attestation.Principal, string) (func(), error) {
+			return func() {}, nil
 		}}
 	service.Model = rewriteFunc(func(_ context.Context, s voice.Snapshot) (voice.RewriteResult, error) {
 		text, ids := "", []string{}
@@ -313,14 +313,14 @@ func TestMySQLVoiceOrganizationCancellationDeletionAndUncertainRetry(t *testing.
 	if _, err := store.Create(t.Context(), third); err != nil {
 		t.Fatal(err)
 	}
-	service.Admit = func(context.Context, voice.OrganizationJob, voice.Snapshot) (func(voice.RewriteResult, error), error) {
+	service.Admit = func(context.Context, attestation.Principal, string) (func(), error) {
 		return nil, quota.ErrExceeded
 	}
 	if err := service.Process(t.Context(), p.KeyID, third.ID); err != nil {
 		t.Fatal(err)
 	}
-	if denied, err := service.Get(t.Context(), p.KeyID, third.ID); err != nil || denied.State != "failed" || denied.Problem != "voice_quota_exhausted" {
-		t.Fatal("quota failure hidden as progress", err)
+	if denied, err := service.Get(t.Context(), p.KeyID, third.ID); err != nil || denied.State != "queued" || denied.Problem != "voice_session_busy" || !denied.AvailableAt.After(service.Now()) {
+		t.Fatal("transient request pressure should preserve queued work", err)
 	}
 	if err := store.ForgetOwner(t.Context(), p.KeyID); err != nil {
 		t.Fatal(err)
@@ -332,9 +332,9 @@ func TestMySQLVoiceOrganizationSingleAdmissionAndDeletionDuringCall(t *testing.T
 	started, release := make(chan struct{}), make(chan struct{})
 	original := service.Model
 	var admits, calls atomic.Int32
-	service.Admit = func(context.Context, voice.OrganizationJob, voice.Snapshot) (func(voice.RewriteResult, error), error) {
+	service.Admit = func(context.Context, attestation.Principal, string) (func(), error) {
 		admits.Add(1)
-		return func(voice.RewriteResult, error) {}, nil
+		return func() {}, nil
 	}
 	service.Model = rewriteFunc(func(ctx context.Context, s voice.Snapshot) (voice.RewriteResult, error) {
 		calls.Add(1)

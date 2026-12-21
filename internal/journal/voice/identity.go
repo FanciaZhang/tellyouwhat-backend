@@ -132,7 +132,6 @@ func prepareIdentity(r IdentityRequest, parameters promptconfig.Parameters) (map
 		"commands": map[string]any{"type": "array", "maxItems": 24, "items": command},
 	}}
 	input, _ := json.Marshal(r)
-	parameters.MaxOutputTokens = max(parameters.MaxOutputTokens, 4096)
 	parameters.TimeoutSeconds = max(parameters.TimeoutSeconds, 45)
 	// Keep identity acknowledgement responsive; the later multi-person prose
 	// pass separately reasons about perspective. Ambiguity stays unresolved.

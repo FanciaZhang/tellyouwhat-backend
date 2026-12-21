@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"golang.org/x/net/websocket"
 )
@@ -140,11 +141,11 @@ func TestDurableOrganizationBudgetFailureRequiresExplicitRetry(t *testing.T) {
 					Plan: &OrganizationPlan{Version: OrganizationVersion, Sections: []Snapshot{snapshot}}}}
 				service := OrganizationService{Store: store, Model: deniedRewriter{item.failure}, Now: func() time.Time { return now },
 					Authorize: func(context.Context, string) bool { return true },
-					Admit: func(context.Context, OrganizationJob, Snapshot) (func(RewriteResult, error), error) {
+					Admit: func(context.Context, attestation.Principal, string) (func(), error) {
 						if stage == "admission" {
 							return nil, item.failure
 						}
-						return func(RewriteResult, error) {}, nil
+						return func() {}, nil
 					}}
 				if err := service.Process(t.Context(), store.job.OwnerID, store.job.ID); err != nil {
 					t.Fatal(err)

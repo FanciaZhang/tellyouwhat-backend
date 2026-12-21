@@ -146,14 +146,15 @@ All actions in one speaker's self-report retain that actor, including omitted
 subjects in later clauses. A bounded, incomplete source window still retains
 the previous prose so that facts outside the window cannot be discarded.
 
-Ordinary one-person prose keeps its 2,048-token/25-second bound. Confirmed
-multi-person prose uses 4,096 output tokens and at most 90 seconds. Person
-inference resolves grounded identities before prose; explicit `attributionKey`
+Voice generation leaves the provider output length unset, including
+identity inference and lightweight cleanup. The live session still uses
+short request deadlines. See [durable manuscript generation](journal-voice-organization.md)
+for final processing and accounting. Person inference resolves grounded identities
+before prose. Explicit `attributionKey`
 and `narrativeRole` let the prose pass follow those identities with reasoning
 disabled. Unknown turns have distinct unresolved keys, never a shared person
 inferred from their acoustic number. Stopping capture and local
-audio persistence do not wait for this pass. These are bounds, not a promise
-that every provider request completes within them. The explicitly enabled
+audio persistence do not wait for this pass. The explicitly enabled
 synthetic semantic corpus preserves all failed attempts separately from App
 capture acceptance.
 

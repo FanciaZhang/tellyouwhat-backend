@@ -42,15 +42,13 @@ func TestFullAuthorDraftPreparesBoundedFactsBeforeProse(t *testing.T) {
 		if hasChecks != complete || effective.TimeoutSeconds != 40 || effective.ReasoningEffort != "disabled" {
 			t.Fatal("full-draft checks changed an incomplete or latency-sensitive request", effective)
 		}
-		wantTokens := 2048
 		if complete {
-			wantTokens = 4096
 			if effective.Temperature == nil || *effective.Temperature != 0 {
 				t.Fatal("full-draft default sampling is not stable")
 			}
 		}
-		if effective.MaxOutputTokens != wantTokens {
-			t.Fatal("fact scaffold and prose budget differ from the effective request", effective)
+		if effective.MaxOutputTokens != parameters.MaxOutputTokens {
+			t.Fatal("polish changed the operator cost estimate", effective)
 		}
 	}
 	p.Targets[0].CompleteSource = true

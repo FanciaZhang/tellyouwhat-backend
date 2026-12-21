@@ -38,6 +38,7 @@ local dayLimit = tonumber(ARGV[4])
 local monthLimit = tonumber(ARGV[5])
 local concurrentLimit = tonumber(ARGV[6])
 local tokens = tonumber(ARGV[7])
+local requestOnly = ARGV[18] == 'request'
 local reservationEnabled = ARGV[11] ~= ''
 if reservationEnabled then
   local previous = redis.call('GET', KEYS[7])
@@ -45,7 +46,7 @@ if reservationEnabled then
     if previous == '1' then return 2 end
     local ok, value = pcall(cjson.decode, previous)
     if not ok or type(value) ~= 'table' or (value.version ~= 1 and value.version ~= 2) or
-       (ARGV[18] ~= '1' and value.version == 2) or
+       (ARGV[18] ~= 'prepare' and value.version == 2) or
        value.transactionID ~= ARGV[14] or value.deviceID ~= ARGV[17] or value.reservedTokens ~= tokens then return 3 end
     return 2
   end
@@ -53,25 +54,27 @@ end
 if ipLimit > 0 and current(KEYS[1]) + 1 > ipLimit then return 10 end
 if deviceLimit > 0 and current(KEYS[2]) + 1 > deviceLimit then return 11 end
 if operationLimit > 0 and current(KEYS[3]) + 1 > operationLimit then return 12 end
-if dayLimit > 0 and current(KEYS[4]) + tokens > dayLimit then return 13 end
-if monthLimit > 0 and current(KEYS[5]) + tokens > monthLimit then return 14 end
+if not requestOnly and dayLimit > 0 and current(KEYS[4]) + tokens > dayLimit then return 13 end
+if not requestOnly and monthLimit > 0 and current(KEYS[5]) + tokens > monthLimit then return 14 end
 if concurrentLimit > 0 and current(KEYS[6]) + 1 > concurrentLimit then return 15 end
 for index = 1, 3 do
   local value = redis.call('INCR', KEYS[index])
   if value == 1 then redis.call('EXPIRE', KEYS[index], tonumber(ARGV[8])) end
 end
-if ARGV[18] == '1' then
+if ARGV[18] == 'prepare' then
   local reservation = cjson.encode({version=2, transactionID=ARGV[14], deviceID=ARGV[17], dailyWindow=ARGV[15],
     monthlyWindow=ARGV[16], reservedTokens=tokens, charged=false, reconciled=false})
   redis.call('SET', KEYS[7], reservation, 'EX', tonumber(ARGV[12]))
   return 2
 end
-local dayValue = redis.call('INCRBY', KEYS[4], tokens)
-if dayValue == tokens then redis.call('EXPIRE', KEYS[4], tonumber(ARGV[9])) end
-local monthValue = redis.call('INCRBY', KEYS[5], tokens)
-if monthValue == tokens then redis.call('EXPIRE', KEYS[5], tonumber(ARGV[10])) end
+if not requestOnly then
+  local dayValue = redis.call('INCRBY', KEYS[4], tokens)
+  if dayValue == tokens then redis.call('EXPIRE', KEYS[4], tonumber(ARGV[9])) end
+  local monthValue = redis.call('INCRBY', KEYS[5], tokens)
+  if monthValue == tokens then redis.call('EXPIRE', KEYS[5], tonumber(ARGV[10])) end
+end
 local concurrentValue = redis.call('INCR', KEYS[6])
-if concurrentValue == 1 then redis.call('EXPIRE', KEYS[6], tonumber(ARGV[13])) end
+if concurrentValue == 1 or requestOnly then redis.call('EXPIRE', KEYS[6], tonumber(ARGV[13])) end
 if reservationEnabled then
   local reservation = cjson.encode({version=1, transactionID=ARGV[14], deviceID=ARGV[17], dailyWindow=ARGV[15],
     monthlyWindow=ARGV[16], reservedTokens=tokens, reconciled=false})
@@ -84,12 +87,20 @@ func (limiter *QuotaLimiter) PrepareJob(ctx context.Context, identity quota.Iden
 	if id == "" {
 		return quota.ErrInvalidReservation
 	}
-	_, err := limiter.acquire(ctx, identity, operation, tokens, id, now, true)
+	_, err := limiter.acquire(ctx, identity, operation, tokens, id, now, quota.PrepareReservation)
 	return err
 }
 
 func (limiter *QuotaLimiter) Acquire(ctx context.Context, identity quota.Identity, operation contracts.Operation, tokens int, id string, now time.Time) (quota.Releaser, error) {
-	return limiter.acquire(ctx, identity, operation, tokens, id, now, false)
+	return limiter.acquire(ctx, identity, operation, tokens, id, now, quota.ReserveTokens)
+}
+
+func (limiter *QuotaLimiter) AcquireRequest(ctx context.Context, identity quota.Identity, operation contracts.Operation, now time.Time) (func(), error) {
+	lease, err := limiter.acquire(ctx, identity, operation, 0, "", now, quota.RequestOnly)
+	if err != nil {
+		return nil, err
+	}
+	return func() { lease.Release(0) }, nil
 }
 
 func (limiter *QuotaLimiter) acquire(
@@ -99,7 +110,7 @@ func (limiter *QuotaLimiter) acquire(
 	estimatedTokens int,
 	reservationID string,
 	now time.Time,
-	prepare bool,
+	mode quota.AdmissionMode,
 ) (quota.Releaser, error) {
 	if limiter != nil && limiter.ResolveLimits != nil {
 		limits, err := limiter.ResolveLimits(ctx)
@@ -109,7 +120,7 @@ func (limiter *QuotaLimiter) acquire(
 		copy := *limiter
 		copy.limits = limits
 		copy.ResolveLimits = nil
-		return copy.acquire(ctx, identity, operation, estimatedTokens, reservationID, now, prepare)
+		return copy.acquire(ctx, identity, operation, estimatedTokens, reservationID, now, mode)
 	}
 	if limiter == nil || limiter.client == nil || identity.DeviceID == "" || identity.TransactionID == "" || identity.IP == "" || estimatedTokens < 0 {
 		return nil, quota.ErrInvalidIdentity
@@ -128,10 +139,6 @@ func (limiter *QuotaLimiter) acquire(
 	}
 	nextDay := now.UTC().Truncate(24 * time.Hour).Add(25 * time.Hour)
 	nextMonth := time.Date(now.UTC().Year(), now.UTC().Month()+1, 1, 1, 0, 0, 0, time.UTC)
-	prepareFlag := "0"
-	if prepare {
-		prepareFlag = "1"
-	}
 	result, err := acquireQuotaScript.Run(ctx, limiter.client, keys,
 		limiter.limits.RequestsPerMinutePerIP,
 		limiter.limits.RequestsPerMinutePerDevice,
@@ -150,7 +157,7 @@ func (limiter *QuotaLimiter) acquire(
 		day,
 		month,
 		identity.DeviceID,
-		prepareFlag,
+		string(mode),
 	).Int()
 	if err != nil {
 		return nil, err

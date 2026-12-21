@@ -50,7 +50,6 @@ func prepareLightweightPolish(p PolishRequest, words []string, parameters prompt
 		"questions":              map[string]any{"type": "array", "maxItems": 0, "items": map[string]string{"type": "string"}},
 		"illustrationSuggestion": map[string]string{"type": "null"},
 	}}
-	parameters.MaxOutputTokens = min(parameters.MaxOutputTokens, 2048)
 	parameters.TimeoutSeconds = min(parameters.TimeoutSeconds, 20)
 	parameters.ReasoningEffort = "disabled"
 	return map[string]any{"store": false, "instructions": lightweightPolishInstructions, "input": string(input),

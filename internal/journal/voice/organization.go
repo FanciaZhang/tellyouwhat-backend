@@ -15,6 +15,10 @@ import (
 const OrganizationVersion = "journal-voice-organization-v1"
 const FinalOrganizationVersion = "journal-voice-organization-v2"
 const MaxOrganizationBytes = 2 * 1024 * 1024
+
+// The client accepts up to 8 MiB of base64 for a task result. Bound transport
+// memory using that envelope, independent of manuscript length and token usage.
+const organizationResponseBytes = 8 * 1024 * 1024 / 4 * 3
 const writtenOrganizationSource = "written"
 const writtenProofreadStyle = "proofread"
 
@@ -503,13 +507,6 @@ func (s *OrganizationState) advance(plan OrganizationPlan, work OrganizationWork
 			if complete {
 				revision.Omissions = append(revision.Omissions, PolishOmission{SourceID: source.ID, Text: source.Text, Reason: reason})
 			}
-		}
-		characters := 0
-		for _, p := range revision.Paragraphs {
-			characters += utf8.RuneCountInString(p.Text)
-		}
-		if len(revision.Paragraphs) > 512 || characters > MaxContextCharacters {
-			return ErrInvalid
 		}
 		s.Results = append(s.Results, revision)
 		s.Section++

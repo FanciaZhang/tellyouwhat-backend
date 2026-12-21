@@ -123,6 +123,19 @@ type Releaser interface {
 	Release(actualTokens int)
 }
 
+// AdmissionMode distinguishes a rate/concurrency slot from a token reservation.
+type AdmissionMode string
+
+const (
+	ReserveTokens      AdmissionMode = "reserve"
+	PrepareReservation AdmissionMode = "prepare"
+	RequestOnly        AdmissionMode = "request"
+)
+
+type RequestLimiter interface {
+	AcquireRequest(context.Context, Identity, contracts.Operation, time.Time) (func(), error)
+}
+
 type TokenReconciler interface {
 	Reconcile(context.Context, string, string, int, int, time.Time) error
 }
@@ -132,12 +145,20 @@ func (limiter *MemoryLimiter) PrepareJob(ctx context.Context, identity Identity,
 	if id == "" {
 		return ErrInvalidReservation
 	}
-	_, err := limiter.acquire(ctx, identity, operation, tokens, id, now, true)
+	_, err := limiter.acquire(ctx, identity, operation, tokens, id, now, PrepareReservation)
 	return err
 }
 
 func (limiter *MemoryLimiter) Acquire(ctx context.Context, identity Identity, operation contracts.Operation, tokens int, id string, now time.Time) (Releaser, error) {
-	return limiter.acquire(ctx, identity, operation, tokens, id, now, false)
+	return limiter.acquire(ctx, identity, operation, tokens, id, now, ReserveTokens)
+}
+
+func (limiter *MemoryLimiter) AcquireRequest(ctx context.Context, identity Identity, operation contracts.Operation, now time.Time) (func(), error) {
+	lease, err := limiter.acquire(ctx, identity, operation, 0, "", now, RequestOnly)
+	if err != nil {
+		return nil, err
+	}
+	return func() { lease.Release(0) }, nil
 }
 
 func (limiter *MemoryLimiter) acquire(
@@ -147,7 +168,7 @@ func (limiter *MemoryLimiter) acquire(
 	estimatedTokens int,
 	reservationID string,
 	now time.Time,
-	prepare bool,
+	mode AdmissionMode,
 ) (Releaser, error) {
 	if limiter == nil || identity.DeviceID == "" || identity.TransactionID == "" || identity.IP == "" || estimatedTokens < 0 {
 		return nil, ErrInvalidIdentity
@@ -171,7 +192,7 @@ func (limiter *MemoryLimiter) acquire(
 	defer limiter.mu.Unlock()
 	if reservationID != "" {
 		if reservation, exists := limiter.reservations[reservationID]; exists && now.Before(reservation.expiresAt) {
-			if !reservation.Matches(identity.TransactionID, estimatedTokens) || reservation.DeviceID != identity.DeviceID || (!prepare && reservation.Version == 2) {
+			if !reservation.Matches(identity.TransactionID, estimatedTokens) || reservation.DeviceID != identity.DeviceID || (mode != PrepareReservation && reservation.Version == 2) {
 				return nil, ErrInvalidReservation
 			}
 			return &Lease{}, nil
@@ -186,24 +207,26 @@ func (limiter *MemoryLimiter) acquire(
 	if limiter.limits.MaxConcurrentPerDevice > 0 && limiter.concurrency[identity.DeviceID]+1 > limiter.limits.MaxConcurrentPerDevice {
 		return nil, Exceeded(LimitConcurrentDevice)
 	}
-	if limiter.limits.DailyTokensPerTransaction > 0 && counterValue(limiter.tokens[dailyKey], dailyWindow)+estimatedTokens > limiter.limits.DailyTokensPerTransaction {
+	if mode != RequestOnly && limiter.limits.DailyTokensPerTransaction > 0 && counterValue(limiter.tokens[dailyKey], dailyWindow)+estimatedTokens > limiter.limits.DailyTokensPerTransaction {
 		return nil, Exceeded(LimitDailyTokens)
 	}
-	if limiter.limits.MonthlyTokensPerTransaction > 0 && counterValue(limiter.tokens[monthlyKey], monthlyWindow)+estimatedTokens > limiter.limits.MonthlyTokensPerTransaction {
+	if mode != RequestOnly && limiter.limits.MonthlyTokensPerTransaction > 0 && counterValue(limiter.tokens[monthlyKey], monthlyWindow)+estimatedTokens > limiter.limits.MonthlyTokensPerTransaction {
 		return nil, Exceeded(LimitMonthlyTokens)
 	}
 	for _, dimension := range requestDimensions {
 		limiter.requests[dimension.key] = counter{window: minuteWindow, value: counterValue(limiter.requests[dimension.key], minuteWindow) + 1}
 	}
-	if prepare {
+	if mode == PrepareReservation {
 		limiter.reservations[reservationID] = memoryReservation{
 			TokenReservation: TokenReservation{Version: 2, TransactionID: identity.TransactionID, DeviceID: identity.DeviceID, DailyWindow: dailyWindow, MonthlyWindow: monthlyWindow, ReservedTokens: estimatedTokens},
 			expiresAt:        now.Add(25 * time.Hour),
 		}
 		return &Lease{}, nil
 	}
-	limiter.tokens[dailyKey] = counter{window: dailyWindow, value: counterValue(limiter.tokens[dailyKey], dailyWindow) + estimatedTokens}
-	limiter.tokens[monthlyKey] = counter{window: monthlyWindow, value: counterValue(limiter.tokens[monthlyKey], monthlyWindow) + estimatedTokens}
+	if mode != RequestOnly {
+		limiter.tokens[dailyKey] = counter{window: dailyWindow, value: counterValue(limiter.tokens[dailyKey], dailyWindow) + estimatedTokens}
+		limiter.tokens[monthlyKey] = counter{window: monthlyWindow, value: counterValue(limiter.tokens[monthlyKey], monthlyWindow) + estimatedTokens}
+	}
 	limiter.concurrency[identity.DeviceID]++
 	if reservationID != "" {
 		limiter.reservations[reservationID] = memoryReservation{

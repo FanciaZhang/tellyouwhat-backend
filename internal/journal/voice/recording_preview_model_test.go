@@ -157,8 +157,8 @@ func TestRewriteRetainsTotalUsageAndRejectsIncompleteReasoningResponses(t *testi
 				if thinking.Type != "disabled" || payload["reasoning"] != nil {
 					t.Error("synchronous rewrite unexpectedly gained reasoning latency")
 				}
-				if payload["reasoning_effort"] != nil || string(payload["store"]) != "false" || payload["tools"] != nil || string(payload["max_output_tokens"]) != "12000" {
-					t.Error("changed API dialect, storage, tools or total output budget")
+				if payload["reasoning_effort"] != nil || string(payload["store"]) != "false" || payload["tools"] != nil || payload["max_output_tokens"] != nil {
+					t.Error("changed API dialect, storage, tools or introduced an output limit")
 				}
 				revision := Revision{BaseRevision: 7, TranscriptRevision: 2, Patches: []Patch{}, Questions: []string{"请确认发言人物。"}, Emotions: []EmotionPlacement{}}
 				if tc.mode != "live" {

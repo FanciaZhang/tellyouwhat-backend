@@ -1,10 +1,20 @@
 # Durable final voice organization
 
-Final organization of a saved, closed live recording with a transcript uses `journal-voice-organization-v1` over the canonical Journal HTTP API. Streaming ASR, live lightweight cleanup, identity resolution and explicit spoken editing commands keep their existing WebSocket path. Completed recordings and imports can also use the file path below.
+Final organization of a saved, closed recording uses `journal-voice-organization-v2` over the Journal HTTP API. Streaming ASR, live lightweight cleanup, identity resolution and spoken editing commands use WebSocket. Completed recordings and imports can also use the file path below.
 
 The App saves a task ID, input SHA256 and bounded plan before submission. A plan contains the entire eligible recording, split at manual or non-text boundaries. The server validates the plan, freezes the published prompt policy and persists it before dispatch. Reads are owner-bound; creation and retry additionally require the managed subscription, cloud consent and enabled voice operation. Authenticated cancellation remains available after consent or entitlement ends and includes newer worker progress for that immutable task ID.
 
-`journal_voice_organization_jobs` stores encrypted payloads using the shared payload cipher. Two bounded gateway workers claim jobs by revision and lease, perform one bounded batch, then save the cursor before continuing. Completed batches survive restarts. A lost running lease becomes `uncertain`; only an explicit retry may resubmit that unfinished batch. HTTP disconnection alone does not cancel accepted work. Quota admission happens after the claim, project-cost admission happens before each provider dispatch, and every metered attempt is settled.
+`journal_voice_organization_jobs` stores encrypted payloads. Workers claim tasks by revision and lease. HTTP disconnection does not cancel accepted work. A lost running lease becomes `uncertain` to avoid replaying a potentially paid request.
+
+## Manuscript generation
+
+Voice cleanup, recording drafts, written rewrites and proofreading omit `max_output_tokens` on provider requests. Voice model token settings are used to estimate project spend. Each metered attempt settles at actual usage, including rejected drafts. An unmetered failure retains the project reservation. The daily and monthly token counters for other AI actions do not gate manuscripts or retries. Rate and concurrency contention requeues work. Subscription access, consent, recording minutes, project spend controls and transport safety remain in effect.
+
+The full recording task uses a single 14-minute deadline inside its 15-minute worker lease. The source plan accepts up to 2 MiB, 256 sections, 1024 original targets and 60000 unique source characters. Drafts can expand beyond the source length. The receiver bounds the encoded task response independently.
+
+The decoder accepts consecutive paragraphs returned separately for the same target. Only a verified omission can remove an utterance. The decoder restores disputed speech from the original transcript or leaves the affected blocks untouched. It also checks similar records for distinct numeric details. A task can report `voice_organization_preserved_source` alongside an accepted edit. Missing targets, ungrounded drafts and an entirely failed repair still require recovery.
+
+## Fragment processing in v1
 
 Plans are bounded to 2 MiB, 256 sections, 1024 original targets and 60000 unique source characters. Each source fragment is at most 900 characters; at most two bounded preceding output paragraphs are reconsidered. Original styles, source identity and manual boundaries remain authoritative. Results are published only when all sections finish and use the existing validated PolishRevision format.
 

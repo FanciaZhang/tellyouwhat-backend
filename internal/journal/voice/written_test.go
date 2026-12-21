@@ -32,6 +32,28 @@ func writtenFixture(proof bool, text ...string) OrganizationPlan {
 const proofText = `{"blocks":[{"id":"B1","edits":[{"left":"雨","before":"以","after":"已","right":"经停了"}]},{"id":"B2","edits":[]}]}`
 const draftText = `{"direction":"从袖口写起","groups":[{"id":"G1","paragraphs":[{"from":["B3"],"note":"把回家的感受放到开头","text":"回家时摸着缝好的袖口，我踏实了一点。","changes":["结尾前置"]},{"from":["B1","B2"],"note":"合写两段","text":"周六翻出毛衣，妈妈接过去缝好。","changes":["合并两段"]}]}],"summary":"先写回家，再回到周六。","changes":["合并两段","合并两段"]}`
 
+func TestWrittenFullManuscriptHasNoEstimatedOutputGate(t *testing.T) {
+	text := make([]string, 200)
+	for i := range text {
+		text[i] = strings.Repeat("清晨去河边。", 50)
+	}
+	p := writtenFixture(false, text...)
+	for i := range p.Sections[0].Polish.Targets {
+		p.Sections[0].Polish.Targets[i].ReflowGroup = i/32*32 + 1
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRewrite(t.Context(), Snapshot{finalOrganization: &p}, 0, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]json.RawMessage
+	if json.Unmarshal(prepared.Body, &body) != nil || body["max_output_tokens"] != nil || strings.Count(string(body["input"]), text[0]) != len(text) {
+		t.Fatal("expected complete uncapped manuscript")
+	}
+}
+
 func TestWrittenSinglePassProof(t *testing.T) {
 	p := writtenFixture(true, "🌧️雨以经停了", "雨以经停了")
 	p.FirstBlock = 2
@@ -210,7 +232,6 @@ func TestWrittenRetryUsesOriginalManuscriptAndStyleUntilValidOrExhausted(t *test
 			plan := writtenFixture(false, "周六翻出毛衣。", "妈妈接过去缝好。", "回家时摸着袖口踏实了一点。")
 			var calls atomic.Int32
 			var originalInput string
-			var lastBudget int
 			model := syntheticFinalModel(t, &calls, func(_ *http.Request, body map[string]json.RawMessage) string {
 				attempt := int(calls.Load())
 				if attempt == 1 {
@@ -219,11 +240,9 @@ func TestWrittenRetryUsesOriginalManuscriptAndStyleUntilValidOrExhausted(t *test
 				if string(body["input"]) != originalInput || !strings.Contains(string(body["instructions"]), writtenRewritePrompts["rewrite-reverse"]) {
 					t.Error("retry changed source, grouping or style")
 				}
-				var budget int
-				if json.Unmarshal(body["max_output_tokens"], &budget) != nil || budget <= lastBudget {
-					t.Error("missing reasoning headroom")
+				if _, capped := body["max_output_tokens"]; capped {
+					t.Error("reasoning and manuscript must not share an application output limit")
 				}
-				lastBudget = budget
 				effort := []string{"", "medium", "high", "high"}[attempt-1]
 				if effort == "" && string(body["thinking"]) != `{"type":"disabled"}` ||
 					effort != "" && string(body["reasoning"]) != fmt.Sprintf(`{"effort":%q}`, effort) {

@@ -32,7 +32,7 @@ type RecordingExecutor struct {
 	Admit      func(context.Context, string, RecordingJob) error
 	Rewriter   Rewriter
 	Prompts    *promptconfig.Cache
-	AdmitDraft func(context.Context, attestation.Principal, string, Snapshot) (func(RewriteResult, error), error)
+	AdmitDraft RewriteAdmission
 	DraftUsage func(context.Context, attestation.Principal, string, RewriteResult)
 }
 

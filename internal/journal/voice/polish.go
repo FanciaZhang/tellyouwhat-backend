@@ -277,7 +277,7 @@ omissions 的 sourceID=turn.id；text 逐字引用 turn.text 中唯一出现的�
 // Provider turns can contain an entire monologue. Sentence cues make local
 // reactions visible without changing source identity or selecting content by
 // punctuation. Final narrative paragraphs are still a semantic model decision.
-func polishSourceSentences(text string) []string {
+func finalSpeechSentences(text string) []string {
 	sentences := []string{}
 	start := 0
 	for offset, character := range text {
@@ -292,6 +292,11 @@ func polishSourceSentences(text string) []string {
 	if sentence := strings.TrimSpace(text[start:]); sentence != "" {
 		sentences = append(sentences, sentence)
 	}
+	return sentences
+}
+
+func polishSourceSentences(text string) []string {
+	sentences := finalSpeechSentences(text)
 	if len(sentences) > 32 {
 		return nil
 	} // Full text remains the authoritative input.
@@ -414,11 +419,10 @@ func preparePolish(ctx context.Context, p PolishRequest, style promptconfig.Styl
 		narratorPrompt += "\n先输出 checks，依次用八项短摘录：①名字字形与对应对象；②能力/条件和意愿；③他人告知（只摘‘说/告诉’所在句，不越过句号；明确连续引语除外）；④推测与来源（句号后的应该/可能归本项，未再明示说话人就标‘来源未明确’）；⑤开头立场，不加时间；⑥改口后最终确认的事实/数字（只摘新值）；⑦按输入时间最后一条仍成立的实质原话；⑧影响正文理解且未决的指代/事实，只摘上下文中的候选，不默选。无内容写‘无’，不写推理或自评分。归属示例：‘师傅说换了电容。以后应该稳定了’须摘为‘他人告知：师傅说换了电容。’和‘推测：以后应该稳定了；来源未明确。’，不可把预测摘到师傅名下。再生成正文，所有‘某人说/也说’仅承载③明示的内容，④不补来源；保住①②⑤⑥⑦，不为通顺改义。先完成正文，再在 questions 为⑧提供可作答的选项及精确修改；不能用泛指回避有限候选。"
 	}
 	body := map[string]any{"store": false, "instructions": narratorPrompt + journalNarrativeFocusInstructions + narrativeSelectionInstructions + "\n" + polishInstructions + scenePrompt + "\n本次写作风格：" + style.Prompt, "input": string(input), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_narrative_v38", "strict": true, "schema": schema}}}
-	tokenLimit, timeout, effort := 2048, 40, "disabled"
+	timeout := 40
 	if fullAuthorDraft {
-		tokenLimit = 4096
 		if p.wholeNarrative {
-			tokenLimit, timeout = 8192, 90
+			timeout = 90
 		}
 		if parameters.Temperature == nil {
 			stable := 0.0
@@ -430,15 +434,13 @@ func preparePolish(ctx context.Context, p PolishRequest, style promptconfig.Styl
 			return turn.PersonID != "" && turn.PersonID != p.Narrator.PersonID
 		})
 	}) {
-		// Multiple attributed speakers need a larger bounded prose budget.
-		tokenLimit, timeout, effort = 4096, 90, "disabled"
+		timeout = 90
 	}
 	if p.durableOrganization && len(p.Targets) > 8 {
-		tokenLimit, timeout = max(tokenLimit, 4096), max(timeout, 60)
+		timeout = max(timeout, 60)
 	}
-	parameters.MaxOutputTokens = min(parameters.MaxOutputTokens, tokenLimit)
 	parameters.TimeoutSeconds = min(parameters.TimeoutSeconds, timeout)
-	parameters.ReasoningEffort = effort
+	parameters.ReasoningEffort = "disabled"
 	return body, parameters
 }
 
@@ -512,6 +514,9 @@ func decodePolish(text string, request PolishRequest) (*PolishRevision, error) {
 	})
 	if request.Lightweight && slices.ContainsFunc(output.Omissions, func(o PolishOmission) bool { return o.Reason != "speechDisfluency" || !onlySpeechFillers(o.Text) }) {
 		return nil, polishInvalid("lightweight_omission")
+	}
+	if len(output.Omissions) > 192 {
+		return nil, ErrInvalid
 	}
 	omitted, err := validatePolishOmissions(output.Omissions, request)
 	if err != nil {
@@ -714,9 +719,6 @@ func validPolishOmissionReason(reason string) bool {
 func validatePolishOmissions(omissions []PolishOmission, request PolishRequest) (map[string]bool, error) {
 	omitted := map[string]bool{}
 	seen := map[string]bool{}
-	if len(omissions) > 192 {
-		return nil, ErrInvalid
-	}
 	sources := polishSources(request)
 	for _, item := range omissions {
 		index := slices.IndexFunc(sources, func(source SourceUtterance) bool { return source.ID == item.SourceID })

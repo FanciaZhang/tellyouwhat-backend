@@ -12,7 +12,7 @@ import (
 // The response.completed envelope, not the last preview or a clean TCP close,
 // is the authority for validation and usage settlement.
 func readWrittenStream(body io.Reader, s Snapshot) ([]byte, string, error) {
-	const limit = 1 << 20
+	const limit = organizationResponseBytes
 	scanner := bufio.NewScanner(io.LimitReader(body, 32<<20))
 	scanner.Buffer(make([]byte, 64<<10), 2*limit)
 	var frame, output strings.Builder

@@ -74,6 +74,7 @@ const finalEditorialInstructions = `你是私人手记的文字编辑。输入�
 const finalOrganizationInstructions = `把一条已结束录音整理成可直接保存的私人手记。
 先通读整条录音，理解事情的起因、经过、不同看法和最后的想法，再写成连贯的正文。每段一个主题，相同事实在同一区间只写一次。author 为 true 的发言属于已选定的作者；未选定时，由实际讲述内容判断主要讲述者。speaker 是声音编号，不能据此确定有几个人或猜名字。自我介绍、招呼和称呼可帮助确认已有归属，不能据此另加人物。作者说“我和小林准备露营”，小林随后称呼作者“小周”，正文仍写“我和小林准备露营”，不能把小周加成同行者。只纠正上下文足以确定的同音错词。
 sections 的每个数组是一个独立正文区间，不能把内容移过区间边界。sources 是原始发言，current 是需要保留的现有文字。按输入顺序为每个 id 恰好返回一个 groups 对象，target 逐字复制该 id。一个组可有多个自然段，承接同一区间的相邻组，不重复开头。确有结构时才加标题或列表。
+同一组分段时，把所有段落放进这组的 paragraphs。相似的记录里如果有不同的编号、日期、数额、地点或结论，可以合写共同背景，但要逐项写清各自不同的事实。不要把不同记录当成重复发言放进 omissions。每组写完后对照这一组的来源，核实没有漏掉独有的细节，再写下一组。
 省去与讲述无关的现场插话，保留作者主动另记的事和影响原有经历或后续安排的细节。无法确定是否有关时保留实质内容。例如，聊周末骑行时，作者解释北门在修路，旁人提醒可沿河绕行，又碰到椅子喊疼，随后继续聊骑行。可写“周末骑行时北门在修路，可以沿河绕行。”若受伤改变了行程，则记下受伤和影响。示例仅供参考。
 用 omissions 标明因无关现场插话、旁人闲谈或纯对话过程而略过的原话。source 填本组内对应发言的 number。text 逐字复制该来源里唯一出现的原话；整条无关就引用整条，同条有相关内容就只引用无关片段。每条来源至多标一次。消重和普通润色无需标注。只有组内所有来源都已标明省略，或整组只有无意义的口语，且没有 current 时，paragraphs 才可留空。有关的事实和观点必须进入正文。`
 
@@ -217,13 +218,13 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 	}
 	parameters := settings.Voice.Parameters
 	parameters.ReasoningEffort = "disabled"
-	parameters.MaxOutputTokens = min(65536, max(parameters.MaxOutputTokens, sourceRunes+16*number+2048))
-	parameters.TimeoutSeconds = 230 // stays inside the worker deadline and lease
+	// Reserve project spend for a full draft without constraining the response.
+	estimate := max(parameters.MaxOutputTokens, sourceRunes+16*number+2048)
 	payload := map[string]any{"store": false, "input": string(input), "instructions": instructions,
 		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_full_recording", "strict": true, "schema": finalOrganizationSchema(redraft != "")}}}
-	parameters.Apply(payload)
+	parameters.ApplyWithoutOutputLimit(payload)
 	body, err := json.Marshal(payload)
-	return PreparedRewrite{Body: body, Parameters: parameters, Version: version, TimeoutSeconds: parameters.TimeoutSeconds}, err
+	return PreparedRewrite{Body: body, Parameters: parameters, Version: version, TimeoutSeconds: organizationTimeoutSeconds, EstimatedOutputTokens: estimate}, err
 }
 
 func finalOrganizationSchema(redraft bool) map[string]any {
@@ -232,15 +233,15 @@ func finalOrganizationSchema(redraft bool) map[string]any {
 	}
 	targetID := map[string]any{"type": "string", "maxLength": 5}
 	word := map[string]any{"type": "string", "maxLength": 120}
-	paragraph := object([]string{"text", "style"}, map[string]any{"text": map[string]any{"type": "string", "maxLength": 6000},
+	paragraph := object([]string{"text", "style"}, map[string]any{"text": map[string]any{"type": "string"},
 		"style": map[string]any{"type": "string", "enum": []string{"body", "heading1", "heading2", "heading3", "orderedListItem", "unorderedListItem", "checklistItem", "completedChecklistItem"}}})
 	omission := object([]string{"source", "text"}, map[string]any{
 		"source": map[string]any{"type": "integer", "minimum": 1},
 		"text":   map[string]any{"type": "string", "maxLength": MaxContextCharacters},
 	})
 	group := object([]string{"target", "paragraphs", "omissions"}, map[string]any{"target": targetID,
-		"paragraphs": map[string]any{"type": "array", "maxItems": 32, "items": paragraph},
-		"omissions":  map[string]any{"type": "array", "maxItems": 192, "items": omission}})
+		"paragraphs": map[string]any{"type": "array", "items": paragraph},
+		"omissions":  map[string]any{"type": "array", "items": omission}})
 	metadata := contracts.ResponseSchema()
 	fields := metadata["properties"].(map[string]any)
 	fields["tags"].(map[string]any)["maxItems"] = provider.MaxOrganizationTags
@@ -354,7 +355,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	if json.Unmarshal([]byte(text), &fields) != nil {
 		return nil, polishInvalid("final_output_not_json")
 	}
-	if json.Unmarshal(fields["groups"], &output.Groups) != nil || len(output.Groups) == 0 || len(output.Groups) > 1024 {
+	if json.Unmarshal(fields["groups"], &output.Groups) != nil || len(output.Groups) == 0 {
 		return nil, polishInvalid("final_output_missing_groups")
 	}
 	output.Title = fields["title"]
@@ -363,24 +364,36 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	_ = json.Unmarshal(fields["existingBookRecommendations"], &output.ExistingBookRecommendations)
 	_ = json.Unmarshal(fields["newBookSuggestions"], &output.NewBookSuggestions)
 	_ = json.Unmarshal(fields["illustrationSuggestions"], &output.IllustrationSuggestions)
-	groups := make(map[int]finalOrganizationGroup, len(output.Groups))
+	written := plan.Source == writtenOrganizationSource
+	groups := make(map[int]finalOrganizationGroup)
+	previous := 0
 	for _, raw := range output.Groups {
 		var group finalOrganizationGroup
 		if json.Unmarshal(raw, &group) != nil {
 			continue
 		}
-		if number := finalTargetNumber(group.Target); number > 0 {
-			if _, duplicate := groups[number]; duplicate {
-				groups[number] = finalOrganizationGroup{}
+		number := finalTargetNumber(group.Target)
+		if number == 0 {
+			previous = 0
+			continue
+		}
+		if prior, duplicate := groups[number]; duplicate {
+			// Some responses place each paragraph in its own adjacent group.
+			// The source numbers still refer to the same input target.
+			if !written && previous == number && prior.Target != "" {
+				prior.Paragraphs = append(prior.Paragraphs, group.Paragraphs...)
+				prior.Omissions = append(prior.Omissions, group.Omissions...)
+				group = prior
 			} else {
-				groups[number] = group
+				group = finalOrganizationGroup{}
 			}
 		}
+		groups[number] = group
+		previous = number
 	}
 	if len(groups) == 0 {
 		return nil, polishInvalid("final_output_invalid_target_ids")
 	}
-	written := plan.Source == writtenOrganizationSource
 	if written && len(output.Groups) != len(finalTargetRanges(plan.Sections[0].Polish.Targets, true)) {
 		return nil, polishInvalid("final_output_invalid_written_group_count")
 	}
@@ -399,11 +412,14 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	}
 	number := 0
 	var body []string
+	var hasDraft, changed bool
 	for _, section := range plan.Sections {
 		targets := section.Polish.Targets
 		revision := PolishRevision{ID: uuid.NewString(), Narrator: section.Polish.Narrator,
 			Paragraphs: []PolishParagraph{}, Questions: []string{}, Omissions: []PolishOmission{}}
 		var sectionSources [][]SourceUtterance
+		var sectionDraft []PolishParagraph
+		preserved := false
 		characters := 0
 		for _, span := range finalTargetRanges(targets, written) {
 			number++
@@ -448,69 +464,101 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 			if slices.ContainsFunc(members, func(target PolishTarget) bool {
 				return slices.ContainsFunc(target.SourceIDs, func(id string) bool { return splitByManualContent[id] })
 			}) {
-				result.PreservedSource = true
+				preserved = true
 				continue
 			}
-			revision.Targets = append(revision.Targets, members...)
 			if omissions := finalSpeechOmissions(members); len(omissions) > 0 {
+				revision.Targets = append(revision.Targets, members...)
 				revision.Omissions = append(revision.Omissions, omissions...)
 				continue
 			}
 			request := PolishRequest{Targets: members, Narrator: revision.Narrator}
-			omissions, omitted, err := group.validateOmissions(request, selected)
+			review, err := group.validateOmissions(request, selected)
 			if err != nil {
 				return nil, err
 			}
-			for _, omission := range omissions {
+			for _, omission := range review.verified {
 				if selected != nil {
 					selected[omission.SourceID] = []PolishOmission{omission}
 				}
-				if omitted[omission.SourceID] {
+			}
+			whole := len(group.Paragraphs) == 0 && len(review.whole) > 0 &&
+				!slices.ContainsFunc(members, func(target PolishTarget) bool { return !polishTargetOmitted(target, review.whole) })
+			if !whole {
+				draft, reason := finalParagraphs(group.Paragraphs, members)
+				if reason != "" && !(review.needsRepair() && group.Paragraphs != nil && len(group.Paragraphs) == 0) {
+					return nil, polishInvalid("final_output_" + reason)
+				}
+				sources := finalGroundingSources(members, draft, review.verified)
+				anchors := indexPolishAnchors(draft)
+				paragraphs := draft
+				if review.needsRepair() {
+					paragraphs, err = review.restoreSpeech(members, draft, sources, anchors)
+					if err != nil {
+						// A disputed omission must not invalidate independent edits.
+						// Leaving these targets untouched preserves their original blocks.
+						preserved = true
+						continue
+					}
+					preserved = preserved || len(paragraphs) > len(draft)
+					sources = slices.DeleteFunc(sources, func(source SourceUtterance) bool { return review.protected[source.ID] })
+				} else if !slices.ContainsFunc(sources, func(source SourceUtterance) bool {
+					return anchors.matches(polishCanonical(source.Text))
+				}) && !slices.ContainsFunc(review.verified, func(quote PolishOmission) bool {
+					// A model may consolidate repeated facts in one paragraph
+					// while marking the original sentences as redundant.
+					return anchors.matches(polishCanonical(quote.Text))
+				}) {
+					return nil, polishInvalid("final_output_unanchored_group")
+				}
+				// Only model text counts as evidence for the model's coverage.
+				sectionDraft = append(sectionDraft, draft...)
+				sectionSources = append(sectionSources, sources)
+				revision.Paragraphs = append(revision.Paragraphs, paragraphs...)
+			}
+			revision.Targets = append(revision.Targets, members...)
+			for _, omission := range review.verified {
+				if review.whole[omission.SourceID] {
 					revision.Omissions = append(revision.Omissions, omission)
 				}
 			}
-			if len(group.Paragraphs) == 0 && len(omitted) > 0 &&
-				!slices.ContainsFunc(members, func(target PolishTarget) bool { return !polishTargetOmitted(target, omitted) }) {
-				continue
-			}
-			paragraphs, reason := finalParagraphs(group.Paragraphs, members)
-			if reason != "" {
-				return nil, polishInvalid("final_output_" + reason)
-			}
-			sources := finalGroundingSources(members, paragraphs, omissions)
-			ownDraft := indexPolishAnchors(paragraphs)
-			if (len(sources) > 0 || len(omitted) > 0) && !slices.ContainsFunc(sources, func(source SourceUtterance) bool {
-				return ownDraft.matches(polishCanonical(source.Text))
-			}) {
-				return nil, polishInvalid("final_output_unanchored_group")
-			}
-			sectionSources = append(sectionSources, sources)
-			revision.Paragraphs = append(revision.Paragraphs, paragraphs...)
-			for _, paragraph := range paragraphs {
-				characters += utf8.RuneCountInString(paragraph.Text)
-			}
 		}
-		if (!written && len(revision.Paragraphs) > 512) || len(revision.Paragraphs) > 1024 ||
-			len(revision.Omissions) > 1024 || characters > MaxContextCharacters {
+		if len(revision.Omissions) > 1024 || written && (len(revision.Paragraphs) > 1024 || characters > MaxContextCharacters) {
 			return nil, polishInvalid("final_output_section_too_long")
 		}
-		sectionAnchors := indexPolishAnchors(revision.Paragraphs)
+		sectionAnchors := indexPolishAnchors(sectionDraft)
 		for _, sources := range sectionSources {
 			if !sectionAnchors.retains(sources) && (!retry || !finalRetainsSubstantiveCoverage(sectionAnchors, sources)) {
 				return nil, polishInvalid("final_output_unanchored_group")
 			}
 		}
+		if !written && restoreDistinctRecords(&revision, selected) {
+			preserved = true
+		}
 		if len(revision.Targets) > 0 {
-			if !written {
+			// Do not deduplicate literal speech or merge across a skipped span.
+			if !written && !preserved {
 				revision.Paragraphs = coalesceFinalParagraphs(revision.Paragraphs)
 			}
 			result.Revisions = append(result.Revisions, revision)
+			start := len(body)
 			for _, paragraph := range revision.Paragraphs {
 				body = append(body, paragraph.Text)
 			}
+			if !written {
+				hasDraft = hasDraft || len(sectionDraft) != 0
+				var before []string
+				for _, target := range revision.Targets {
+					if strings.TrimSpace(target.Text) != "" {
+						before = append(before, target.Text)
+					}
+				}
+				changed = changed || strings.Join(before, "\n\n") != strings.Join(body[start:], "\n\n")
+			}
 		}
+		result.PreservedSource = result.PreservedSource || preserved
 	}
-	if len(body) == 0 {
+	if len(body) == 0 || result.PreservedSource && (!hasDraft || !changed) {
 		return nil, polishInvalid("final_output_no_verified_groups")
 	}
 	result.Metadata = finalMetadata(plan.Metadata, output.Title, output.AlternativeTitles, output.Tags,
@@ -597,9 +645,6 @@ func finalParagraphs(proposed []PolishParagraph, targets []PolishTarget) ([]Poli
 	if len(proposed) == 0 {
 		return nil, "missing_group"
 	}
-	if len(proposed) > 32 {
-		return nil, "invalid_paragraph"
-	}
 	ids := make([]string, 0, len(targets))
 	for _, target := range targets {
 		ids = append(ids, target.ID)
@@ -607,7 +652,7 @@ func finalParagraphs(proposed []PolishParagraph, targets []PolishTarget) ([]Poli
 	paragraphs := proposed[:0]
 	for _, p := range proposed {
 		p.Text = strings.TrimSpace(p.Text)
-		if p.Text == "" || utf8.RuneCountInString(p.Text) > 6000 {
+		if p.Text == "" {
 			return nil, "invalid_paragraph"
 		}
 		p.Text = finalNarrativeSpeech(p.Text)
@@ -627,25 +672,6 @@ func finalParagraphs(proposed []PolishParagraph, targets []PolishTarget) ([]Poli
 		return nil, "missing_group"
 	}
 	return paragraphs, ""
-}
-
-func (g finalOrganizationGroup) validateOmissions(request PolishRequest, selected map[string][]PolishOmission) ([]PolishOmission, map[string]bool, error) {
-	if len(g.Omissions) == 0 && len(selected) == 0 {
-		return nil, nil, nil
-	}
-	sources := polishSources(request)
-	omissions := make([]PolishOmission, 0, len(g.Omissions))
-	for _, source := range sources {
-		omissions = append(omissions, selected[source.ID]...)
-	}
-	for _, item := range g.Omissions {
-		if item.Source < 1 || item.Source > len(sources) {
-			return nil, nil, polishInvalid("final_omission_source")
-		}
-		omissions = append(omissions, PolishOmission{SourceID: sources[item.Source-1].ID, Text: item.Text, Reason: "situationalInterruption"})
-	}
-	omitted, err := validatePolishOmissions(omissions, request)
-	return omissions, omitted, err
 }
 
 func finalGroundingSources(targets []PolishTarget, paragraphs []PolishParagraph, omissions []PolishOmission) []SourceUtterance {

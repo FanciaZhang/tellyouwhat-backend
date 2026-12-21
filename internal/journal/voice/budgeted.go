@@ -10,8 +10,6 @@ import (
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 )
 
-const voiceRewriteOutputReservationTokens = 12_000
-
 type BudgetedRewriter struct {
 	next       Rewriter
 	controller *costcontrol.Controller
@@ -36,7 +34,9 @@ func (rewriter *BudgetedRewriter) Rewrite(ctx context.Context, snapshot Snapshot
 		price = *prepared.Parameters.Price
 	}
 	inputReservation := len(prepared.Body) + 1024
-	reserved, err := price.Cost(inputReservation, prepared.Parameters.MaxOutputTokens)
+	// This is a project cost estimate, never a provider output limit. Settlement
+	// records the full metered usage even when it exceeds the reservation.
+	reserved, err := price.Cost(inputReservation, prepared.EstimatedOutputTokens)
 	if err != nil {
 		return RewriteResult{}, err
 	}

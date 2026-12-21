@@ -57,6 +57,69 @@ func newQuotaIntegrationLimiter(t *testing.T) (*redis.Client, *QuotaLimiter) {
 	return client, limiter
 }
 
+func TestRedisRequestSlotDoesNotUseTokenAllowance(t *testing.T) {
+	_, limiter := newQuotaIntegrationLimiter(t)
+	limiter.limits.MaxConcurrentPerDevice = 1
+	limiter.limits.RequestsPerMinutePerOperation = 2
+	ctx, now := t.Context(), time.Now()
+	id := quota.Identity{DeviceID: "device", TransactionID: "account", IP: "203.0.113.1"}
+	lease, err := limiter.Acquire(ctx, id, contracts.OperationMealDecision, 1, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release(11000)
+	if _, err := limiter.Acquire(ctx, id, contracts.OperationMealDecision, 1, "", now); !errors.Is(err, quota.ErrExceeded) {
+		t.Fatalf("expected metered operation to remain blocked, got %v", err)
+	}
+	release, err := limiter.AcquireRequest(ctx, id, "journal.voice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limiter.AcquireRequest(ctx, id, "journal.voice", now); err != quota.Exceeded(quota.LimitConcurrentDevice) {
+		t.Fatalf("concurrency: %v", err)
+	}
+	release()
+	retry, err := limiter.AcquireRequest(ctx, id, "journal.voice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	retry()
+	if _, err := limiter.AcquireRequest(ctx, id, "journal.voice", now); err != quota.Exceeded(quota.LimitRequestsPerMinuteOperation) {
+		t.Fatalf("rate: %v", err)
+	}
+	if used, err := limiter.Snapshot(ctx, id.TransactionID, now); err != nil || used.DailyUsed != 11000 || used.MonthlyUsed != 11000 {
+		t.Fatalf("allowance changed: %+v %v", used, err)
+	}
+}
+
+func TestRedisManuscriptHasTimeToFinishAfterEarlierRequestReleases(t *testing.T) {
+	client, limiter := newQuotaIntegrationLimiter(t)
+	limiter.limits.MaxConcurrentPerDevice = 2
+	ctx, now := t.Context(), time.Now()
+	id := quota.Identity{DeviceID: "device", TransactionID: "account", IP: "203.0.113.1"}
+	key := limiter.prefix + "quota:concurrent:" + id.DeviceID
+	first, err := limiter.AcquireRequest(ctx, id, "journal.voice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Expire(ctx, key, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := limiter.AcquireRequest(ctx, id, "journal.voice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first()
+	if ttl, err := client.TTL(ctx, key).Result(); err != nil || ttl < concurrencyLeaseTTL-time.Minute {
+		t.Fatalf("later manuscript inherited an expiring slot: %v %v", ttl, err)
+	}
+	second()
+	if n, err := client.Exists(ctx, key).Result(); err != nil || n != 0 {
+		t.Fatalf("released slot remains: %d %v", n, err)
+	}
+}
+
 func TestQuotaReservationRedisReconcilesOriginalWindowsOnce(t *testing.T) {
 	for _, before := range []time.Time{
 		time.Date(2026, 9, 6, 23, 59, 59, 0, time.UTC),

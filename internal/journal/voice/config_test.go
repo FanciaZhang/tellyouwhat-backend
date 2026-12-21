@@ -24,7 +24,7 @@ func TestDynamicStyleAndEditorialRulesUseFrozenConfiguration(t *testing.T) {
 	var body map[string]any
 	_ = json.Unmarshal(prepared.Body, &body)
 	instructions := body["instructions"].(string)
-	if !strings.Contains(instructions, "保留短句") || strings.Contains(instructions, "删除口头重复") || body["max_output_tokens"] != float64(4096) {
+	if !strings.Contains(instructions, "保留短句") || strings.Contains(instructions, "删除口头重复") || body["max_output_tokens"] != nil || prepared.Parameters.MaxOutputTokens != 4096 {
 		t.Fatal("configuration not applied")
 	}
 	revision.Policy.Journal.Styles[len(revision.Policy.Journal.Styles)-1].Prompt = "changed after freeze"

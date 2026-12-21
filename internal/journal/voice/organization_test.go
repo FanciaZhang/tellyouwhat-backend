@@ -170,8 +170,8 @@ func TestCompleteTimedNarrativeSeesWholeSourceInOneBoundedCall(t *testing.T) {
 	if json.Unmarshal(prepared.Body, &body) != nil {
 		t.Fatal("invalid request")
 	}
-	if prepared.Parameters.MaxOutputTokens > 8192 || prepared.TimeoutSeconds > 90 {
-		t.Fatal("whole source has an unbounded output or timeout")
+	if body["max_output_tokens"] != nil || prepared.TimeoutSeconds > 90 {
+		t.Fatal("whole source has an output cap or an unexpected timeout")
 	}
 	state := OrganizationState{}
 	paragraph := PolishParagraph{Text: strings.Join(texts, ""), Style: "body", TargetIDs: []string{}}

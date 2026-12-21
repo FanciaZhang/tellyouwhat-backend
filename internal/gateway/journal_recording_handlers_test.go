@@ -461,8 +461,8 @@ func TestRecordingRecoveryAppFixture(t *testing.T) {
 	provider.canFinish = func() bool { return lookups.Load() >= 2 }
 	executor.Rewriter = recordingAppDraftFixture{voice.SourceUtterance{ID: provider.sourceID, Text: provider.text, EndMilliseconds: duration}}
 	var settled atomic.Int32
-	executor.AdmitDraft = func(context.Context, attestation.Principal, string, voice.Snapshot) (func(voice.RewriteResult, error), error) {
-		return func(voice.RewriteResult, error) { settled.Add(1) }, nil
+	executor.AdmitDraft = func(context.Context, attestation.Principal, string) (func(), error) {
+		return func() { settled.Add(1) }, nil
 	}
 	allowance := startRecordingWorker(t, executor)
 	router := s.Router()

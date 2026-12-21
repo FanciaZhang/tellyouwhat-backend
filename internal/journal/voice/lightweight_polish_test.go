@@ -13,7 +13,7 @@ import (
 	"golang.org/x/net/websocket"
 )
 
-func TestLightweightPolishUsesTrustedLiteRouteAndBoundedOutput(t *testing.T) {
+func TestLightweightPolishUsesTrustedLiteRouteWithoutOutputLimit(t *testing.T) {
 	s := polishFixture()
 	s.Polish.Lightweight = true
 	s.IllustrationSuggestionsEnabled = true
@@ -23,7 +23,7 @@ func TestLightweightPolishUsesTrustedLiteRouteAndBoundedOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body map[string]any
-	if json.Unmarshal(prepared.Body, &body) != nil || body["model"] != "approved-lite" || prepared.Parameters.ReasoningEffort != "disabled" || prepared.TimeoutSeconds > 20 || prepared.Parameters.MaxOutputTokens > 2048 {
+	if json.Unmarshal(prepared.Body, &body) != nil || body["model"] != "approved-lite" || prepared.Parameters.ReasoningEffort != "disabled" || prepared.TimeoutSeconds > 20 || body["max_output_tokens"] != nil {
 		t.Fatal("lightweight cleanup did not use its bounded trusted route")
 	}
 	format := body["text"].(map[string]any)["format"].(map[string]any)

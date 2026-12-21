@@ -229,6 +229,10 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 	result.Diagnostics.ResponseContentType = safeDiagnosticToken(strings.Split(response.Header.Get("Content-Type"), ";")[0])
 	var raw []byte
 	var streamed string
+	responseBytes := 1 << 20
+	if s.finalOrganization != nil {
+		responseBytes = organizationResponseBytes
+	}
 	if written && response.StatusCode/100 == 2 && strings.EqualFold(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {
 		raw, streamed, err = readWrittenStream(response.Body, s)
 		if code := polishValidationCode(err); code != "" {
@@ -236,13 +240,13 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 			return failedRewrite(result, "voice_rewrite_invalid_result", "validate_written_stream", err, started)
 		}
 	} else {
-		raw, err = io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+		raw, err = io.ReadAll(io.LimitReader(response.Body, int64(responseBytes)+1))
 	}
 	result.Diagnostics.ResponseBytes = len(raw)
 	if err != nil {
 		return failedRewrite(result, "voice_rewrite_unavailable", "read_http_response", err, started)
 	}
-	if len(raw) > 1<<20 {
+	if len(raw) > responseBytes {
 		return failedRewrite(result, "voice_rewrite_unavailable", "response_too_large", ErrInvalid, started)
 	}
 	if response.StatusCode/100 != 2 {
@@ -442,12 +446,13 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 }
 
 type PreparedRewrite struct {
-	Body           json.RawMessage         `json:"body"`
-	Parameters     promptconfig.Parameters `json:"parameters"`
-	Version        string                  `json:"version"`
-	TimeoutSeconds int                     `json:"-"`
-	DialogueMarker string                  `json:"-"`
-	Document       rewriteDocument         `json:"-"`
+	Body                  json.RawMessage         `json:"body"`
+	Parameters            promptconfig.Parameters `json:"parameters"`
+	Version               string                  `json:"version"`
+	TimeoutSeconds        int                     `json:"-"`
+	EstimatedOutputTokens int                     `json:"-"`
+	DialogueMarker        string                  `json:"-"`
+	Document              rewriteDocument         `json:"-"`
 }
 
 func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (PreparedRewrite, error) {
@@ -550,13 +555,13 @@ func PrepareRewrite(ctx context.Context, s Snapshot, tr int, model string) (Prep
 		}
 
 	}
-	parameters.Apply(body)
+	parameters.ApplyWithoutOutputLimit(body)
 	payload, _ := json.Marshal(body)
 	timeout := parameters.TimeoutSeconds
 	if s.RecordingContext != nil {
 		timeout = max(timeout, 150)
 	}
-	return PreparedRewrite{Body: payload, Parameters: parameters, Version: version, TimeoutSeconds: timeout, DialogueMarker: dialogueMarker, Document: document}, nil
+	return PreparedRewrite{Body: payload, Parameters: parameters, Version: version, TimeoutSeconds: timeout, EstimatedOutputTokens: parameters.MaxOutputTokens, DialogueMarker: dialogueMarker, Document: document}, nil
 }
 
 func recordingRequiresEmotionPlacement(s Snapshot) bool {

@@ -58,7 +58,11 @@ func (e *RecordingExecutor) Run(ctx context.Context, logger *slog.Logger) {
 			if !ok {
 				return
 			}
-			call, stop := context.WithTimeout(ctx, 3*time.Minute)
+			timeout := 3 * time.Minute
+			if job.State == RecordingOrganizing {
+				timeout = organizationTimeout
+			}
+			call, stop := context.WithTimeout(ctx, timeout)
 			_, err := e.Process(call, job.owner, job.ID)
 			stop()
 			done()
