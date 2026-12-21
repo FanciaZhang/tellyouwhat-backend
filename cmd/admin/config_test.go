@@ -19,7 +19,6 @@ func adminConfigFixture(t *testing.T) {
 		"REDIS_URL":    "redis://127.0.0.1:6379", "ADMIN_APPS": "journal",
 		"ADMIN_PREVIEW_SIGNING_KEY":        base64.RawStdEncoding.EncodeToString(make([]byte, 32)),
 		"HEALTH_APP_STORE_CONNECT_ENABLED": "false", "JOURNAL_APP_STORE_CONNECT_ENABLED": "false",
-		"BIRTHDAY_APP_STORE_CONNECT_ENABLED": "false", "ALBUM_APP_STORE_CONNECT_ENABLED": "false",
 		"HEALTH_APP_STORE_CONNECT_PRIVATE_KEY_PATH":  "/unavailable-health-key",
 		"JOURNAL_APP_STORE_CONNECT_PRIVATE_KEY_PATH": "/unavailable-journal-key",
 		"JOURNAL_ARK_LITE_MODEL_ID":                  "ep-journal-lite", "JOURNAL_ARK_PRO_MODEL_ID": "ep-journal-pro",
@@ -130,15 +129,15 @@ func TestAdminConfigExplicitAppleClientStillLoadsTheSigningKey(t *testing.T) {
 	}
 }
 
-func TestUnifiedAdminRegistersAllFourAppsWithoutUnrelatedAppleKeys(t *testing.T) {
+func TestUnifiedAdminRegistersBothAppsWithoutUnrelatedAppleKeys(t *testing.T) {
 	adminConfigFixture(t)
-	t.Setenv("ADMIN_APPS", "health,journal,birthday,albums")
+	t.Setenv("ADMIN_APPS", "health,journal")
 	t.Setenv("APP_ENV", "development")
 	configuration, err := loadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"health", "journal", "birthday", "albums"}
+	expected := []string{"health", "journal"}
 	if len(configuration.apps) != len(expected) {
 		t.Fatal("incomplete unified admin", configuration.apps)
 	}

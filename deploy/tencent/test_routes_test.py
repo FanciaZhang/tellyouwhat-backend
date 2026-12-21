@@ -101,21 +101,21 @@ class TestRouteTests(unittest.TestCase):
         ready.assert_called_once()
         self.assertIn('admin-test.tellyouwhat.cn {', self.fragment.read_text())
 
-    def test_retiring_albums_preserves_other_test_and_admin_routes(self):
-        apps = list(routes.ROUTES)
-        fragment = routes.render(apps, True)
+    def test_retiring_unconfigured_apps_preserves_other_test_and_admin_routes(self):
+        apps = [*routes.ROUTES, 'retired']
+        fragment = routes.render(list(routes.ROUTES), True) + 'retired.example { respond 404 }\n'
         self.fragment.write_text(fragment)
         root = self.before + 'import ' + str(self.fragment) + '\n'
         self.main.write_text(root)
         (self.runtime.state / 'test-routing.json').write_text(json.dumps({
             'apps': apps, 'admin': True, 'fragment_sha256': hashlib.sha256(fragment.encode()).hexdigest()}))
-        remaining = [app for app in apps if app != 'albums']
+        remaining = list(routes.ROUTES)
         with patch.object(routes, 'ready'), patch.object(routes, 'ready_admin'), patch.object(
                 routes, 'development_environment', return_value={'PLATFORM_APPS': ','.join(apps)}) as selected:
-            with self.assertRaisesRegex(OperationError, 'before retiring'):
-                routes.configure(self.runtime, remaining, retire_albums=True)
+            with self.assertRaisesRegex(OperationError, 'before replacing'):
+                routes.configure(self.runtime, remaining)
             selected.return_value = {'PLATFORM_APPS': ','.join(remaining)}
-            routes.configure(self.runtime, remaining, retire_albums=True)
+            routes.configure(self.runtime, remaining)
         self.assertEqual(self.main.read_text(), root)
         self.assertEqual(self.fragment.read_text(), routes.render(remaining, True))
 
@@ -176,20 +176,18 @@ class TestRouteTests(unittest.TestCase):
 
     def test_production_configuration_cannot_pass_as_test_service(self):
         for app, env in [('journal', ['DATABASE_DSN=production']),
-                         ('health', ['APP_ENV=production']),
-                         ('albums', ['ALBUM_DEPLOYMENT_ENVIRONMENT=production'])]:
+                         ('health', ['APP_ENV=production'])]:
             with self.subTest(app=app):
                 self.runtime.execute.side_effect = None
                 self.runtime.execute.return_value = json.dumps([{'State': {'Running': True}, 'Config': {'Env': env}}]).encode()
                 with self.assertRaises(OperationError): routes.development_environment(self.runtime, app)
 
     def test_all_apps_require_the_same_shared_gateway_and_their_own_identity(self):
-        env = {'APP_ENV': 'development', 'PLATFORM_APPS': 'health,journal,birthday,albums',
-               'ALBUM_DEPLOYMENT_ENVIRONMENT': 'test'}
-        for app, bundle in [('health', 'healthapp'), ('journal', 'journalapp'), ('birthday', 'birthday'), ('albums', 'albums')]:
-            prefix = 'ALBUM' if app == 'albums' else app.upper()
+        env = {'APP_ENV': 'development', 'PLATFORM_APPS': 'health,journal'}
+        for app, bundle in [('health', 'healthapp'), ('journal', 'journalapp')]:
+            prefix = app.upper()
             env[prefix + '_APPLE_BUNDLE_ID'] = 'cn.tellyouwhat.' + bundle + '.dev'
-            env[prefix + ('_API_HOST' if app == 'albums' else '_API_HOSTS')] = routes.ROUTES[app][0]
+            env[prefix + '_API_HOSTS'] = routes.ROUTES[app][0]
         for app in routes.ROUTES:
             self.runtime.execute = Mock(return_value=json.dumps([{'State': {'Running': True},
                        'Config': {'Env': [k + '=' + v for k, v in env.items()]}}]).encode())
@@ -201,7 +199,7 @@ class TestRouteTests(unittest.TestCase):
             with self.assertRaisesRegex(OperationError, 'not enabled'):
                 routes.development_environment(self.runtime, app)
         text = routes.render(list(routes.ROUTES))
-        self.assertEqual(text.count('reverse_proxy 127.0.0.1:18790'), 4)
+        self.assertEqual(text.count('reverse_proxy 127.0.0.1:18790'), 2)
         self.assertNotIn(':18787', text)
         self.assertNotIn(':18092', text)
 
@@ -211,7 +209,7 @@ class TestRouteTests(unittest.TestCase):
                 self.assertEqual(request.full_url, 'http://127.0.0.1:18790/readyz')
                 self.assertEqual(request.get_header('Host'), routes.ROUTES[app][0])
                 self.assertIsNone(request.get_header('Authorization'))
-                result = io.BytesIO(b'{"code":"ok"}' if app == 'albums' else b'{"status":"ready"}')
+                result = io.BytesIO(b'{"status":"ready"}')
                 result.status = 200
                 result.geturl = lambda: request.full_url
                 return result
@@ -219,7 +217,7 @@ class TestRouteTests(unittest.TestCase):
             opener.open.side_effect = response
             with patch.object(routes, 'development_environment'), patch('urllib.request.build_opener', return_value=opener):
                 routes.ready(self.runtime, app)
-        for body in [b'[]', b'{"status":"ready"}', b'{"code":"error"}']:
+        for body in [b'[]', b'{"status":"waiting"}', b'{"code":"error"}']:
             result = io.BytesIO(body)
             result.status = 200
             result.geturl = lambda: 'http://127.0.0.1:18790/readyz'
@@ -227,7 +225,7 @@ class TestRouteTests(unittest.TestCase):
             opener.open.return_value = result
             with patch.object(routes, 'development_environment'), patch('urllib.request.build_opener', return_value=opener):
                 with self.assertRaises(OperationError):
-                    routes.ready(self.runtime, 'albums')
+                    routes.ready(self.runtime, 'health')
 
     def old_managed_route(self):
         old = routes.render(['journal']).replace(':18790', ':18787')
@@ -261,7 +259,7 @@ class TestRouteTests(unittest.TestCase):
         before = self.fragment.read_text()
         with patch.object(routes, 'ready', side_effect=OperationError('App not ready')):
             with self.assertRaises(OperationError):
-                routes.configure(self.runtime, ['albums'])
+                routes.configure(self.runtime, ['health'])
         self.assertEqual(self.calls, [])
         self.assertEqual(self.fragment.read_text(), before)
 

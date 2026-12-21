@@ -35,7 +35,7 @@ try {
   await click('#login');
   await page.locator('#workspace').waitFor();
   await idle();
-  const apps=['health','journal','birthday','albums'];
+  const apps=['health','journal'];
   const picker=page.locator('#app-picker');
   assert.deepEqual(await picker.locator('option').evaluateAll(items=>items.map(item=>item.value)),apps);
   for(const id of apps) {

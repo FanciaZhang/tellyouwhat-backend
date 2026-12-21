@@ -12,9 +12,8 @@ import (
 type AppID string
 
 const (
-	Birthday AppID = "birthday"
-	Health   AppID = "health"
-	Journal  AppID = "journal"
+	Health  AppID = "health"
+	Journal AppID = "journal"
 )
 
 type PromptMode string

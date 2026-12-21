@@ -82,11 +82,10 @@ jobs:
           import json, os, sys
           from pathlib import Path
           sys.path.insert(0, 'deploy/tencent')
-          from ops_albums import require_separate_gateway
-          from ops_common import read_environment
+          from ops_common import read_environment, require_supported_apps
           from release import public_targets
           config = read_environment(Path(os.environ['RUNNER_TEMP']) / '.env.production')
-          require_separate_gateway(config)
+          require_supported_apps(config)
           targets = public_targets(config)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('targets=' + json.dumps(targets, separators=(',', ':')) + '\n')

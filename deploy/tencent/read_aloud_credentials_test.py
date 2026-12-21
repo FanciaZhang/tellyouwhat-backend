@@ -88,7 +88,7 @@ class ReadAloudCredentialTests(unittest.TestCase):
         with patch('read_aloud_credentials.Path.lstat', return_value=info):
             validate_config(config)
             for key, value in [('APP_ENV', 'development'), ('JOURNAL_TTS_API_KEY_HOST_FILE', '/opt/tellyouwhat/journal-read-aloud/development/api-key.txt'),
-                               ('JOURNAL_TTS_API_KEY_FILE', '/album-secrets/key'), ('JOURNAL_TTS_ENABLED', 'yes'),
+                               ('JOURNAL_TTS_API_KEY_FILE', '/unrelated/key'), ('JOURNAL_TTS_ENABLED', 'yes'),
                                ('JOURNAL_TTS_MONTHLY_CHARACTERS', '0'), ('JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS', '1000001')]:
                 with self.subTest(key=key), self.assertRaises(OperationError):
                     validate_config({**config, key: value})

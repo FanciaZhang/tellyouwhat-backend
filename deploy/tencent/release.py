@@ -18,7 +18,7 @@ from ops_common import OperationError, Runtime, read_environment, compose_comman
 from ops_artifacts import cleanup
 
 
-RUNTIME_FILES = [".env.production", "compose.production.yaml", "compose.ark-management.yaml", "compose.journal-recording.yaml", "compose.shared-albums-production.yaml", "albums.env", "test-operations.json", "deploy/single-server/Caddyfile",
+RUNTIME_FILES = [".env.production", "compose.production.yaml", "compose.ark-management.yaml", "compose.journal-recording.yaml", "test-operations.json", "deploy/single-server/Caddyfile",
                  "deploy/single-server/Caddyfile.external"]
 KEY_FILES = ["health-subscription.p8", "journal-subscription.p8", "health-marketing.p8", "journal-marketing.p8"]
 
@@ -37,7 +37,7 @@ def copy_runtime(source, destination):
             target = destination / relative
             target.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
             shutil.copy2(origin, target)
-            if relative in (".env.production", "albums.env"):
+            if relative == ".env.production":
                 target.chmod(0o600)
 
 
@@ -79,9 +79,6 @@ def validate(source, tag, registry, acceptance):
             raise OperationError("production application domains are required")
     if config.get("PUBLIC_PROXY_MODE", "docker") not in ("external", "docker"):
         raise OperationError("PUBLIC_PROXY_MODE must be docker or external")
-    from ops_albums import require_separate_gateway, validate as validate_albums
-    require_separate_gateway(config)
-    validate_albums(source, config)
     readiness_checks(config)
     from ops_recording import configured_root
     configured_root(config, 'production')
@@ -106,22 +103,12 @@ def probe(url, host, status, field="status"):
 
 
 def readiness_checks(config, ports=(18080, 18081, 18082)):
+    from ops_common import require_supported_apps
+    require_supported_apps(config)
     checks = [("health_gateway", f"http://127.0.0.1:{ports[0]}/readyz", config["HEALTH_API_DOMAIN"], "ready"),
               ("journal_gateway", f"http://127.0.0.1:{ports[0]}/readyz", config["JOURNAL_API_DOMAIN"], "ready"),
               ("worker", f"http://127.0.0.1:{ports[1]}/healthz", "localhost", "ok"),
               ("admin", f"http://127.0.0.1:{ports[2]}/readyz", config["ADMIN_DOMAIN"], "ready")]
-    if "birthday" in [app.strip() for app in config.get("PLATFORM_APPS", "health,journal").split(",")]:
-        hosts = config.get("BIRTHDAY_API_HOSTS", "").strip() or "api.birthday.tellyouwhat.cn"
-        for host in hosts.split(","):
-            host = host.strip()
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]", host):
-                raise OperationError("invalid birthday production API host")
-            checks.append(("birthday_gateway", f"http://127.0.0.1:{ports[0]}/readyz", host, "ready"))
-    if "albums" in [app.strip() for app in config.get("PLATFORM_APPS", "health,journal").split(",")]:
-        host = config.get("ALBUM_API_HOST", "").strip()
-        if host != "api.albums.tellyouwhat.cn" or config.get("ALBUM_DEPLOYMENT_ENVIRONMENT") != "production":
-            raise OperationError("invalid album production API host or environment")
-        checks.append(("albums_gateway", f"http://127.0.0.1:{ports[0]}/readyz", host, "ok", "code"))
     return checks
 
 
@@ -259,7 +246,7 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["deploy", "bootstrap", "maintain", "recover", "retire-albums-route"])
+    parser.add_argument("action", choices=["deploy", "bootstrap", "maintain", "recover"])
     parser.add_argument("--backend-dir", default=os.getenv("TELLYOUWHAT_BACKEND_DIR", "/opt/tellyouwhat/backend"))
     parser.add_argument("--tag")
     parser.add_argument("--registry")
@@ -290,9 +277,6 @@ def main():
                 except (OperationError, OSError) as error:
                     result["cleanup"] = {"passed": False, "error": str(error)}
                     runtime.record("release_cleanup", passed=False, tag=args.tag, error=str(error))
-            elif args.action == "retire-albums-route":
-                from blue_green import retire_albums_route
-                result = retire_albums_route(runtime)
             else:
                 import blue_green
                 result = blue_green.adopt(runtime) if args.action == "bootstrap" else getattr(blue_green, args.action)(runtime, attempts)

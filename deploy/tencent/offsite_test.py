@@ -46,18 +46,9 @@ class MemoryCOS:
 
 
 class OffsiteSafetyTests(unittest.TestCase):
-    def test_independent_checkpoint_selection_must_match_recovery_and_pin_before_decryption(self):
-        pin = ('/private/checkpoint.json', 'a' * 64)
-        for selections, manifest in (
-            ({'development': pin}, {}),
-            ({'unknown': pin}, {}),
-            ({'development': (pin[0], 'invalid')}, {'recovery_albums_development': {'fixture': True}}),
-            ({'development': (pin[0],)}, {'recovery_albums_development': {'fixture': True}}),
-            ([], {})):
-            with self.subTest(selections=selections), patch('ops_backup.crypt') as decrypt:
-                with self.assertRaisesRegex(OperationError, 'independent Albums checkpoints'):
-                    verify_recovery_bundle(self.runtime, Path('unread'), manifest, albums_checkpoints=selections)
-                decrypt.assert_not_called()
+    def test_unavailable_recovery_modules_are_not_silently_skipped(self):
+        with self.assertRaisesRegex(OperationError, 'matching archived tools'):
+            verify_recovery_bundle(self.runtime, 'example', {'recovery_unknown': {'state.json': 'digest'}})
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -300,13 +291,10 @@ class OffsiteSafetyTests(unittest.TestCase):
         with patch('test_routes.backup_configuration', side_effect=OperationError('invalid test routing')), \
                 patch('platform_test_artifacts.backup_configuration', side_effect=OperationError('new test format')), \
                 patch('apple_delivery_artifacts.backup_configuration', side_effect=OperationError('unrelated package')), \
-                patch('journal_development_artifacts.backup_configuration', side_effect=OperationError('unrelated journal')), \
-                patch('albums_artifacts.backup_configuration', return_value={}) as albums:
+                patch('journal_development_artifacts.backup_configuration', side_effect=OperationError('unrelated journal')):
             result = create_recovery_bundle(self.runtime, 'mysql-20261023T000000Z-abcdef.sql.gz.enc', scope='production')
             self.assertEqual(result['recovery_platform_test'], {})
             self.assertEqual(result['recovery_apple_delivery'], {})
-            self.assertEqual(albums.call_args.args[-1], 'production')
-            self.assertEqual(albums.call_count, 1)
             with self.assertRaisesRegex(OperationError, 'invalid test routing'):
                 create_recovery_bundle(self.runtime, 'mysql-20261023T000001Z-abcdef.sql.gz.enc')
 
@@ -479,35 +467,10 @@ class OffsiteSafetyTests(unittest.TestCase):
             (current / 'compose.journal-recording.yaml').write_text('services: {}\n')
             archive()
             self.assertTrue(verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', legacy))
-            (current / '.env.production').write_text('APP_ENV=production\nPLATFORM_APPS=health,journal,birthday,albums\n'
-                                                    'ALBUM_RESOURCE_SOURCE=' + 'a' * 40 + '\n')
+            (current / '.env.production').write_text('APP_ENV=production\nPLATFORM_APPS=health,unknown\n')
             archive()
-            with self.assertRaisesRegex(OperationError, 'full production checkpoint'):
+            with self.assertRaisesRegex(OperationError, 'unsupported'):
                 verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', legacy)
-            album = bundle / 'albums-production'
-            album.mkdir()
-            (album / 'state.json').write_text(json.dumps({'source': 'a' * 40}))
-            matched = dict(legacy, image='mysql:8.4', filename='snapshot.enc', recovery_albums_production={'fixture': 'verified separately'})
-            with patch('albums_artifacts.verify_recovery'), patch('albums_artifacts.verify_runtime_recovery', create=True) as restored_albums:
-                archive()
-                with self.assertRaisesRegex(OperationError, 'configuration is missing'):
-                    verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', matched)
-                (current / 'albums.env').write_text('ALBUM_API_HOST=api.albums.tellyouwhat.cn\n')
-                (current / 'compose.shared-albums-production.yaml').write_text('services: {}\n')
-                archive()
-                self.assertTrue(verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', matched))
-                restored_albums.assert_called_once()
-                restored_albums.reset_mock()
-                pin = (self.root / 'independent-checkpoint.json', 'a' * 64)
-                self.assertTrue(verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', matched,
-                                                      albums_checkpoints={'production': pin}, verify_checkpoint_source=True))
-                self.assertEqual(restored_albums.call_args.kwargs['independent_checkpoint'], pin)
-                self.assertTrue(restored_albums.call_args.kwargs['verify_checkpoint_source'])
-                self.assertEqual(restored_albums.call_args.kwargs['environment'], 'production')
-                (album / 'state.json').write_text(json.dumps({'source': 'b' * 40}))
-                archive()
-                with self.assertRaisesRegex(OperationError, 'differs from its data selection'):
-                    verify_recovery_bundle(self.runtime, self.runtime.backups / 'snapshot.enc', matched)
 
 
 if __name__ == "__main__":

@@ -62,9 +62,8 @@ func TestHostMuxRejectsUnknownHostAndDispatchesKnownHost(t *testing.T) {
 	}
 }
 
-func TestThreeAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
-	apps := append(fixtureApps(),
-		App{ID: Birthday, DisplayName: "生日", Hosts: []string{"api.birthday.test"}, TeamID: "TEAM", BundleID: "birthday.bundle", ManagedAIProductID: "birthday.assistant", AllowedOperationPrefix: "birthday."})
+func TestAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
+	apps := fixtureApps()
 	registry, err := New(apps)
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +91,8 @@ func TestThreeAppsShareOneListenerWithoutForwardedHostRouting(t *testing.T) {
 			t.Fatal("cross-app dispatch")
 		}
 	}
-	delete(handlers, Birthday)
+	delete(handlers, Journal)
 	if _, err := NewHostMux(registry, handlers); err == nil {
-		t.Fatal("missing Birthday handler accepted")
+		t.Fatal("missing Journal handler accepted")
 	}
 }

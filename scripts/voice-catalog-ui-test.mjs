@@ -25,7 +25,7 @@ const initial=structuredClone(current),drafts=[],probes=new Map();
 let actualProbeCalls=0,probeHTTPCalls=0,publishCalls=0,lastPublication,firstProbeResponseLost=true;
 let heldProbe,releaseProbe,probeArrived;
 let isolatedAdmin=true,sessionReads=0;
-const registeredApps=[{id:'health',displayName:'告你健康'},{id:'journal',displayName:'告你手记'},{id:'birthday',displayName:'告你生日'},{id:'albums',displayName:'告你相册'}],offerAppReads=[];
+const registeredApps=[{id:'health',displayName:'告你健康'},{id:'journal',displayName:'告你手记'}],offerAppReads=[];
 const base='/api/v1/journal/read-aloud/catalog';
 const authRequests=[];
 page.on('request',request=>{const path=new URL(request.url()).pathname;if(path.startsWith('/api/v1/auth/'))authRequests.push(path);});
@@ -33,7 +33,7 @@ await page.route('**/api/**',async route=>{
  const request=route.request(),u=new URL(request.url());let data,status=200;
  if(u.pathname==='/api/v1/session'){sessionReads++;if(isolatedAdmin)data={csrfToken:'fixture-csrf',user:{id:'fixture',displayName:'测试管理员',role:'admin'}};else{status=401;data={error:{message:'fixture login'}};}}
  else if(u.pathname==='/api/v1/apps')data={apps:registeredApps};
- else if(/^\/api\/v1\/apps\/(health|journal|birthday|albums)\/offers$/.test(u.pathname)){offerAppReads.push(u.pathname.split('/')[4]);status=503;data={error:{code:'offer_service_unavailable',message:'此环境未配置 App Store Connect'}};}
+ else if(/^\/api\/v1\/apps\/(health|journal)\/offers$/.test(u.pathname)){offerAppReads.push(u.pathname.split('/')[4]);status=503;data={error:{code:'offer_service_unavailable',message:'此环境未配置 App Store Connect'}};}
  else if(u.pathname.endsWith('/metrics/offers'))data={metrics:[]};
  else if(u.pathname==='/api/v1/ai/health'){if(isolatedAdmin){status=503;data={error:{code:'ai_not_configured',message:'尚未配置火山管理服务身份'}};}else data={operations:[],writesEnabled:true};}
  else if(u.pathname===base)data={current,writesEnabled:true,syncEnabled:true,probesEnabled:true};
@@ -234,5 +234,5 @@ try{
  await page.locator('#voice-save').click();await page.getByRole('heading',{name:'确认音色目录变更',exact:true}).waitFor();
  assert.equal(await page.locator('#voice-publish').isDisabled(),false,'existing administrator approval lost on an unchanged draft');
  assert.deepEqual(errors,[]);
- assert.deepEqual(authRequests,[]);console.log('PASS: explicit direct publication without probe charges or forged evidence, standard billing only, session-based publication and persistent approval; atomic 69-voice import, HTML hyphen IDs, reviewed batch validation, uncertain-result replay, cancellation and outage stop, four-App selection and scoped unavailable services, test-environment header geometry, catalog filtering/escaping, caret/IME, persisted draft, sync merge, capability probe replay without repeat charge, default/enable, reviewed publication, history restore, concurrent-edit merge, empty publish blocked, WAV framing, mobile/desktop light/dark geometry');
+ assert.deepEqual(authRequests,[]);console.log('PASS: explicit direct publication without probe charges or forged evidence, standard billing only, session-based publication and persistent approval; atomic 69-voice import, HTML hyphen IDs, reviewed batch validation, uncertain-result replay, cancellation and outage stop, Health and Journal selection and scoped unavailable services, test-environment header geometry, catalog filtering/escaping, caret/IME, persisted draft, sync merge, capability probe replay without repeat charge, default/enable, reviewed publication, history restore, concurrent-edit merge, empty publish blocked, WAV framing, mobile/desktop light/dark geometry');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

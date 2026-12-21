@@ -10,13 +10,13 @@ import (
 )
 
 func TestPlatformOnlyLoadsExplicitKnownApplications(t *testing.T) {
-	t.Setenv("PLATFORM_APPS", "health,birthday")
+	t.Setenv("PLATFORM_APPS", "health")
 	t.Setenv("JOURNAL_QUOTA_DAILY_TOKENS", "invalid-unselected-configuration")
 	platform, err := loadPlatformUnchecked()
-	if err != nil || len(platform.Apps) != 2 || platform.Apps[0].Registry.ID != appregistry.Health || platform.Apps[1].Registry.ID != appregistry.Birthday {
+	if err != nil || len(platform.Apps) != 1 || platform.Apps[0].Registry.ID != appregistry.Health {
 		t.Fatalf("test gateway loaded an unselected App: %v", err)
 	}
-	for _, invalid := range []string{"health,health", "unknown", "health,", ",birthday", "health,journal,birthday,albums"} {
+	for _, invalid := range []string{"health,health", "unknown", "health,", ",journal", "health,journal,unknown"} {
 		t.Setenv("PLATFORM_APPS", invalid)
 		if _, err := loadPlatformUnchecked(); err == nil {
 			t.Fatal("invalid App selection accepted")
@@ -25,8 +25,8 @@ func TestPlatformOnlyLoadsExplicitKnownApplications(t *testing.T) {
 }
 
 func TestPlatformDefaultsSeparateDevelopmentAndProductionIdentities(t *testing.T) {
-	t.Setenv("PLATFORM_APPS", "health,journal,birthday")
-	for _, prefix := range []string{"HEALTH", "JOURNAL", "BIRTHDAY"} {
+	t.Setenv("PLATFORM_APPS", "health,journal")
+	for _, prefix := range []string{"HEALTH", "JOURNAL"} {
 		t.Setenv(prefix+"_APPLE_BUNDLE_ID", "")
 		t.Setenv(prefix+"_API_HOSTS", "")
 		t.Setenv(prefix+"_APP_ATTEST_ENV", "")
@@ -38,10 +38,10 @@ func TestPlatformDefaultsSeparateDevelopmentAndProductionIdentities(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			bundles := []string{"cn.tellyouwhat.healthapp", "cn.tellyouwhat.journalapp", "cn.tellyouwhat.birthday"}
-			names := []string{"health", "journal", "birthday"}
+			bundles := []string{"cn.tellyouwhat.healthapp", "cn.tellyouwhat.journalapp"}
+			names := []string{"health", "journal"}
 			if len(platform.Apps) != len(bundles) {
-				t.Fatalf("expected all three platform apps, got %d", len(platform.Apps))
+				t.Fatalf("expected both platform apps, got %d", len(platform.Apps))
 			}
 			for i, app := range platform.Apps {
 				if app.AttestationEnvironment != attestation.EnvironmentProduction {

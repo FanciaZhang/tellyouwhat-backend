@@ -73,7 +73,7 @@ def health(runtime):
         try:
             failed_apps = recent_consent_failures(runtime, deployment["current"])
         except (OperationError, OSError, ValueError):
-            failed_apps = {"health", "journal", "birthday"}
+            failed_apps = {"health", "journal"}
         for app in failed_apps:
             if app and app + "_gateway" in services:
                 services[app + "_gateway"] = False

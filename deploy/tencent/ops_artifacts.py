@@ -14,14 +14,11 @@ from urllib.parse import urlsplit
 from ops_common import OperationError, Runtime, atomic_json
 
 
-OWNERS = ("production", "journal-development", "birthday-development", "albums-test", "albums-production", "platform-test", "apple-development")
+OWNERS = ("production", "journal-development", "platform-test", "apple-development")
 GRACE_SECONDS = 48 * 3600
 MAX_VERSIONS = 5
 IMAGE_PREFIXES = {
     "production": ("ghcr.io/fanciazhang/tellyouwhat-ai-", "ghcr.io/fanciazhang/health-ai-", "health-ai-"),
-    "birthday-development": ("birthday-development:",),
-    "albums-test": ("tellyouwhat-albums-test-",),
-    "albums-production": ("tellyouwhat-albums-production-",),
     "platform-test": ("tellyouwhat-platform-test-",),
     "apple-development": ("tellyouwhat-apple-development:",),
 }
@@ -58,8 +55,6 @@ def inspect_host(runtime):
             services = set(match[1].split())
             if services <= {"gateway", "worker", "admin", "migrate", "maintenance", "servicecheck"} and {"gateway", "servicecheck"} <= services:
                 image["build_owner"] = "platform-test"
-            elif services == {"albumgateway", "albumworker", "migrate", "servicecheck"}:
-                image["build_owner"] = "albums-test"
     return containers, images
 
 
@@ -144,7 +139,7 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
     protected_images.update(c['Image'] for c in containers)
 
     # Legacy development deployments predate owner records: retain two builds per image family.
-    for owner in ("birthday-development", "albums-test", "platform-test", "apple-development"):
+    for owner in ("platform-test", "apple-development"):
         if (root / ".operations/artifact-owners" / (owner + ".json")).exists():
             continue
         families = {}
@@ -156,10 +151,8 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
             protected_images.update(i["Id"] for i in sorted(versions, key=lambda i: timestamp(i["Created"]), reverse=True)[:2])
 
     files = []
-    for owner, directory in (('albums-test', '.albums-development'), ('albums-production', '.albums-production'),
-                             ('platform-test', '.platform-test')):
-        if owner not in owners:
-            continue
+    if 'platform-test' in owners:
+        owner, directory = 'platform-test', '.platform-test'
         base = root / directory
         releases = base / 'releases'
         if base.is_symlink() or releases.is_symlink():
@@ -413,27 +406,24 @@ def register(runtime, owner, paths=(), images=(), source="", source_run=""):
 def development_deploy(runtime, owner, paths, images, source, source_run, command, verify_url, *, verify_host=None):
     require_operator(runtime.root)
     url = urlsplit(verify_url)
-    if (owner not in ("birthday-development", "albums-test", "platform-test", "apple-development") or not source or not images or not command
+    if (owner not in ("platform-test", "apple-development") or not source or not images or not command
             or url.scheme != "http" or url.hostname != "127.0.0.1" or url.username or url.query
             or url.fragment or url.path not in ("/readyz", "/healthz")
             or (verify_host is not None and verify_host not in {
-                "albums-test": ("api.albums.tellyouwhat.cn", "api-test.albums.tellyouwhat.cn"),
-                "platform-test": ("api-test.health.tellyouwhat.cn", "api-test.birthday.tellyouwhat.cn"),
+                "platform-test": ("api-test.health.tellyouwhat.cn", "api-test.journal.tellyouwhat.cn"),
             }.get(owner, ()))):
         raise OperationError("development deployment requires a scoped owner, revision, images and local readiness check")
     with runtime.lock(wait_seconds=600):
         with runtime.lock("deployment", wait_seconds=600):
             runtime.refresh()
             runtime.execute("artifact-producer-" + owner, command, timeout=900)
-            # Albums validates Host and returns its API envelope for readiness.
-            headers = {"Host": verify_host} if verify_host else ({"Host": "api.albums.tellyouwhat.cn"} if owner == "albums-test" else {})
+            headers = {"Host": verify_host} if verify_host else {}
             readiness = urllib.request.Request(verify_url, headers=headers)
             for attempt in range(30):
                 try:
                     with urllib.request.urlopen(readiness, timeout=2) as response:
                         if (response.geturl() == verify_url and response.status == 200
-                                and (json.load(response).get("code") == "ok" if owner == "albums-test"
-                                     else json.load(response).get("status") in ("ready", "ok"))):
+                                and json.load(response).get("status") in ("ready", "ok")):
                             break
                 except (OSError, ValueError):
                     pass

@@ -26,7 +26,7 @@ func TestSetAppAccountTokenUsesScopedSignedPutAndDoesNotFollowRedirect(t *testin
 		if r.Method != "PUT" || r.URL.EscapedPath() != "/inApps/v1/transactions/original%2Fid/appAccountToken" || r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/json" {
 			t.Error("wrong mutation request")
 		}
-		assertTestBearerClaims(t, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "issuer-id", "cn.tellyouwhat.albums", now, &key.PublicKey)
+		assertTestBearerClaims(t, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "issuer-id", "cn.tellyouwhat.journalapp", now, &key.PublicKey)
 		data, _ := io.ReadAll(r.Body)
 		var payload map[string]string
 		if json.Unmarshal(data, &payload) != nil || len(payload) != 1 || payload["appAccountToken"] != target {
@@ -39,7 +39,7 @@ func TestSetAppAccountTokenUsesScopedSignedPutAndDoesNotFollowRedirect(t *testin
 		_, _ = w.Write([]byte(responseBody))
 	}))
 	defer server.Close()
-	c := NewAPIClient(APIClientConfig{BaseURL: server.URL, KeyID: "key-id", IssuerID: "issuer-id", BundleID: "cn.tellyouwhat.albums", SigningKey: key, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	c := NewAPIClient(APIClientConfig{BaseURL: server.URL, KeyID: "key-id", IssuerID: "issuer-id", BundleID: "cn.tellyouwhat.journalapp", SigningKey: key, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 	for _, code := range []int{200, 204, 400, 401, 404, 429, 500, 307} {
 		status = code
 		err := c.SetAppAccountToken(context.Background(), "original/id", target)

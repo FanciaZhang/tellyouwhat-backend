@@ -45,7 +45,7 @@ func TestJournalCloudConsentIsUnifiedVersionedAppScopedAndRevocable(t *testing.T
 			check(false)
 		})
 	}
-	for _, app := range []string{"health", "birthday", "albums"} {
+	for _, app := range []string{"health"} {
 		other := p
 		other.AppID = app
 		if _, err := s.RecordConsents(ctx, other, JournalCloudAIConsents(true)); err != ErrInvalidConsent {

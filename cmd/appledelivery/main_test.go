@@ -24,7 +24,7 @@ func TestPublishSavesPrivateReceiptWithoutOverwritingFiles(t *testing.T) {
 	}
 	body := []byte("synthetic transport fixture, not a signed IPA")
 	hash := sha256.Sum256(body)
-	c := appledelivery.Candidate{BundleID: "cn.tellyouwhat.albums.dev", Source: strings.Repeat("a", 40), Version: "0.1.0", Build: "1", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
+	c := appledelivery.Candidate{BundleID: "cn.tellyouwhat.journalapp.dev", Source: strings.Repeat("a", 40), Version: "0.1.0", Build: "1", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
 	metadata, _ := json.Marshal(c)
 	_ = os.WriteFile(filepath.Join(candidate, "candidate.json"), metadata, 0600)
 	_ = os.WriteFile(filepath.Join(candidate, "development.ipa"), body, 0600)
@@ -75,7 +75,7 @@ func TestIndependentPublisherProcessesShareTheirFileLock(t *testing.T) {
 	}
 	body := []byte("synthetic concurrent publisher transport fixture")
 	hash := sha256.Sum256(body)
-	c := appledelivery.Candidate{BundleID: "cn.tellyouwhat.birthday.dev", Source: strings.Repeat("a", 40), Version: "1.0", Build: "2", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
+	c := appledelivery.Candidate{BundleID: "cn.tellyouwhat.healthapp.dev", Source: strings.Repeat("a", 40), Version: "1.0", Build: "2", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
 	metadata, _ := json.Marshal(c)
 	if err := os.WriteFile(filepath.Join(candidate, "candidate.json"), metadata, 0600); err != nil {
 		t.Fatal(err)

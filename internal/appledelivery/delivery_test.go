@@ -26,7 +26,7 @@ func fixture(t *testing.T) (*Store, Candidate, []byte, time.Time) {
 	t.Cleanup(func() { s.Close() })
 	body := []byte("synthetic HTTP transport fixture; not a signed IPA")
 	hash := sha256.Sum256(body)
-	c := Candidate{BundleID: "cn.tellyouwhat.birthday.dev", Source: strings.Repeat("a", 40), Version: "1.0", Build: "2", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
+	c := Candidate{BundleID: "cn.tellyouwhat.healthapp.dev", Source: strings.Repeat("a", 40), Version: "1.0", Build: "2", Digest: hex.EncodeToString(hash[:]), Size: int64(len(body)), State: "verified-local-candidate"}
 	return s, c, body, time.Now().UTC()
 }
 
@@ -141,7 +141,7 @@ func TestPublishRejectsWrongIdentityHashOriginAndTTL(t *testing.T) {
 		}
 	}
 	wrong := c
-	wrong.BundleID = "cn.tellyouwhat.birthday"
+	wrong.BundleID = "cn.tellyouwhat.healthapp"
 	if _, err := s.Publish(wrong, bytes.NewReader(body), "https://install.example", time.Hour, now); err == nil {
 		t.Fatal("formal app accepted")
 	}

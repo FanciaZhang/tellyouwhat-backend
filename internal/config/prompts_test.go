@@ -13,7 +13,7 @@ func TestHealthPromptDefaultsDoNotRequireDisabledJournalConfiguration(t *testing
 	t.Setenv("JOURNAL_ARK_TIMEOUT_SECONDS", "invalid-disabled-setting")
 	t.Setenv("JOURNAL_ARK_LITE_MODEL_ID", "")
 	t.Setenv("JOURNAL_ARK_PRO_MODEL_ID", "")
-	defaults, err := LoadPromptDefaults(AppConfig{Registry: appregistry.App{ID: appregistry.Health}}, AppConfig{Registry: appregistry.App{ID: appregistry.Birthday}})
+	defaults, err := LoadPromptDefaults(AppConfig{Registry: appregistry.App{ID: appregistry.Health}})
 	if err != nil || len(defaults) != len(contracts.OperationValues()) {
 		t.Fatal("Health startup depends on disabled Journal", err, len(defaults))
 	}

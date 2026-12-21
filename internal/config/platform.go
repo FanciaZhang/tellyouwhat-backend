@@ -67,7 +67,6 @@ type AppConfig struct {
 	SchemaManifestPath     string
 	Ark                    ark.Config
 	JournalAI              JournalAIConfig
-	BirthdayPrice          costcontrol.TokenPrice
 	VoiceEnabled           bool
 	VoiceASR               voice.ASRConfig
 	VoiceModel             string
@@ -175,11 +174,6 @@ func loadPlatformUnchecked() (PlatformConfig, error) {
 			ProductIDs:      []string{"journal.ai.subscription.monthly", "journal.ai.subscription.annual"},
 			OperationPrefix: "journal.", PrivacyBaseURL: "https://journal.tellyouwhat.cn",
 		},
-		appregistry.Birthday: {
-			ID: appregistry.Birthday, DisplayName: "告你生日", Host: "api.birthday.tellyouwhat.cn",
-			BundleID: "cn.tellyouwhat.birthday", ProductID: "birthday.assistant", ProductIDs: []string{"birthday.assistant"},
-			AllowedOperations: []string{"birthday.propose", "birthday.revise"}, PrivacyBaseURL: "https://birthday.tellyouwhat.cn",
-		},
 	}
 	seen := map[appregistry.AppID]bool{}
 	for _, name := range strings.Split(value("PLATFORM_APPS", "health,journal"), ",") {
@@ -213,20 +207,14 @@ type appDefaults struct {
 func loadPlatformApp(prefix string, defaults appDefaults, environment, commonTeamID string) (AppConfig, error) {
 	if environment == "development" {
 		defaults.BundleID += ".dev"
-		if defaults.ID != appregistry.Birthday {
-			defaults.ProductID += ".dev"
-			for i := range defaults.ProductIDs {
-				defaults.ProductIDs[i] += ".dev"
-			}
+		defaults.ProductID += ".dev"
+		for i := range defaults.ProductIDs {
+			defaults.ProductIDs[i] += ".dev"
 		}
 		defaults.Host = strings.Replace(defaults.Host, "api.", "api-test.", 1)
 	}
 	attestationEnvironment := attestation.Environment(prefixedValue(prefix, "APP_ATTEST_ENV", string(attestation.EnvironmentProduction)))
-	defaultTimeout := 90
-	if defaults.ID == appregistry.Birthday {
-		defaultTimeout = 70
-	}
-	timeout, err := prefixedInt(prefix, "ARK_TIMEOUT_SECONDS", defaultTimeout)
+	timeout, err := prefixedInt(prefix, "ARK_TIMEOUT_SECONDS", 90)
 	if err != nil {
 		return AppConfig{}, err
 	}
@@ -317,18 +305,6 @@ func loadPlatformApp(prefix string, defaults appDefaults, environment, commonTea
 			TimeoutSeconds: timeout,
 		}
 	}
-	if defaults.ID == appregistry.Birthday {
-		config.JournalAI = JournalAIConfig{BaseURL: prefixedValue(prefix, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"), APIKey: prefixedValue(prefix, "ARK_API_KEY", ""), LiteModel: prefixedValue(prefix, "ARK_MODEL_ID", ""), TimeoutSeconds: timeout}
-		input, err := parseOptionalCNYNanos("BIRTHDAY_ARK_INPUT_CNY_PER_MILLION_TOKENS", prefixedValue(prefix, "ARK_INPUT_CNY_PER_MILLION_TOKENS", ""))
-		if err != nil {
-			return AppConfig{}, err
-		}
-		output, err := parseOptionalCNYNanos("BIRTHDAY_ARK_OUTPUT_CNY_PER_MILLION_TOKENS", prefixedValue(prefix, "ARK_OUTPUT_CNY_PER_MILLION_TOKENS", ""))
-		if err != nil {
-			return AppConfig{}, err
-		}
-		config.BirthdayPrice = costcontrol.TokenPrice{InputNanosPerMillionTokens: input, OutputNanosPerMillionTokens: output}
-	}
 	return config, nil
 }
 
@@ -365,14 +341,12 @@ func (config PlatformConfig) Validate() error {
 	if len(config.JobCapabilitySecret) < 32 {
 		return errors.New("JOB_CAPABILITY_SECRET must be at least 32 bytes")
 	}
-	if len(config.Apps) != 1 || config.Apps[0].Registry.ID != appregistry.Birthday {
-		if config.TOS.Bucket == "" || config.TOS.AccessKey == "" || config.TOS.SecretKey == "" {
-			return errors.New("TOS bucket credentials are required")
-		}
-		testBucket := strings.HasSuffix(config.TOS.Bucket, "-test") || strings.HasSuffix(config.TOS.Bucket, "-development")
-		if (config.Environment == "development") != testBucket {
-			return errors.New("TOS_BUCKET must end in -test or -development only in development")
-		}
+	if config.TOS.Bucket == "" || config.TOS.AccessKey == "" || config.TOS.SecretKey == "" {
+		return errors.New("TOS bucket credentials are required")
+	}
+	testBucket := strings.HasSuffix(config.TOS.Bucket, "-test") || strings.HasSuffix(config.TOS.Bucket, "-development")
+	if (config.Environment == "development") != testBucket {
+		return errors.New("TOS_BUCKET must end in -test or -development only in development")
 	}
 	registryEntries := make([]appregistry.App, 0, len(config.Apps))
 	for _, app := range config.Apps {
@@ -433,25 +407,13 @@ func (config AppConfig) Validate(environment string) error {
 	if environment == "development" && len(config.AllowedBuilds) == 0 {
 		return errors.New("ALLOWED_APP_BUILDS is required in development")
 	}
-	if config.Registry.ID != appregistry.Birthday {
-		if err := config.AppStore.validate(); err != nil {
-			return err
-		}
-		if environment == "development" && config.AppStore.Environment != "Sandbox" {
-			return errors.New("development APP_STORE_ENV must be Sandbox")
-		}
+	if err := config.AppStore.validate(); err != nil {
+		return err
+	}
+	if environment == "development" && config.AppStore.Environment != "Sandbox" {
+		return errors.New("development APP_STORE_ENV must be Sandbox")
 	}
 	switch config.Registry.ID {
-	case appregistry.Birthday:
-		if config.JournalAI.APIKey == "" || config.JournalAI.LiteModel == "" || config.JournalAI.TimeoutSeconds <= 0 || config.JournalAI.TimeoutSeconds > 75 {
-			return errors.New("birthday requires an explicit Ark key/model and a timeout between 1 and 75 seconds")
-		}
-		if !strings.HasPrefix(config.JournalAI.BaseURL, "https://") {
-			return errors.New("birthday Ark endpoint must use HTTPS")
-		}
-		if !config.BirthdayPrice.Valid() {
-			return errors.New("birthday requires provider token prices")
-		}
 	case appregistry.Health:
 		if config.SchemaManifestPath == "" {
 			return errors.New("SCHEMA_MANIFEST_PATH is required")

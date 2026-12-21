@@ -53,8 +53,8 @@ func ReserveCostAttempt(ctx context.Context, tx *sql.Tx, attempt costcontrol.Att
 		limits.MonthlyBudgetNanos = current.Policy.MonthlyBudgetNanos
 		limits.MaxConcurrent = current.Policy.MaxConcurrent
 	}
-	app, ok := costAppPolicy(current.Policy, attempt)
-	if !ok && (policyErr == nil || attempt.AppID == "birthday") {
+	app, ok := current.Policy.Apps[attempt.AppID]
+	if !ok && policyErr == nil {
 		return costcontrol.ErrInvalidAttempt
 	}
 	if app.MonthlyBudgetNanos > 0 {
@@ -130,18 +130,6 @@ func ReserveCostAttempt(ctx context.Context, tx *sql.Tx, attempt costcontrol.Att
 		return err
 	}
 	return nil
-}
-
-func costAppPolicy(policy platformops.Policy, attempt costcontrol.Attempt) (platformops.AppPolicy, bool) {
-	if app, ok := policy.Apps[attempt.AppID]; ok {
-		return app, true
-	}
-	if attempt.AppID == "birthday" && attempt.Meter == "ark" &&
-		(attempt.Operation == "birthday.propose" || attempt.Operation == "birthday.revise") {
-		// shortcut: Fixed Birthday cap until every deployed policy reader supports a third app.
-		return platformops.AppPolicy{MonthlyBudgetNanos: 10 * costcontrol.NanosPerCNY}, true
-	}
-	return platformops.AppPolicy{}, false
 }
 
 func (store *CostControlStore) Settle(ctx context.Context, attemptID string, actualNanos int64, known bool, now time.Time) error {

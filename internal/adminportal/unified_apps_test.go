@@ -16,7 +16,6 @@ import (
 func sessionAppFixtures() ([]AdminApp, []string, map[string]OfferManager) {
 	apps := []AdminApp{
 		{ID: "health", DisplayName: "告你健康"}, {ID: "journal", DisplayName: "告你手记"},
-		{ID: "birthday", DisplayName: "告你生日"}, {ID: "albums", DisplayName: "告你相册"},
 	}
 	var appIDs []string
 	managers := make(map[string]OfferManager)
@@ -32,7 +31,7 @@ func TestUnifiedAdminListsAllAppsAndPreservesOperatorScope(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			apps, appIDs, managers := sessionAppFixtures()
 			now := time.Now().UTC()
-			repo := &aiAuthFixture{user: adminauth.User{ID: uuid.NewString(), Role: role, Status: adminauth.UserStatusActive, AppIDs: []string{"journal", "birthday"}}}
+			repo := &aiAuthFixture{user: adminauth.User{ID: uuid.NewString(), Role: role, Status: adminauth.UserStatusActive, AppIDs: []string{"journal"}}}
 			state := adminauth.NewMemoryStateStore(func() time.Time { return now })
 			auth, err := adminauth.NewService(repo, state, adminauth.Config{RPID: "admin-test.tellyouwhat.cn", Origin: "https://admin-test.tellyouwhat.cn", AppIDs: appIDs}, func() time.Time { return now })
 			if err != nil {
@@ -42,7 +41,6 @@ func TestUnifiedAdminListsAllAppsAndPreservesOperatorScope(t *testing.T) {
 			if err := state.PutSession(context.Background(), adminauth.TokenHash(token), adminauth.Session{UserID: repo.user.ID, CSRFToken: "test-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}, time.Hour); err != nil {
 				t.Fatal(err)
 			}
-			delete(managers, "journal") // Registered, with Apple access disabled.
 			server, err := NewServer(auth, managers, NewMySQLOperationStore(nil), NewMySQLMetricsReader(nil), Config{Apps: apps, PreviewSigningKey: make([]byte, 32), Environment: "development"}, func() time.Time { return now })
 			if err != nil {
 				t.Fatal(err)
@@ -69,9 +67,9 @@ func TestUnifiedAdminListsAllAppsAndPreservesOperatorScope(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
 				t.Fatal(err)
 			}
-			expected := 4
+			expected := len(apps)
 			if role == adminauth.RoleOperator {
-				expected = 2
+				expected = 1
 			}
 			if len(data.Apps) != expected {
 				t.Fatal("wrong App scope", data.Apps)
@@ -84,7 +82,7 @@ func TestUnifiedAdminListsAllAppsAndPreservesOperatorScope(t *testing.T) {
 			if role == adminauth.RoleOperator && call("/api/v1/apps/health/offers", true).Code != 403 {
 				t.Fatal("cross-App request was not denied")
 			}
-			for _, id := range []string{"health", "birthday", "albums"} {
+			for _, id := range []string{"health", "journal"} {
 				body := strings.NewReader(`{"name":"test","customerEligibilities":["NEW"],"duration":"ONE_MONTH"}`)
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/"+id+"/offers/preview", body)
 				req.AddCookie(&http.Cookie{Name: "__Host-tellyouwhat_admin_session", Value: token})
@@ -94,13 +92,14 @@ func TestUnifiedAdminListsAllAppsAndPreservesOperatorScope(t *testing.T) {
 				response := httptest.NewRecorder()
 				server.Router().ServeHTTP(response, req)
 				want := http.StatusOK
-				if role == adminauth.RoleOperator && id != "birthday" {
+				if role == adminauth.RoleOperator && id != "journal" {
 					want = http.StatusForbidden
 				}
 				if response.Code != want {
 					t.Fatalf("%s preview: got %d, want %d", id, response.Code, want)
 				}
 			}
+			delete(managers, "journal")
 			if call("/api/v1/apps/journal/offers", true).Code != 503 {
 				t.Fatal("missing optional service was not explicit")
 			}

@@ -1,6 +1,6 @@
 # Tellyouwhat Backend
 
-这是“告你健康”、“告你手记”以及后续 App 共用的独立后端仓库。首发采用模块化单体：一套 gateway、worker、admin 和 migration 代码复用同一组托管 MySQL、Redis、TOS 与方舟基础设施，同时按 App 隔离身份、权益、数据、密钥、模型和配额。
+这是“告你健康”和“告你手记” 共用的独立后端仓库。首发采用模块化单体：一套 gateway、worker、admin 和 migration 代码复用同一组托管 MySQL、Redis、TOS 与方舟基础设施，同时按 App 隔离身份、权益、数据、密钥、模型和配额。
 
 ## App 边界
 
@@ -8,7 +8,6 @@ gateway 在认证和读取请求体之前，仅根据 HTTP `Host` 选择 App：
 
 - `api.health.tellyouwhat.cn` → `health`
 - `api.journal.tellyouwhat.cn` → `journal`
-- `api.birthday.tellyouwhat.cn` → `birthday`（启用时）
 
 请求体、Header 和 Prompt 均不能声明 `app_id`。未知 Host 返回 `421`，不属于当前 App 的操作返回 `422`。MySQL 表和 Redis key 均以服务端选出的 `app_id` 分区；App Attest、App Store、方舟路由与配额也按 App 独立配置。共享基础设施不代表共享用户数据或密钥。
 
@@ -88,9 +87,3 @@ swift test --package-path Contracts/HTTP
 CI 为每次运行启动独立的 MySQL 8.4 与 Redis 8 服务，并通过 `MYSQL_TEST_DSN`、`MYSQL_TEST_ADMIN_DSN` 和 `REDIS_TEST_URL` 执行真实存储集成测试。本机缺少所需变量时，对应测试会跳过。管理 DSN 用于创建、删除独立测试库；包含整表重置和旧结构模拟的持久化测试不再修改跨包共用库。所有 DSN 的数据库名必须以 `_test` 结尾，禁止使用业务数据库。
 
 CI 先核对验证证据，再并行执行需要的 Go、运维和 Swift 契约检查。PR 检查准确 head，且须包含该事件的 base。合并后源码树、测试输入与 runner 镜像版本一致时复用成功结果。证据必须来自本仓库祖先提交的成功 `verify` 作业；不同源码树的 Swift 契约证据只接受 main 来源。缺失、不匹配或有更新的对应测试失败时重新执行。收据保留 14 天。六个发布镜像只在 main 构建，与验证并行。测试通过后才能部署。相同提交已构建并验证时，复用原 source run 的镜像。
-
-## 相册旧服务
-
-相册 API、媒体 Worker 和专用 CI 已退役。已有服务的迁移记录、备份和回滚校验继续按登记版本处理。若共享网关仍在承载相册，发布预检会阻止新版本覆盖该网关。旧服务按保存的源码、镜像和配置恢复，旧 COS 恢复传输工具可从退役前的 `21c3bc69` 构建。详见[相册运维说明](deploy/albums/README.md)。
-
-退役旧独立生产入口使用 `deploy/tencent/release.py retire-albums-route`，同时清理当前与回滚版本的 Caddy 选择。共享测试退役时，先将健康和手记使用的 Sandbox StoreKit 密钥迁入 `/opt/tellyouwhat/platform-test/secrets/storekit.p8`，以只读方式挂载给网关。验证仅启用健康、手记、生日的登记版本后，再使用 `test_routes.py --enable health journal birthday --admin --retire-albums` 删除测试入口。

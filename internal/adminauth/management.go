@@ -24,6 +24,12 @@ func (service *Service) ListAdminUsers(context *gin.Context) {
 		writeFailure(writer, http.StatusServiceUnavailable, "invitations_unavailable", "暂时无法读取待处理邀请")
 		return
 	}
+	for i := range users {
+		users[i].AppIDs = service.configuredAppIDs(users[i].AppIDs)
+	}
+	for i := range invitations {
+		invitations[i].AppIDs = service.configuredAppIDs(invitations[i].AppIDs)
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"users": users, "invitations": invitations})
 }
 
@@ -82,6 +88,11 @@ func (service *Service) CreateRecoveryInvitation(context *gin.Context, rawUserID
 	}
 	if !found || target.Status != UserStatusActive {
 		writeFailure(writer, http.StatusNotFound, "user_not_found", "没有找到可恢复的后台人员")
+		return
+	}
+	target.AppIDs = service.configuredAppIDs(target.AppIDs)
+	if target.Role == RoleOperator && len(target.AppIDs) == 0 {
+		writeFailure(writer, http.StatusConflict, "app_assignment_required", "请先为该运营人员分配可管理的 App")
 		return
 	}
 	invitation, token, err := service.issueInvitation(

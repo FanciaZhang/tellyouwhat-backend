@@ -300,7 +300,6 @@ func loadConfig() (config, error) {
 	}
 	definitions := map[string]struct{ prefix, name string }{
 		"health": {"HEALTH", "告你健康"}, "journal": {"JOURNAL", "告你手记"},
-		"birthday": {"BIRTHDAY", "告你生日"}, "albums": {"ALBUM", "告你相册"},
 	}
 	seen := map[string]bool{}
 	var promptApps []platformconfig.AppConfig

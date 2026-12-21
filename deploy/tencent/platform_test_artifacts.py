@@ -12,7 +12,6 @@ from ops_backup import create_backup, verify_backup
 import ops_offsite
 from platform_test_deploy import (FILES, STOREKIT_KEY, STOREKIT_KEY_TARGET, STOREKIT_OVERLAY, STOREKIT_OVERLAY_SHA256,
                                   private_file, selection, selection_files, storekit_selected)
-import platform_test_albums as albums
 import platform_test_journal as journal
 import platform_test_admin as admin
 
@@ -58,8 +57,6 @@ def backup_configuration(runtime, destination):
         return {}
     state = json.loads(private_file(runtime, state_path, 16384))
     folder, record, _ = selection(runtime, state.get('source'))
-    if albums.selected(folder):
-        albums.require_configuration(runtime, folder)
     owner_path = runtime.state / 'artifact-owners/platform-test.json'
     owner = json.loads(private_file(runtime, owner_path, 16384))
     if (state.get('release') != str(folder) or not any(
@@ -71,18 +68,6 @@ def backup_configuration(runtime, destination):
               **{'current/' + name: folder / name for name in (*selection_files(folder), 'selection.json')}}
     data = {name: private_file(runtime, path, 64 * 1024**2 if name.endswith('source.tar') else 32768)
             for name, path in inputs.items()}
-    if albums.selected(folder):
-        settings = read_environment(folder / 'albums.env')
-        keys = albums.sharing_keys(settings)
-        if settings.get('ALBUM_SUBSCRIPTIONS_ENABLED') == 'true':
-            keys.update({'album-app-store.p8', 'apple-app-store-roots.pem'})
-        for name in sorted(keys):
-            path = runtime.root.parent / 'albums-development/secrets' / name
-            if (path.parent.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_uid != 0
-                    or path.stat().st_gid != 65532 or path.stat().st_mode & 0o777 != 0o440
-                    or not 0 < path.stat().st_size <= 16384):
-                raise OperationError('unsafe Albums recovery credential')
-            data['secrets/' + name] = runtime.execute('backup-platform-sandbox-key', ['sudo', '-n', 'cat', '--', str(path)])
     if storekit_selected(folder):
         if (STOREKIT_KEY.parent.is_symlink() or STOREKIT_KEY.is_symlink() or not STOREKIT_KEY.is_file()
                 or STOREKIT_KEY.stat().st_uid != 0 or STOREKIT_KEY.stat().st_gid != 65532
@@ -132,7 +117,7 @@ def verify_recovery(archive, hashes):
         expected.update({storekit, 'secrets/platform-test-storekit.p8'})
     if any('current/' + name in hashes for name in admin.FILES):
         expected.update('current/' + name for name in admin.FILES)
-        if hashes.get('current/' + admin.OVERLAY) not in admin.OVERLAY_SETTINGS:
+        if hashes.get('current/' + admin.OVERLAY) not in (*admin.OVERLAY_SETTINGS, admin.PREVIOUS_OVERLAY_SHA256):
             raise OperationError('platform test admin recovery overlay is unreviewed')
         try:
             raw = archive.extractfile('recovery/platform-test/current/admin.env').read().decode()
@@ -140,21 +125,6 @@ def verify_recovery(archive, hashes):
             admin.validate_config(values, app)
         except (KeyError, AttributeError, UnicodeError) as error:
             raise OperationError('platform test admin recovery configuration is missing') from error
-    if any('current/' + name in hashes for name in albums.FILES):
-        expected.update('current/' + name for name in albums.FILES)
-    if any('current/' + name in hashes for name in albums.WORKER_FILES):
-        expected.update('current/' + name for name in albums.WORKER_FILES)
-        if hashes.get('current/' + albums.WORKER_COMPOSE) != albums.WORKER_SHA256 or 'albums' not in app.get('PLATFORM_APPS', '').split(','):
-            raise OperationError('platform test media recovery recipe is incomplete or unreviewed')
-    if 'current/albums.env' in hashes:
-        try:
-            content = archive.extractfile('recovery/platform-test/current/albums.env').read().decode()
-            settings = dict(line.split('=', 1) for line in content.splitlines() if '=' in line and not line.startswith('#'))
-        except (KeyError, UnicodeError, AttributeError) as error:
-            raise OperationError('platform test recovery configuration is missing') from error
-        if settings.get('ALBUM_SUBSCRIPTIONS_ENABLED') == 'true':
-            expected.update({'secrets/album-app-store.p8', 'secrets/apple-app-store-roots.pem'})
-        expected.update('secrets/' + name for name in albums.sharing_keys(settings))
     extra = set(hashes) - expected
     snapshots = [name for name in extra if re.fullmatch(r'checkpoint/mysql-\d{8}T\d{6}Z-[a-f0-9]{6}\.sql\.gz\.enc', name)]
     if not expected <= set(hashes) or len(extra) != 2 or len(snapshots) != 1 or snapshots[0] + '.json' not in extra:

@@ -51,9 +51,7 @@ def bundle_fingerprint(runtime, source):
 
 def capacity_check(runtime, target, source, tag, registry, acceptance, source_run, previous):
     try:
-        from ops_albums import selected
-        gateway_mib = 512 if selected(runtime.config) or selected(read_environment(Path(source) / ".env.production")) else 384
-        bg.resource_check(runtime, target, gateway_mib)
+        bg.resource_check(runtime, target)
     except bg.CapacityError as error:
         if not re.fullmatch(r"[0-9a-f]{40}", tag) or not re.fullmatch(r"[0-9]+", source_run):
             raise
@@ -144,8 +142,7 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run, con
                    recovery_target=previous, candidate=candidate)
     try:
         stop(runtime, previous)
-        from ops_albums import selected
-        bg.require_memory_capacity(dual=False, gateway_mib=512 if selected(config) else 384)
+        bg.require_memory_capacity(dual=False)
         runtime.execute("slot-migrate", bg.compose(runtime, candidate, "run", "--rm", "--no-deps", "migrate"), timeout=300)
         start(runtime, candidate, attempts)
         values = bg.statuses(runtime, candidate)

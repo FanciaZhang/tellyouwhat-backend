@@ -1,6 +1,7 @@
 """Reviewed forward-only test migrations whose old APIs can still run safely."""
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import tarfile
@@ -22,17 +23,26 @@ ADDITIONS = {'migrations/0087_journal_metadata_jobs.sql': 'bc7fe4f612a555ecafd54
              'migrations/0070_journal_read_aloud_consent.sql': '4b26bac5e6ef50e28c2284c888e077fb2fe7bff3ccef358daef4fd3a4e2e0a95',
              'migrations/0071_journal_simulator_read_aloud_consents.sql': '968c1b49952a41965312e9c47c88c08dc9c95affe5ea5d9a90dafb7b6f2b4631',
              'migrations/0072_health_guardian_consent_scope.sql': '987e13cd0bb2c6e06f3c9ef34349ff277dd58738d14cbe61724cc38982943574',
-             'migrations/0073_album_development_subscription_products.sql': 'b2b984c582cb774881f06166716d600852da07b7b646e77c888744c01990e5f7',
-             'migrations/0074_album_system_copy_locators.sql': 'd700b814fd9d1dcc8f3014f60db6677cc641cfa35faa6c7d2c3de4d149e16a0d',
-             'migrations/0075_album_content_corrections.sql': '3c34d6cfdd03073c7ebbd41ed71edd48efdf76c303e6e96c8bfd20fded2dd63a',
-             'migrations/0076_album_asset_favorites.sql': 'cd91317981f8d7215c06dc3af33c97cb3d6338a87ed620427e6dd43bfbbe32ff',
-             'migrations/0077_album_collections.sql': '9a374139003cac4b9912f4be75c4f3542676dc5434479574f9835a07d825bdd4',
-             'migrations/0078_album_asset_deletion_ledger.sql': 'ea23c6d57ad6c0929713049119a99ebc83cda71eb514d113469ee9efec23d194',
-             'migrations/0079_platform_albums_app_attest.sql': '0aba31a0fd1e12eefff8952950a52af2d54918861dda5faf8a6174dade5104ab',
-             'migrations/0080_album_photo_multipart.sql': 'b69af44ed45c2c2916266eb3d7c100e633a1fea07a4fd2a074f2a7d1b5c90fcc',
-             'migrations/0081_album_photo_completion_fence.sql': '454ee51c7ed85cb4b5ed9297503468512d8cc268cb1a7fe61acb271eb5342bcd',
-             'migrations/0082_album_retention_cleanup_schedule.sql': '7a62b38df7e4bc94e0dd67aa08bbd6714d34931546f1e9c30f5c4f6ad1e71eb1',
-             'migrations/0083_album_record_erasure_schedule.sql': '536b576e4c0fc94c387aa288a0c550cee86068a3d1f39e552ad2c7f77326ecb1'}
+}
+
+# Exact manifest of retired, already-applied DDL. A release can omit this entire
+# group from fresh installs; existing tables, rows and receipts stay untouched.
+RETIRED_MANIFEST = '7178a3593c62ff0a8d451b382ebff550331b001fe9a2da2badc3cc5ffeee1492'
+RETIRED_RECEIPTS = 'c361c2a1d18d3579b25c7b29560c629fd6fabcf743052da4c9b36854335d99ff'
+
+
+def with_retained_receipts(actual, before, after):
+    # During a retry, the new DDL may have finished before the receipt count was
+    # recorded. Compare both source trees against the same database history.
+    extra = set(actual) - set(after)
+    if not extra:
+        if set(before) - set(after):
+            raise OperationError('missing retained migration receipts')
+        return before, after
+    if hashlib.sha256('\n'.join(sorted(extra)).encode()).hexdigest() != RETIRED_RECEIPTS:
+        raise OperationError('database schemas contain migration receipts outside either reviewed release')
+    return sorted(set(before) | extra), sorted(set(after) | extra)
+
 
 # These revisions preserve the later, already-applied guardian and Journal scopes on replay.
 CONSENT_REVISIONS = {
@@ -55,8 +65,11 @@ def hashes(folder):
 
 def plan(before, after):
     old, new = hashes(before), hashes(after)
+    removed = {k: v for k, v in old.items() if k not in new}
+    if removed and hashlib.sha256(json.dumps(removed, sort_keys=True).encode()).hexdigest() != RETIRED_MANIFEST:
+        raise OperationError('unreviewed database schemas cannot be removed')
     additions = {k: v for k, v in new.items() if k not in old}
-    revisions = {k: (v, new.get(k)) for k, v in old.items() if new.get(k) != v}
+    revisions = {k: (v, new.get(k)) for k, v in old.items() if k in new and new[k] != v}
     guardian = 'migrations/0072_health_guardian_consent_scope.sql'
     if (not old or any(CONSENT_REVISIONS.get(k) != v for k, v in revisions.items())
             or (revisions and old.get(guardian) != ADDITIONS[guardian])

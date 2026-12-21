@@ -416,7 +416,7 @@ func (service *Service) RequirePermission(
 	if !ok {
 		return Authenticated{}, false
 	}
-	if !authenticated.User.Allows(permission, appID) {
+	if (appID != "" && !slices.Contains(service.config.AppIDs, appID)) || !authenticated.User.Allows(permission, appID) {
 		service.audit(request.Context(), authenticated.User.ID, appID, request,
 			"admin.permission."+string(permission), "denied", "permission", string(permission), nil)
 		writeFailure(writer, http.StatusForbidden, "permission_denied", "当前角色没有执行此操作的权限")
@@ -583,7 +583,7 @@ func (service *Service) sessionPayload(user User, session Session) map[string]an
 		"expiresAt":     session.ExpiresAt,
 		"user": map[string]any{
 			"id": user.ID, "displayName": user.DisplayName, "role": user.Role,
-			"appIDs": append([]string{}, user.AppIDs...),
+			"appIDs": service.configuredAppIDs(user.AppIDs),
 		},
 	}
 }
@@ -640,6 +640,18 @@ func (service *Service) audit(
 	}); err != nil {
 		log.Printf("admin audit append failed: request_id=%s action=%s outcome=%s: %v", requestID, action, outcome, err)
 	}
+}
+
+// Older accounts and invitations can reference applications that are no longer
+// served. Keep the stored assignments and audit history intact.
+func (service *Service) configuredAppIDs(ids []string) []string {
+	result := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if slices.Contains(service.config.AppIDs, id) {
+			result = append(result, id)
+		}
+	}
+	return result
 }
 
 func (service *Service) normalizedAppIDs(role Role, values []string) ([]string, bool) {

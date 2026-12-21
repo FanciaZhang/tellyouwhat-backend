@@ -21,7 +21,7 @@
   匿名汇总数据并管理 Offer 和码池；不能管理人员或全局 AI 配置，只能看到
   自己的审计记录。
 
-同一环境内，健康、手记、生日和相册共用管理会话。切换 App 不需要再次登录，服务端按目标 App 重新检查权限。各环境实际显示的 App 由 `ADMIN_APPS` 和账号授权决定，测试和正式环境分别登录。
+同一环境内，健康和手记共用管理会话。切换 App 不需要再次登录，服务端按目标 App 重新检查权限。各环境实际显示的 App 由 `ADMIN_APPS` 和账号授权决定，测试和正式环境分别登录。
 
 权限由 Go 代码中的固定类型常量维护，暂不提供数据库驱动的细粒度权限编辑器。
 前端隐藏入口只是交互层；每个 API 都会在服务端重新校验角色和 App 范围。
@@ -81,7 +81,7 @@ go run ./cmd/adminctl recover <user-id>
 
 ## 本地浏览器验证
 
-配置隔离数据库 `MYSQL_TEST_ADMIN_DSN`、Playwright 入口 `PLAYWRIGHT_MODULE` 和可选的 Chromium 路径 `CHROME_EXECUTABLE` 后，运行 `go test -count=1 ./internal/adminportal -run ^TestAdminSessionBrowser$`。该测试使用一次性数据库、本地 HTTPS 后台和虚拟通行密钥，检查首次设置、退出与登录、在同一会话切换四个 App、分别创建及停用模拟 Offer、核对分 App 审计记录、创建及撤销邀请、发布音色目录、添加与移除密钥。不会调用 Apple 或语音供应商。
+配置隔离数据库 `MYSQL_TEST_ADMIN_DSN`、Playwright 入口 `PLAYWRIGHT_MODULE` 和可选的 Chromium 路径 `CHROME_EXECUTABLE` 后，运行 `go test -count=1 ./internal/adminportal -run ^TestAdminSessionBrowser$`。该测试使用一次性数据库、本地 HTTPS 后台和虚拟通行密钥，检查首次设置、退出与登录、在同一会话切换健康和手记、分别创建及停用模拟 Offer、核对分 App 审计记录、创建及撤销邀请、发布音色目录、添加与移除密钥。不会调用 Apple 或语音供应商。
 
 ## 开发数据库
 

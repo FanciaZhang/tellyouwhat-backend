@@ -24,10 +24,10 @@ class BlueGreenTests(unittest.TestCase):
         (self.root / "compose.production.yaml").write_text("name: fixture\n")
         self.runtime = Runtime(self.root)
         fragment = self.root / 'backend.caddy'
-        fragment.write_text(bg.shared_proxy(self.runtime.config, {'slot': 'legacy'}, None)['fragment'])
+        fragment.write_text(bg.shared_proxy(self.runtime.config, {'slot': 'legacy'})['fragment'])
         main = self.root / 'Caddyfile'
         main.write_text('import ' + str(fragment) + '\n')
-        for name, path in [('PROXY_FILE', fragment), ('PROXY_ROOT', main), ('LEGACY_ALBUM_PROXY', self.root / 'albums.caddy')]:
+        for name, path in [('PROXY_FILE', fragment), ('PROXY_ROOT', main)]:
             patcher = patch.object(bg, name, path)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -51,22 +51,6 @@ class BlueGreenTests(unittest.TestCase):
         return {s: {"protocol": 1, "slot": slot, "bootID": str(i + 1) * 32,
                     "httpEnabled": active, "backgroundEnabled": active, "http": 0, "background": 0}
                 for i, s in enumerate(bg.SERVICES)}
-
-    def test_albums_route_retirement_updates_current_and_rollback_selections(self):
-        proxy = bg.shared_proxy(self.runtime.config, self.legacy, 'albums.example { respond }')
-        current = {**self.legacy, 'proxy': proxy}
-        previous = {**current, 'tag': 'previous'}
-        state = {'phase': 'STABLE', 'current': current, 'previous': previous}
-        atomic_json(self.runtime.state / bg.STATE, state)
-        with patch.object(bg, 'capture_proxy', return_value=proxy), patch.object(
-                bg, 'switch_proxy', return_value='verified') as switch, patch.object(
-                bg, 'proxy_config', return_value={}), patch.object(bg, 'require_ready'):
-            bg.retire_albums_route(self.runtime)
-        result = bg.read_state(self.runtime)
-        for name in ('current', 'previous'):
-            self.assertEqual(result[name]['proxy'], {**proxy, 'legacyAlbums': None})
-            self.assertEqual(result[name]['tag'], state[name]['tag'])
-        switch.assert_called_once_with(self.runtime, result['current'])
 
     def images(self, runtime, tag, registry):
         return {s: registry + "-" + s + "@sha256:" + "a" * 64 for s in (*bg.SERVICES, "adminctl", "migrate", "maintenance")}

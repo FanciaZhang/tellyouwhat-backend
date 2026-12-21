@@ -15,9 +15,7 @@ from blue_green import assert_route
 ROOT = Path('/etc/caddy/Caddyfile')
 FRAGMENT = Path('/etc/caddy/tellyouwhat-test.caddy')
 ROUTES = {'health': ('api-test.health.tellyouwhat.cn', 18790),
-          'journal': ('api-test.journal.tellyouwhat.cn', 18790),
-          'birthday': ('api-test.birthday.tellyouwhat.cn', 18790),
-          'albums': ('api-test.albums.tellyouwhat.cn', 18790)}
+          'journal': ('api-test.journal.tellyouwhat.cn', 18790)}
 
 
 def development_environment(runtime, app):
@@ -28,19 +26,18 @@ def development_environment(runtime, app):
     env = dict(item.split('=', 1) for item in container['Config']['Env'] if '=' in item)
     if env.get('APP_ENV') != 'development' or app not in env.get('PLATFORM_APPS', '').split(','):
         raise OperationError('App is not enabled in the shared test gateway')
-    prefix = 'ALBUM' if app == 'albums' else app.upper()
-    bundle = {'health': 'healthapp', 'journal': 'journalapp', 'birthday': 'birthday', 'albums': 'albums'}[app]
-    host_key = prefix + ('_API_HOST' if app == 'albums' else '_API_HOSTS')
+    prefix = app.upper()
+    bundle = {'health': 'healthapp', 'journal': 'journalapp'}[app]
+    host_key = prefix + '_API_HOSTS'
     if (env.get(prefix + '_APPLE_BUNDLE_ID') != 'cn.tellyouwhat.' + bundle + '.dev'
-            or env.get(host_key) != ROUTES[app][0]
-            or (app == 'albums' and env.get('ALBUM_DEPLOYMENT_ENVIRONMENT') != 'test')):
+            or env.get(host_key) != ROUTES[app][0]):
         raise OperationError('shared test App is not bound to its development identity')
     return env
 
 
 def render(apps, admin=False):
     if (not apps or not set(apps) <= ROUTES.keys() or type(admin) is not bool
-            or admin and set(apps) not in (ROUTES.keys(), ROUTES.keys() - {'albums'})):
+            or admin and set(apps) != ROUTES.keys()):
         raise OperationError('select known test applications; unified admin requires all applications')
     targets = [(ROUTES[app][0], ROUTES[app][1]) for app in sorted(set(apps))]
     if admin:
@@ -79,7 +76,7 @@ def ready(runtime, app):
             if response.geturl() != request.full_url or response.status != 200:
                 raise OperationError('shared test service readiness failed')
             body = json.load(response)
-            if not isinstance(body, dict) or (body.get('code') != 'ok' if app == 'albums' else body.get('status') != 'ready'):
+            if not isinstance(body, dict) or body.get('status') != 'ready':
                 raise OperationError('shared test service readiness failed')
     except (OSError, ValueError) as error:
         raise OperationError('shared test service readiness failed') from error
@@ -92,7 +89,7 @@ def ready_admin(runtime):
     owner = json.loads(private_file(runtime, runtime.state / 'artifact-owners/platform-test.json', 16384))
     folder, _, _ = selection(runtime, state.get('source'))
     if (not admin.selected(folder) or owner.get('current', {}).get('source') != state['source']
-            or admin.settings(folder) not in (admin.FIXED, admin.ALBUMS_FIXED)):
+            or admin.settings(folder) != admin.FIXED):
         raise OperationError('test admin is not the registered current selection')
     container = json.loads(runtime.execute('test-admin-route-identity', ['docker', 'inspect', 'tellyouwhat-platform-test-admin-1']))[0]
     if (not container.get('State', {}).get('Running') or container['State'].get('OOMKilled')
@@ -137,17 +134,17 @@ def backup_configuration(runtime, destination):
     return hashes
 
 
-def configure(runtime, enabled, admin=False, *, retire_albums=False):
+def configure(runtime, enabled, admin=False):
     require_operator(runtime.root)
     with runtime.lock(wait_seconds=600), runtime.lock('deployment', wait_seconds=600):
         runtime.refresh()
         state_path = runtime.state / 'test-routing.json'
         prior = json.loads(state_path.read_text()) if state_path.exists() else {}
-        apps = sorted(set(prior.get('apps', [])) | set(enabled))
-        if retire_albums:
-            if 'albums' in enabled or 'albums' in development_environment(runtime, 'health')['PLATFORM_APPS'].split(','):
-                raise OperationError('remove Albums from the shared test gateway before retiring its route')
-            apps = [app for app in apps if app != 'albums']
+        apps = sorted((set(prior.get('apps', [])) & ROUTES.keys()) | set(enabled))
+        if set(prior.get('apps', [])) - ROUTES.keys():
+            active = development_environment(runtime, 'health')['PLATFORM_APPS'].split(',')
+            if set(active) - ROUTES.keys():
+                raise OperationError('retire unconfigured applications on the gateway before replacing their routes')
         admin = prior.get('admin', False) or admin
         text = render(apps, admin)
         stable = json.loads((runtime.state / 'blue-green.json').read_text())
@@ -210,10 +207,9 @@ def main():
     parser.add_argument('--backend-dir', default='/opt/tellyouwhat/backend')
     parser.add_argument('--enable', nargs='+', choices=ROUTES, required=True)
     parser.add_argument('--admin', action='store_true')
-    parser.add_argument('--retire-albums', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
-    print(json.dumps(configure(Runtime(args.backend_dir), args.enable, args.admin, retire_albums=args.retire_albums), sort_keys=True))
+    print(json.dumps(configure(Runtime(args.backend_dir), args.enable, args.admin), sort_keys=True))
 
 
 if __name__ == '__main__':

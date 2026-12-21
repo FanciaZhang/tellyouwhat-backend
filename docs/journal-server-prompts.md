@@ -1,8 +1,8 @@
 # Journal-owned model instructions
 
 Journal App clients submit typed business material. Journal backend owns model
-instructions, provider parameters, schemas and generation defaults. Health and
-Birthday contracts and business behavior are outside this change.
+instructions, provider parameters, schemas and generation defaults. Health
+contracts and business behavior are outside this change.
 
 | Endpoint | Responsibility | Instruction owner |
 | --- | --- | --- |

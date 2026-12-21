@@ -40,19 +40,8 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         for path in Path(__file__).resolve().parent.glob('*.py'):
             if not path.name.endswith('_test.py'):
                 shutil.copy2(path, scripts / path.name)
-        (scripts.parent / 'albums').mkdir(mode=0o755)
-        for name in ('backup.py', 'deletion_ledger.py', 'asset_deletion_ledger.py', 'collection_deletion_ledger.py'):
-            shutil.copy2(Path(__file__).resolve().parent.parent / 'albums' / name, scripts.parent / 'albums' / name)
-        (self.root / 'migrations').mkdir(mode=0o755)
-        for name in ('0077_album_collections.sql', '0078_album_asset_deletion_ledger.sql'):
-            shutil.copy2(Path(__file__).resolve().parent / 'testdata/registered-recovery-schema' / name, self.root / 'migrations' / name)
         producer = self.root.parent / 'registered-producer'
         shutil.copytree(self.root / 'deploy', producer / 'deploy')
-        (producer / 'migrations').mkdir()
-        fixtures = Path(__file__).resolve().parent / 'testdata/registered-recovery-schema'
-        for name in ('0077_album_collections.sql', '0078_album_asset_deletion_ledger.sql'):
-            shutil.copy2(fixtures / name, producer / 'migrations' / name)
-        # Exercise the independently registered producer without adding its SQL to production migrations.
         producer_file = patch.object(dev, '__file__', str(producer / 'deploy/tencent/platform_test_deploy.py'))
         producer_file.start(); self.addCleanup(producer_file.stop)
         producer_imports = patch.dict(os.environ, {'PYTHONPATH': str(producer / 'deploy/tencent') + os.pathsep + os.environ.get('PYTHONPATH', '')})
@@ -60,10 +49,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         (self.runtime.state / 'blue-green.json').write_text('{"phase":"STABLE","current":{"path":"production"}}')
         for name in ('operations', 'deployment'):
             (self.runtime.state / (name + '.lock')).touch(mode=0o600)
-        self.app = {'PLATFORM_APPS': 'birthday',
-                    'BIRTHDAY_APPLE_BUNDLE_ID': 'cn.tellyouwhat.birthday.dev', 'BIRTHDAY_APPLE_TEAM_ID': 'T6DD96HY2B',
-                    'BIRTHDAY_API_HOSTS': dev.HOST, 'BIRTHDAY_APP_ATTEST_ENV': 'production',
-                    'AI_PROJECT_MONTHLY_BUDGET_CNY': '10', 'BIRTHDAY_ALLOWED_APP_BUILDS': '4'}
+        self.app = {'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
         self.app['PAYLOAD_ENCRYPTION_KEY'] = base64.b64encode(b'p' * 32).decode()
         self.compose = {'PLATFORM_TEST_ENV_FILE': str(self.folder / 'runtime.env'), 'PLATFORM_TEST_IMAGE_TAG': self.source,
                         'PLATFORM_TEST_API_PORT': '18790', 'PLATFORM_TEST_NETWORK_CIDR': '172.29.93.0/24',
@@ -71,7 +57,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                         'PLATFORM_TEST_REDIS_PASSWORD': '3' * 64}
         self.write_archive()
         (self.folder / 'compose.platform-test.yaml').write_bytes(b'name: fixture\n')
-        self.save()
+        self.enable_health()
 
     def write_archive(self, explicit_apps=True, migration=b'x'):
         with tarfile.open(self.folder / 'source.tar', 'w') as archive:
@@ -88,7 +74,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                 archive.addfile(item, io.BytesIO(data))
 
     def enable_health(self):
-        self.app.update(PLATFORM_APPS='health,birthday',
+        self.app.update(PLATFORM_APPS='health',
                         HEALTH_APPLE_BUNDLE_ID='cn.tellyouwhat.healthapp.dev', HEALTH_APPLE_TEAM_ID='T6DD96HY2B',
                         HEALTH_API_HOSTS=dev.HEALTH_HOST, HEALTH_APP_ATTEST_ENV='production', HEALTH_ALLOWED_APP_BUILDS='4',
                         HEALTH_SCHEMA_MANIFEST_PATH='/config/schema-manifest.json',
@@ -103,7 +89,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
     def enable_journal(self):
         self.enable_health()
         self.app.update(dev.journal.FIXED)
-        self.app.update(PLATFORM_APPS='health,journal,birthday', JOURNAL_ALLOWED_APP_BUILDS='20', JOURNAL_RECORDING_ENABLED='false')
+        self.app.update(PLATFORM_APPS='health,journal', JOURNAL_ALLOWED_APP_BUILDS='20', JOURNAL_RECORDING_ENABLED='false')
         for key in dev.journal.RESOURCE_KEYS:
             self.app[key] = 'ep-journal-test' if key.endswith('_MODEL_ID') else 'journal-test-key'
         self.app['JOURNAL_IMAGE_MAX_COST_NANOS'] = '100000000'
@@ -161,65 +147,6 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         for p in self.folder.iterdir():
             p.chmod(0o600)
 
-    def recovery_sql_fixture(self):
-        data = {}
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            for name in ('0077_album_collections.sql', '0078_album_asset_deletion_ledger.sql'):
-                path = 'migrations/' + name
-                content = (self.root / path).read_bytes()
-                entry = tarfile.TarInfo(path); entry.size = len(content)
-                archive.addfile(entry, io.BytesIO(content))
-                data[path] = content
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        return data
-
-    def test_recovery_sql_inputs_install_and_rollback_with_their_helpers(self):
-        data = self.recovery_sql_fixture()
-        for name in data:
-            (self.root / name).unlink()
-        (self.root / 'migrations').rmdir()
-        replace = Path.replace
-        def interrupted(path, destination):
-            if Path(destination).name == '0078_album_asset_deletion_ledger.sql':
-                raise OSError('controlled SQL input install failure')
-            return replace(path, destination)
-        with patch.object(Path, 'replace', interrupted), self.assertRaisesRegex(OSError, 'SQL input install failure'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('partial SQL input installation admitted')
-        self.assertFalse((self.root / 'migrations').exists())
-        for error in (RuntimeError, KeyboardInterrupt):
-            with self.assertRaisesRegex(error, 'activation failed'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    for name, content in data.items():
-                        self.assertEqual((self.root / name).read_bytes(), content)
-                    raise error('activation failed')
-            self.assertFalse((self.root / 'migrations').exists())
-        with dev.test_operations_transition(self.runtime, self.source):
-            pass
-        for name, content in data.items():
-            self.assertEqual((self.root / name).read_bytes(), content)
-        self.runtime.execute.assert_not_called()
-
-    def test_recovery_sql_inputs_reject_drift_and_symlinks(self):
-        data = self.recovery_sql_fixture()
-        installed = self.root / next(iter(data))
-        installed.write_bytes(b'-- unrelated installed SQL\n')
-        with self.assertRaisesRegex(OperationError, 'rollback source'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('unregistered SQL replaced')
-        self.assertEqual(installed.read_bytes(), b'-- unrelated installed SQL\n')
-        installed.unlink()
-        original = self.root.parent / 'sql-original'
-        original.write_bytes(data[next(iter(data))])
-        installed.symlink_to(original)
-        with self.assertRaisesRegex(OperationError, 'operator owned'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('symlinked recovery input accepted')
-        self.assertTrue(installed.is_symlink())
-        self.assertEqual(original.read_bytes(), data[next(iter(data))])
-
     def test_test_only_operations_update_rolls_back_and_rejects_drift(self):
         name = 'platform_test_journal.py'
         installed = self.root / 'deploy/tencent' / name
@@ -244,102 +171,8 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                 self.fail('accepted changed operations')
         self.assertEqual(installed.read_bytes(), b'# unexpected drift\n')
 
-    def test_shared_test_ownership_update_is_pinned_and_restored_after_failure(self):
-        name = 'ops_common.py'
-        current = (Path(__file__).parent / name).read_bytes()
-        old = current.replace(
-            b"        if registered_test and (script.name.startswith('platform_test_')\n                                or script.name in ('test_routes.py', 'albums_checkpoint.py', 'albums_artifacts.py', 'albums_recovery.py')):\n",
-            b"        if registered_test and (script.name.startswith('platform_test_') or script.name == 'test_routes.py'):\n")
-        start = old.index(b"    candidate = source / 'deploy/tencent'\n")
-        end = old.index(b"    for script in (source / 'deploy/tencent').iterdir():\n", start)
-        old = old[:start] + old[end:]
-        self.assertEqual(hashlib.sha256(old).hexdigest(), 'f40f082086541ecf459d4e7558dd63440cc09de4c82c68daf65603d764a5eedc')
-        installed = self.root / 'deploy/tencent' / name
-        installed.write_bytes(old)
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo('deploy/tencent/' + name); entry.size = len(old)
-            archive.addfile(entry, io.BytesIO(old))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.assertEqual(installed.read_bytes(), current)
-                raise RuntimeError('activation failed')
-        self.assertEqual(installed.read_bytes(), old)
-        installed.write_bytes(old + b'\n# unreviewed drift')
-        with self.assertRaisesRegex(OperationError, 'registered-test ownership protection'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('accepted unreviewed shared operations')
-        installed.write_bytes(old)
-        with dev.test_operations_transition(self.runtime, self.source):
-            self.assertEqual(installed.read_bytes(), current)
-        self.assertEqual(installed.read_bytes(), current)
-
-    def test_development_backup_helpers_are_source_bound_and_restored_after_failure(self):
-        names = ['tencent/albums_checkpoint.py', 'tencent/albums_artifacts.py', 'tencent/albums_recovery.py', 'albums/backup.py',
-                 'albums/deletion_ledger.py', 'albums/asset_deletion_ledger.py', 'albums/collection_deletion_ledger.py']
-        for index, name in enumerate(names):
-            original = ('# registered snapshot implementation ' + str(index)).encode()
-            installed = self.root / 'deploy' / name
-            installed.write_bytes(original)
-            with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-                entry = tarfile.TarInfo('deploy/' + name); entry.size = len(original)
-                archive.addfile(entry, io.BytesIO(original))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                for name in names:
-                    self.assertEqual((self.root / 'deploy' / name).read_bytes(),
-                                     (Path(dev.__file__).resolve().parent.parent / name).read_bytes())
-                raise RuntimeError('activation failed')
-        for index, name in enumerate(names):
-            self.assertEqual((self.root / 'deploy' / name).read_bytes(),
-                             ('# registered snapshot implementation ' + str(index)).encode())
-        (self.root / 'deploy/albums/backup.py').write_bytes(b'# unexpected drift')
-        with self.assertRaisesRegex(OperationError, 'rollback source'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('accepted changed snapshot code')
-
-    def test_first_development_snapshot_install_is_removed_after_failure(self):
-        installed = self.root / 'deploy/albums/backup.py'
-        original = installed.read_bytes()
-        for name in ('backup.py', 'deletion_ledger.py', 'asset_deletion_ledger.py', 'collection_deletion_ledger.py'):
-            (installed.parent / name).unlink()
-        installed.parent.rmdir()
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo('deploy/albums/backup.py'); entry.size = len(original)
-            archive.addfile(entry, io.BytesIO(original))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.assertEqual(installed.read_bytes(), original)
-                raise RuntimeError('activation failed')
-        self.assertFalse(installed.parent.exists())
-
-    def test_new_collection_checkpoint_helper_rolls_back_and_drift_is_preserved(self):
-        installed = self.root / 'deploy/albums/collection_deletion_ledger.py'
-        current = installed.read_bytes(); installed.unlink()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.assertEqual(installed.read_bytes(), current)
-                raise RuntimeError('activation failed')
-        self.assertFalse(installed.exists())
-        installed.write_bytes(b'# unexpected collection helper drift')
-        installed.chmod(0o644)
-        with self.assertRaisesRegex(OperationError, 'rollback source'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('unregistered collection helper replaced')
-        self.assertEqual(installed.read_bytes(), b'# unexpected collection helper drift')
-
     def test_new_admin_helper_is_removed_when_first_activation_fails(self):
-        for name in ('platform_test_admin.py', 'albums_media.py', 'albums_recovery.py'):
+        for name in ('platform_test_admin.py',):
             installed = self.root / 'deploy/tencent' / name
             original = installed.read_bytes()
             installed.unlink()
@@ -351,30 +184,6 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                     raise RuntimeError('activation failed')
             self.assertFalse(installed.exists())
             installed.write_bytes(original)
-
-    def test_media_recovery_helper_is_installed_before_its_caller_and_rolled_back(self):
-        helper = self.root / 'deploy/tencent/albums_media.py'
-        caller = self.root / 'deploy/tencent/albums_artifacts.py'
-        helper.unlink()
-        original = b'# registered backup without media recovery\n'
-        caller.write_bytes(original)
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo('deploy/tencent/albums_artifacts.py'); entry.size = len(original)
-            archive.addfile(entry, io.BytesIO(original))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        replace = Path.replace
-        def check_order(path, destination):
-            if Path(destination) == caller:
-                self.assertTrue(helper.is_file())
-            return replace(path, destination)
-        with patch.object(Path, 'replace', check_order), self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.assertNotEqual(caller.read_bytes(), original)
-                raise RuntimeError('activation failed')
-        self.assertFalse(helper.exists())
-        self.assertEqual(caller.read_bytes(), original)
 
     def test_shared_backup_update_does_not_replace_current_production_recovery(self):
         name = 'ops_backup.py'
@@ -541,15 +350,12 @@ with dev.test_operations_transition(r,revision):pass
     def test_shared_backup_upgrade_matches_registered_running_source_bytes(self):
         originals = {}
         source = Path(dev.__file__).resolve().parent.parent
-        collection = self.root / 'deploy/albums/collection_deletion_ledger.py'; collection.unlink()
         with tarfile.open(os.environ['PLATFORM_TEST_REGISTERED_SOURCE_TAR']) as registered, tarfile.open(self.folder / 'source.tar', 'a') as selected:
-            for name in dict.fromkeys((*dev.SHARED_BACKUP_UPGRADE, 'tencent/operations.py')):
+            for name, (digest, _) in dev.SHARED_BACKUP_UPGRADE.items():
                 member = registered.getmember('deploy/' + name)
                 self.assertTrue(member.isfile()); self.assertLessEqual(member.size, 131072)
                 data = registered.extractfile(member).read()
-                if name in dev.SHARED_BACKUP_UPGRADE:
-                    digest, _ = dev.SHARED_BACKUP_UPGRADE[name]
-                    self.assertIn(hashlib.sha256(data).hexdigest(), (digest, *dev.SHARED_BACKUP_INTERMEDIATE.get(name, ())))
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
                 originals[name] = data
                 (self.root / 'deploy' / name).write_bytes(data)
                 entry = tarfile.TarInfo('deploy/' + name); entry.size = len(data)
@@ -564,20 +370,17 @@ with dev.test_operations_transition(r,revision):pass
             with self.assertRaisesRegex(RuntimeError, 'candidate rejected'):
                 with dev.test_operations_transition(self.runtime, self.source):
                     for name in originals: self.assertEqual((self.root / 'deploy' / name).read_bytes(), (source / name).read_bytes())
-                    self.assertEqual(collection.read_bytes(), (source / 'albums/collection_deletion_ledger.py').read_bytes())
                     with patch.object(dev.recording, 'available', return_value=True):
                         dev.require_installed_operations(self.runtime, self.folder)
                     raise RuntimeError('candidate rejected')
             for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-            self.assertFalse(collection.exists())
         with dev.test_operations_transition(self.runtime, self.source): pass
         for name in originals: self.assertEqual((self.root / 'deploy' / name).read_bytes(), (source / name).read_bytes())
-        self.assertTrue(collection.is_file())
         self.assertEqual(sentinel.read_bytes(), b'preserved synthetic business data')
         self.assertEqual(list((self.root / 'deploy/tencent').glob('.*.transition')), [])
 
-    def test_required_operations_include_cos_and_collection_recovery_dependencies(self):
-        for name in ('tencent/ops_cos.py', 'albums/collection_deletion_ledger.py'):
+    def test_required_operations_include_cos_and_database_recovery_dependencies(self):
+        for name in ('tencent/ops_cos.py', 'tencent/ops_backup.py'):
             path = self.root / 'deploy' / name; original = path.read_bytes()
             path.write_bytes(original + b'\n# unreviewed dependency')
             with self.subTest(name=name), patch.object(dev.recording, 'available', return_value=True), self.assertRaises(OperationError):
@@ -585,36 +388,31 @@ with dev.test_operations_transition(r,revision):pass
             path.write_bytes(original)
 
     def test_storekit_configuration_is_sandbox_only_and_app_specific(self):
-        app = {'PLATFORM_APPS': 'health,journal,birthday,albums',
+        app = {'PLATFORM_APPS': 'health,journal',
                'HEALTH_APP_STORE_ENV': 'Sandbox',
                'HEALTH_APP_STORE_ISSUER_ID': '1f4f7f07-26b1-4226-9518-5bd19f8440b8',
                'HEALTH_APP_STORE_KEY_ID': 'YTX5GYG2Z5',
-               'HEALTH_APP_STORE_PRIVATE_KEY_PATH': '/album-secrets/album-app-store.p8',
+               'HEALTH_APP_STORE_PRIVATE_KEY_PATH': dev.STOREKIT_KEY_TARGET,
                'HEALTH_APP_STORE_ROOT_PEM_PATH': '/config/apple-app-store-roots.pem',
                'HEALTH_APP_STORE_APP_APPLE_ID': '6824089036'}
-        dev.validate_storekit(app, 'HEALTH')
+        dev.validate_storekit(app, 'HEALTH', isolated=True)
         historical = {**app, 'HEALTH_APP_STORE_KEY_ID': '4TVBWNCPNR'}
-        dev.validate_storekit(historical, 'HEALTH', '0a6a8acd32414df5d55186c4a4f30e42f87f0b5e')
+        dev.validate_storekit(historical, 'HEALTH', '0a6a8acd32414df5d55186c4a4f30e42f87f0b5e', isolated=True)
         with self.assertRaises(OperationError):
-            dev.validate_storekit(historical, 'HEALTH')
+            dev.validate_storekit(historical, 'HEALTH', isolated=True)
         for key, value in [('HEALTH_APP_STORE_ENV', 'Both'), ('HEALTH_APP_STORE_APP_APPLE_ID', '6804425507'),
-                           ('HEALTH_APP_STORE_PRIVATE_KEY_PATH', '/production/key.p8'), ('PLATFORM_APPS', 'health,birthday')]:
+                           ('HEALTH_APP_STORE_PRIVATE_KEY_PATH', '/production/key.p8')]:
             with self.subTest(key=key), self.assertRaises(OperationError):
-                dev.validate_storekit({**app, key:value}, 'HEALTH')
-        detached = {**app, 'PLATFORM_APPS': 'health,journal,birthday'}
+                dev.validate_storekit({**app, key:value}, 'HEALTH', isolated=True)
         with self.assertRaises(OperationError):
-            dev.validate_storekit(detached, 'HEALTH', isolated=True)
-        detached['HEALTH_APP_STORE_PRIVATE_KEY_PATH'] = dev.STOREKIT_KEY_TARGET
-        dev.validate_storekit(detached, 'HEALTH', isolated=True)
-        with self.assertRaises(OperationError):
-            dev.validate_storekit(detached, 'HEALTH')
+            dev.validate_storekit(app, 'HEALTH')
 
     def test_selected_source_rejects_mixed_identity_credentials_and_configuration(self):
         self.assertEqual(dev.selection(self.runtime, self.source)[2], ['0001_example.sql'])
-        for target, key, value in [(self.app, 'BIRTHDAY_APPLE_BUNDLE_ID', 'cn.tellyouwhat.birthday'),
-                                   (self.app, 'BIRTHDAY_APP_ATTEST_ENV', 'development'),
+        for target, key, value in [(self.app, 'HEALTH_APPLE_BUNDLE_ID', 'cn.tellyouwhat.healthapp'),
+                                   (self.app, 'HEALTH_APP_ATTEST_ENV', 'development'),
                                    (self.app, 'AI_PROJECT_MONTHLY_BUDGET_CNY', '400'),
-                                   (self.app, 'TOS_SECRET_KEY', 'synthetic'),
+                                   (self.app, 'TOS_BUCKET', 'production'),
                                    (self.app, 'DATABASE_DSN', 'production'),
                                    (self.compose, 'PLATFORM_TEST_NETWORK_CIDR', '172.29.92.0/24')]:
             old = target.get(key)
@@ -643,23 +441,9 @@ with dev.test_operations_transition(r,revision):pass
     def test_automatic_enrollment_still_requires_approved_builds(self):
         self.save()
         dev.selection(self.runtime, self.source)
-        self.app['BIRTHDAY_ALLOWED_APP_BUILDS'] = ''
+        self.app['HEALTH_ALLOWED_APP_BUILDS'] = ''
         self.save()
         with self.assertRaises(OperationError):
-            dev.selection(self.runtime, self.source)
-
-    def test_retained_recovery_uses_its_source_contract_but_new_source_rejects_old_flags(self):
-        self.app.pop('PLATFORM_APPS')
-        self.app.update(BIRTHDAY_AI_ENABLED='true', BIRTHDAY_AI_ONLY='true')
-        self.save()
-        with self.assertRaisesRegex(OperationError, 'selected explicitly'):
-            dev.selection(self.runtime, self.source)
-        self.write_archive(explicit_apps=False)
-        self.save()
-        dev.selection(self.runtime, self.source)
-        self.app['PLATFORM_APPS'] = 'birthday'
-        self.save()
-        with self.assertRaisesRegex(OperationError, 'source contract'):
             dev.selection(self.runtime, self.source)
 
     def test_health_requires_its_own_complete_test_resources(self):
@@ -674,7 +458,7 @@ with dev.test_operations_transition(r,revision):pass
                              ('HEALTH_ARK_MAX_INPUT_CNY_PER_MILLION', ''),
                              ('HEALTH_ARK_MAX_INPUT_CNY_PER_MILLION', '0.8'),
                              ('HEALTH_ARK_MAX_OUTPUT_CNY_PER_MILLION', '8'),
-                             ('PLATFORM_APPS', 'health,journal,birthday')]:
+                             ('PLATFORM_APPS', 'health,journal')]:
             old = self.app.get(key)
             self.app[key] = invalid
             self.save()
@@ -687,7 +471,7 @@ with dev.test_operations_transition(r,revision):pass
 
     def execute(self, label, command, **kwargs):
         if label == 'platform-test-schema':
-            return b'1\t0001_example.sql\n1\n0\n'
+            return b'1\t0001_example.sql\n2\n0\n'
         if label.endswith('-worker-status'):
             return b'{"httpEnabled":true,"backgroundEnabled":true}'
         if label in ('platform-test-running-gateway', 'platform-test-running-worker'):
@@ -700,26 +484,26 @@ with dev.test_operations_transition(r,revision):pass
         with patch.object(dev.fcntl, 'flock', side_effect=BlockingIOError), patch.object(dev, 'assert_route'), patch.object(dev, 'ready'):
             return dev.activate(self.runtime, self.source)
 
-    def test_fresh_stack_starts_only_birthday_and_preserves_existing_services(self):
+    def test_fresh_stack_starts_only_health_and_preserves_existing_services(self):
         self.runtime.execute.side_effect = self.execute
         result = self.activate()
-        self.assertEqual(result['apps'], ['birthday'])
+        self.assertEqual(result['apps'], ['health'])
         self.assertFalse(result['real_app_attest_verified'])
         commands = [c.args[1] for c in self.runtime.execute.call_args_list]
-        self.assertFalse(any('down' in c or '--volumes' in c or 'birthday-private-development' in c for c in commands))
+        self.assertFalse(any('down' in c or '--volumes' in c for c in commands))
         starts = [c for c in commands if 'up' in c]
-        self.assertEqual(starts[-1][-1], 'gateway')
+        self.assertEqual(starts[-1][-2:], ['gateway', 'worker'])
         with self.assertRaisesRegex(OperationError, 'already exists'):
             self.activate()
 
-    def test_failed_start_keeps_database_and_stops_only_new_gateway(self):
+    def test_failed_start_keeps_database_and_stops_only_new_services(self):
         self.runtime.execute.side_effect = self.execute
         with patch.object(dev.fcntl, 'flock', side_effect=BlockingIOError), patch.object(dev, 'assert_route'), \
                 patch.object(dev, 'ready', side_effect=OperationError('not ready')):
             with self.assertRaisesRegex(OperationError, 'not ready'):
                 dev.activate(self.runtime, self.source)
         self.assertFalse((self.runtime.state / 'platform-test.json').exists())
-        self.assertEqual(self.runtime.execute.call_args.args[1][-4:], ['stop', '-t', '30', 'gateway'])
+        self.assertEqual(self.runtime.execute.call_args.args[1][-5:], ['stop', '-t', '30', 'gateway', 'worker'])
 
     def test_unlocked_execution_and_preexisting_data_are_rejected_before_build(self):
         with self.assertRaisesRegex(OperationError, 'both owner locks'):
@@ -744,8 +528,7 @@ with dev.test_operations_transition(r,revision):pass
         self.compose.update(PLATFORM_TEST_ENV_FILE=str(self.folder / 'runtime.env'), PLATFORM_TEST_IMAGE_TAG=self.source)
         if dev.admin.selected(self.folder):
             self.compose['PLATFORM_TEST_ADMIN_ENV_FILE'] = str(self.folder / 'admin.env')
-        self.app.pop('BIRTHDAY_DEV_ACTIVATION_SECRET', None)
-        self.app['BIRTHDAY_ALLOWED_APP_BUILDS'] = '4'
+        self.app['HEALTH_ALLOWED_APP_BUILDS'] = '4'
         self.save()
         self.runtime.backups = self.root / 'backups'
         def execute(label, command, **kwargs):
@@ -785,12 +568,11 @@ with dev.test_operations_transition(r,revision):pass
             return b''
         self.runtime.execute.side_effect = execute
 
-    def update(self, *, ready_error=None, backup_error=None, albums_backup=False):
+    def update(self, *, ready_error=None, backup_error=None):
         with patch.object(dev.fcntl, 'flock', side_effect=BlockingIOError), patch.object(dev, 'assert_route'), \
                 patch.object(dev, 'ready', side_effect=ready_error), \
                 patch('ops_backup.create_backup', return_value={'filename': 'verified-checkpoint'}, side_effect=backup_error), \
-                patch('ops_backup.verify_backup', return_value={'recovery_platform_test': {'state.json': 'verified'},
-                      'recovery_albums_development': {'state.json': 'verified'} if albums_backup else {}}):
+                patch('ops_backup.verify_backup', return_value={'recovery_platform_test': {'state.json': 'verified'}}):
             return dev.activate(self.runtime, self.source, self.old_source)
 
     def test_normal_update_uses_no_backup_and_preserves_existing_database(self):
@@ -801,27 +583,12 @@ with dev.test_operations_transition(r,revision):pass
         commands = [c.args[1] for c in self.runtime.execute.call_args_list]
         starts = [c for c in commands if 'up' in c]
         self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0][-4:], ['-d', '--no-build', '--no-deps', 'gateway'])
+        self.assertEqual(starts[0][-5:], ['-d', '--no-build', '--no-deps', 'gateway', 'worker'])
         self.assertFalse(any('down' in c or '--volumes' in c or 'run' in c for c in commands))
-
-    def test_registered_legacy_source_can_upgrade_to_explicit_apps_without_client_adapters(self):
-        self.app.pop('PLATFORM_APPS')
-        self.app.update(BIRTHDAY_AI_ENABLED='true', BIRTHDAY_AI_ONLY='true')
-        self.write_archive(explicit_apps=False)
-        self.save()
-        self.prepare_update()
-        self.app.pop('BIRTHDAY_AI_ENABLED')
-        self.app.pop('BIRTHDAY_AI_ONLY')
-        self.app['PLATFORM_APPS'] = 'birthday'
-        self.write_archive()
-        self.save()
-        result = self.update()
-        self.assertEqual(result['apps'], ['birthday'])
-        self.assertEqual(result['previous'], self.previous)
 
     def test_update_rejects_changed_credentials_before_build(self):
         self.prepare_update()
-        self.app['BIRTHDAY_ARK_API_KEY'] = 'changed-provider'
+        self.app['HEALTH_ARK_API_KEY'] = 'changed-provider'
         self.save()
         with self.assertRaisesRegex(OperationError, 'unrelated configuration'):
             self.update()
@@ -834,13 +601,13 @@ with dev.test_operations_transition(r,revision):pass
         self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), self.previous)
         rollback = next(c.args[1] for c in self.runtime.execute.call_args_list if c.args[0] == 'platform-test-update-rollback')
         self.assertIn(str(self.old_folder / 'compose.env'), rollback)
-        self.assertEqual(rollback[-4:], ['-d', '--no-build', '--no-deps', 'gateway'])
+        self.assertEqual(rollback[-5:], ['-d', '--no-build', '--no-deps', 'gateway', 'worker'])
 
     def test_health_admission_starts_and_registers_worker_without_changing_existing_database(self):
         self.prepare_update()
         self.enable_health()
         result = self.update()
-        self.assertEqual(result['apps'], ['health', 'birthday'])
+        self.assertEqual(result['apps'], ['health'])
         self.assertEqual(result['previous'], self.previous)
         commands = [c.args[1] for c in self.runtime.execute.call_args_list]
         start = next(c for c in commands if 'up' in c)
@@ -859,7 +626,7 @@ with dev.test_operations_transition(r,revision):pass
         self.app['TOS_ACCESS_KEY'] = 'test-access'
         self.save()
         result = self.activate()
-        self.assertEqual(result['apps'], ['health', 'birthday'])
+        self.assertEqual(result['apps'], ['health'])
         self.assertIn('platform-test-running-worker-status', [c.args[0] for c in self.runtime.execute.call_args_list])
 
     def test_worker_must_report_active_lifecycle_after_startup(self):
@@ -889,29 +656,72 @@ with dev.test_operations_transition(r,revision):pass
             self.app[key] = old
         self.assertFalse(any(c.args[0].startswith('platform-test-build') for c in self.runtime.execute.call_args_list))
 
-    def test_health_start_failure_stops_new_worker_and_restores_old_gateway(self):
+    def test_health_start_failure_restores_existing_gateway_and_worker(self):
         self.prepare_update()
         self.enable_health()
         with self.assertRaisesRegex(OperationError, 'not ready'):
             self.update(ready_error=[OperationError('not ready'), None])
         self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), self.previous)
         labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        self.assertLess(labels.index('platform-test-update-stop-added'), labels.index('platform-test-update-rollback'))
+        self.assertNotIn('platform-test-update-stop-added', labels)
+        self.assertIn('platform-test-rollback-check-worker', labels)
         self.assertIn('platform-test-rollback-check-gateway', labels)
 
-    def test_worker_cleanup_failure_still_restores_old_gateway_and_reports_failure(self):
-        self.prepare_update()
-        self.enable_health()
+    def test_admin_cleanup_failure_still_restores_old_gateway_and_reports_failure(self):
+        self.enable_journal(); self.enable_read_aloud(); self.prepare_update(); self.enable_admin()
         execute = self.runtime.execute.side_effect
-        def fail_worker_stop(label, command, **kwargs):
+        def fail_admin_stop(label, command, **kwargs):
             if label == 'platform-test-update-stop-added':
-                raise OperationError('worker stop failed')
+                raise OperationError('admin stop failed')
             return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = fail_worker_stop
-        with self.assertRaisesRegex(OperationError, 'worker stop failed'):
+        self.runtime.execute.side_effect = fail_admin_stop
+        with self.assertRaisesRegex(OperationError, 'admin stop failed'):
             self.update(ready_error=[OperationError('not ready'), None])
         self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), self.previous)
         self.assertIn('platform-test-rollback-check-gateway', [c.args[0] for c in self.runtime.execute.call_args_list])
+
+    def test_schema_retirement_preserves_complete_receipts_and_rejects_unknown_removals(self):
+        import platform_test_schema as schema
+        current, retired, added = '0001_current.sql', '0002_retired.sql', '0003_added.sql'
+        old, new = [current, retired], [current]
+        retired_hash = hashlib.sha256(retired.encode()).hexdigest()
+        with patch.object(schema, 'RETIRED_RECEIPTS', retired_hash):
+            self.assertEqual(schema.with_retained_receipts(old, old, new), (old, old))
+            self.assertEqual(schema.with_retained_receipts(new, new, new), (new, new))
+            self.assertEqual(schema.with_retained_receipts(old + [added], new, new + [added]),
+                             (old, old + [added]))
+            for unexpected in (new, old + ['extra.sql']):
+                with self.assertRaises(OperationError):
+                    schema.with_retained_receipts(unexpected, old, new)
+        with patch.object(schema, 'hashes', side_effect=[{current:'a', retired:'b'}, {current:'a'}]):
+            with self.assertRaisesRegex(OperationError, 'cannot be removed'):
+                schema.plan(self.folder, self.folder)
+
+    def test_previous_admin_scope_can_only_shrink_to_the_pinned_current_recipe(self):
+        self.enable_journal()
+        self.enable_read_aloud()
+        self.enable_admin()
+        overlay = self.folder / dev.admin.OVERLAY
+        previous = overlay.read_bytes().replace(b'ADMIN_APPS: health,journal',
+              b'ADMIN_APPS: health,journal,retired\n      RETIRED_APP_STORE_CONNECT_ENABLED: "false"')
+        self.app.update(PLATFORM_APPS='health,journal,retired', RETIRED_ALLOWED_APP_BUILDS='7')
+        overlay.write_bytes(previous)
+        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
+            entry = tarfile.TarInfo(dev.admin.OVERLAY)
+            entry.size = len(previous)
+            archive.addfile(entry, io.BytesIO(previous))
+        self.save()
+        with patch.object(dev.admin, 'PREVIOUS_OVERLAY_SHA256', hashlib.sha256(previous).hexdigest()):
+            with self.assertRaisesRegex(OperationError, 'new selections'):
+                self.activate()
+            self.prepare_update()
+            self.app['PLATFORM_APPS'] = 'health,journal'
+            self.enable_admin()
+            with self.assertRaisesRegex(OperationError, 'unrelated configuration'):
+                self.update()
+            del self.app['RETIRED_ALLOWED_APP_BUILDS']
+            self.save()
+            self.assertEqual(self.update()['apps'], ['health', 'journal'])
 
     def test_configuration_update_rejects_schema_changes(self):
         self.prepare_update()
@@ -924,7 +734,7 @@ with dev.test_operations_transition(r,revision):pass
         self.prepare_update()
         self.enable_journal()
         result = self.update()
-        self.assertEqual(result['apps'], ['health', 'journal', 'birthday'])
+        self.assertEqual(result['apps'], ['health', 'journal'])
         commands = [c.args[1] for c in self.runtime.execute.call_args_list]
         starts = [c for c in commands if 'up' in c]
         self.assertEqual(len(starts), 1)
@@ -958,21 +768,6 @@ with dev.test_operations_transition(r,revision):pass
                 'HostConfig': {'ReadonlyRootfs': True, 'PortBindings': {'8082/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18792'}]}},
                 'NetworkSettings': {'Networks': {dev.PROJECT + '_platform-test': {}}}}
 
-    def test_unified_admin_is_not_checked_as_an_albums_worker(self):
-        self.enable_read_aloud(); self.enable_admin(); self.prepare_update()
-        with patch.object(dev.albums, 'selected', return_value=True), patch.object(dev.albums, 'verify_gateway'):
-            dev.verify_running(self.runtime, self.folder, self.source, 'platform-test-update-check')
-            execute = self.runtime.execute.side_effect
-            def with_worker_secret(label, command, **kwargs):
-                body = execute(label, command, **kwargs)
-                if label == 'platform-test-update-check-worker':
-                    container = json.loads(body)[0]
-                    container['Config'].setdefault('Env', []).append('ALBUM_APP_STORE_CONNECT_ENABLED=false')
-                    return json.dumps([container]).encode()
-                return body
-            self.runtime.execute.side_effect = with_worker_secret
-            with self.assertRaisesRegex(OperationError, 'AI worker received Albums'):
-                dev.verify_running(self.runtime, self.folder, self.source, 'platform-test-update-check')
 
     def test_admin_update_uses_selected_private_inputs_and_keeps_existing_keys(self):
         self.enable_journal(); self.enable_read_aloud(); self.prepare_update(); self.enable_admin()
@@ -996,7 +791,7 @@ with dev.test_operations_transition(r,revision):pass
         result = self.update()
         self.assertEqual(result['previous']['source'], self.old_source)
         self.assertEqual(dev.admin.settings(self.old_folder)['ADMIN_APPS'], 'journal')
-        self.assertEqual(dev.admin.settings(self.folder)['ADMIN_APPS'], 'health,journal,birthday')
+        self.assertEqual(dev.admin.settings(self.folder)['ADMIN_APPS'], 'health,journal')
         with self.assertRaisesRegex(OperationError, 'narrow'):
             dev.admin.require_transition(self.folder, self.old_folder)
 
@@ -1051,7 +846,7 @@ with dev.test_operations_transition(r,revision):pass
                      lambda c: c['Mounts'][0].update(Source='/production/key.txt'),
                      lambda c: c['Mounts'].append({'Destination': '/journal-read-aloud'}),
                      lambda c: c['Config']['Env'].append('HEALTH_ARK_API_KEY=production'),
-                     lambda c: c['Config']['Env'].append('ALBUM_TOS_SECRET_KEY=production'),
+                     lambda c: c['Config']['Env'].append('HEALTH_TOS_SECRET_KEY=production'),
                      lambda c: c['Config']['Env'].append('JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE=/private.json'),
                      lambda c: c['Config']['Env'].append('ADMIN_ORIGIN=https://admin.tellyouwhat.cn'),
                      lambda c: c['Config']['Env'].append('ADMIN_WRITES_ENABLED=false'),
@@ -1079,7 +874,7 @@ with dev.test_operations_transition(r,revision):pass
 
     def test_read_aloud_configuration_rejects_arbitrary_files_and_excessive_allowances(self):
         self.enable_read_aloud()
-        for key, value in [('JOURNAL_TTS_API_KEY_FILE', '/album-secrets/private-key'),
+        for key, value in [('JOURNAL_TTS_API_KEY_FILE', '/other/private-key'),
                            ('JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE', '/tmp/identities.json'),
                            ('JOURNAL_TTS_ENABLED', 'yes'), ('JOURNAL_TTS_MONTHLY_CHARACTERS', '100001'),
                            ('JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS', '10001')]:
@@ -1155,7 +950,7 @@ with dev.test_operations_transition(r,revision):pass
         opener.open.side_effect = respond
         with patch.object(dev.urllib.request, 'build_opener', return_value=opener):
             dev.ready(self.folder)
-        self.assertEqual(seen, [dev.HOST, dev.HEALTH_HOST, dev.journal.HOST])
+        self.assertEqual(seen, [dev.HEALTH_HOST, dev.journal.HOST])
 
     def prepare_migration(self, names=('0065_journal_illustration_jobs.sql',)):
         self.prepare_update()
@@ -1291,21 +1086,10 @@ with dev.test_operations_transition(r,revision):pass
         with self.assertRaisesRegex(OperationError, 'unreviewed database schemas'):
             plan(self.old_folder, self.folder)
 
-    def test_album_attestation_registry_upgrade_requires_exact_reviewed_sql(self):
-        from platform_test_schema import plan
-        self.prepare_update()
-        name = '0079_platform_albums_app_attest.sql'
-        self.add_illustration_migration(name=name)
-        self.assertEqual(plan(self.old_folder, self.folder)[1], ['0001_example.sql', name])
-        self.write_archive()
-        self.add_illustration_migration(b"DELETE FROM apps WHERE app_id='health';", name=name)
-        with self.assertRaisesRegex(OperationError, 'unreviewed database schemas'):
-            plan(self.old_folder, self.folder)
-
     def test_main_consent_history_insertion_is_exact_and_does_not_admit_other_backfills(self):
         from platform_test_schema import plan
         self.prepare_update()
-        last = '0078_album_asset_deletion_ledger.sql'
+        last = '0084_journal_voice_organization_jobs.sql'
         name = '0066_privacy_consent_scopes.sql'
         self.add_illustration_migration(name=last)
         shutil.copyfile(self.folder / 'source.tar', self.old_folder / 'source.tar')
@@ -1336,21 +1120,6 @@ with dev.test_operations_transition(r,revision):pass
         from platform_test_schema import plan
         self.prepare_update()
         for name in READ_ALOUD_MIGRATIONS:
-            with self.subTest(name=name):
-                self.write_archive()
-                self.add_illustration_migration(name=name)
-                self.assertEqual(plan(self.old_folder, self.folder)[1], ['0001_example.sql', name])
-                self.write_archive()
-                self.add_illustration_migration(b'CREATE TABLE unreviewed (id INT);', name=name)
-                with self.assertRaisesRegex(OperationError, 'unreviewed database schemas'):
-                    plan(self.old_folder, self.folder)
-
-    def test_album_metadata_migrations_require_each_exact_reviewed_sql(self):
-        from platform_test_schema import plan
-        from platform_test_albums import SCHEMA_MIGRATIONS
-        self.prepare_update()
-        for path in SCHEMA_MIGRATIONS[2:]:
-            name = Path(path).name
             with self.subTest(name=name):
                 self.write_archive()
                 self.add_illustration_migration(name=name)
@@ -1416,7 +1185,7 @@ with dev.test_operations_transition(r,revision):pass
         self.enable_journal()
         self.set_topology(mounted=True)
         result = self.update()
-        self.assertEqual(result['apps'], ['health', 'journal', 'birthday'])
+        self.assertEqual(result['apps'], ['health', 'journal'])
         self.assertEqual(dev.image_services(self.folder), ('gateway', 'worker', 'migrate', 'maintenance'))
         labels = [c.args[0] for c in self.runtime.execute.call_args_list]
         self.assertLess(labels.index('recording-storage-prepare'), labels.index('platform-test-update-start'))
@@ -1466,458 +1235,15 @@ with dev.test_operations_transition(r,revision):pass
 
     def test_new_maintenance_topology_requires_test_media_cleanup_credentials(self):
         self.set_topology(mounted=True)
-        with self.assertRaisesRegex(OperationError, 'Health media configuration'):
+        self.app.pop('TOS_SECRET_KEY')
+        self.save()
+        with self.assertRaisesRegex(OperationError, 'Health test identity, media'):
             dev.selection(self.runtime, self.source)
-
-    def enable_albums(self):
-        self.enable_journal()
-        self.set_topology(mounted=True)
-        overlay = Path(__file__).with_name('testdata') / dev.albums.OVERLAY
-        (self.folder / dev.albums.OVERLAY).write_bytes(overlay.read_bytes())
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            item = tarfile.TarInfo(dev.albums.OVERLAY)
-            data = overlay.read_bytes(); item.size = len(data)
-            archive.addfile(item, io.BytesIO(data))
-        values = {**dev.albums.REGISTRY, 'ALBUM_COS_BUCKET': 'tellyouwhat-albums-1251995834',
-                  'ALBUM_COS_REGION': 'ap-guangzhou', 'ALBUM_APPLE_SIGN_IN_KEY_ID': '9H4R3FJ9D8',
-                  'ALBUM_APPLE_SIGN_IN_KEY_FILE': '/album-secrets/apple-sign-in.p8',
-                  'ALBUM_CREDENTIAL_KEY_FILE': '/album-secrets/credential-key.base64',
-                  'ALBUM_LOGIN_LIMIT_KEY_FILE': '/album-secrets/login-limit-key.base64'}
-        (self.folder / 'albums.env').write_text(''.join(k + '=' + v + '\n' for k, v in values.items()))
-        self.app.update(dev.albums.REGISTRY)
-        self.app['PLATFORM_APPS'] = 'health,journal,birthday,albums'
-        self.compose.update(PLATFORM_ALBUM_SOURCE='c' * 40, PLATFORM_ALBUM_ENV_FILE=str(self.folder / 'albums.env'),
-                            PLATFORM_ALBUM_MYSQL_PASSWORD='4' * 64, PLATFORM_ALBUM_REDIS_PASSWORD='5' * 64)
-        self.save()
-        approved = self.root / '.albums-development/releases' / ('c' * 40)
-        approved.mkdir(mode=0o700, parents=True)
-        for p in (approved.parent, approved.parent.parent):
-            p.chmod(0o700)
-        for name in dev.albums.ALBUM_FILES:
-            (approved / name).write_bytes(b'synthetic selected source')
-            (approved / name).chmod(0o600)
-        with tarfile.open(approved / 'source.tar', 'w') as archive:
-            item = tarfile.TarInfo('migrations/0001_example.sql'); item.size = 1
-            archive.addfile(item, io.BytesIO(b'x'))
-        (approved / 'runtime.env').write_bytes((self.folder / 'albums.env').read_bytes())
-        (approved / 'compose.env').write_text('ALBUM_TEST_SECRET_DIRECTORY=/opt/tellyouwhat/albums-development/secrets\n'
-            'ALBUM_TEST_MYSQL_USER=albums_development_test\nALBUM_TEST_NETWORK_CIDR=172.29.92.0/24\n'
-            'ALBUM_TEST_MYSQL_PASSWORD=' + '4' * 64 + '\nALBUM_TEST_REDIS_PASSWORD=' + '5' * 64 + '\n')
-        (approved / 'selection.json').write_text(json.dumps({'source': 'c' * 40, 'files': {
-            n: hashlib.sha256((approved / n).read_bytes()).hexdigest() for n in dev.albums.ALBUM_FILES if n != 'selection.json'}}))
-        for path, value in [(self.runtime.state / 'albums-development.json', {'source': 'c' * 40, 'release': str(approved)}),
-                            (self.runtime.state / 'artifact-owners/albums-test.json', {'current': {'source': 'c' * 40, 'paths': [str(approved)]}})]:
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(json.dumps(value)); path.chmod(0o600)
-        execute = self.runtime.execute.side_effect or self.execute
-        def with_albums(label, command, **kwargs):
-            if label == 'platform-test-album-schema':
-                return b'0001_example.sql\n'
-            if label.startswith('platform-test-albums-'):
-                return json.dumps([{'State': {'Running': True},
-                    'NetworkSettings': {'Networks': {dev.albums.NETWORK: {}}},
-                    'Config': {'Labels': {'com.docker.compose.project': dev.albums.PROJECT},
-                               'Image': 'tellyouwhat-albums-test-development-albumworker:' + 'c' * 40,
-                               'Env': ['MYSQL_DATABASE=albums_test', 'MYSQL_USER=albums_development_test',
-                                       'MYSQL_PASSWORD=' + '4' * 64, 'REDIS_PASSWORD=' + '5' * 64]}}]).encode()
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = with_albums
-
-    def test_albums_admission_requires_registered_resources_and_complete_backup_before_build(self):
-        self.set_topology(mounted=False)
-        self.prepare_update()
-        self.enable_albums()
-        dev.selection(self.runtime, self.source)
-        dev.albums.require_resources(self.runtime, self.folder)
-        with patch.object(dev.albums, 'verify_gateway'):
-            with self.assertRaisesRegex(OperationError, 'full authenticated development backup'):
-                self.update()
-        self.assertFalse(any(c.args[0].startswith('platform-test-build') for c in self.runtime.execute.call_args_list))
-        self.compose['PLATFORM_ALBUM_MYSQL_PASSWORD'] = '6' * 64
-        self.save()
-        with self.assertRaisesRegex(OperationError, 'existing store'):
-            self.update()
-        self.compose['PLATFORM_ALBUM_MYSQL_PASSWORD'] = '4' * 64
-        self.save()
-        with (self.folder / 'albums.env').open('a') as f:
-            f.write('ALBUM_SHARING_ENABLED=true\n')
-        self.save()
-        with self.assertRaisesRegex(OperationError, 'test recipient site, Sandbox and dedicated mounted keys'):
-            self.update()
-
-    def test_albums_credentials_cannot_escape_gateway_or_use_production_identity(self):
-        self.enable_albums()
-        for target, key, bad in [(self.app, 'ALBUM_COS_SECRET_KEY', 'private'),
-                                 (self.compose, 'PLATFORM_ALBUM_MYSQL_PASSWORD', '1' * 64),
-                                 (self.app, 'ALBUM_APPLE_BUNDLE_ID', 'cn.tellyouwhat.albums')]:
-            original = target.get(key)
-            target[key] = bad
-            self.save()
-            with self.subTest(key=key), self.assertRaises(OperationError):
-                dev.selection(self.runtime, self.source)
-            if original is None:
-                target.pop(key)
-            else:
-                target[key] = original
-        self.save()
-        with (self.folder / 'albums.env').open('a') as f:
-            f.write('DATABASE_DSN=wrong-database\n')
-        self.save()
-        with self.assertRaises(OperationError):
-            dev.selection(self.runtime, self.source)
-
-    def test_all_four_hosts_are_checked_using_their_actual_readiness_contract(self):
-        self.enable_albums()
-        seen = []
-        def respond(request, **kwargs):
-            host = request.get_header('Host'); seen.append(host)
-            result = io.BytesIO(b'{"code":"ok"}' if host == dev.albums.HOST else b'{"status":"ready"}')
-            result.status = 200
-            return result
-        opener = Mock(); opener.open.side_effect = respond
-        with patch.object(dev.urllib.request, 'build_opener', return_value=opener):
-            dev.ready(self.folder)
-        self.assertEqual(seen, [dev.HOST, dev.HEALTH_HOST, dev.journal.HOST, dev.albums.HOST])
-        self.assertIn(str(self.folder / dev.albums.OVERLAY), dev.compose(self.folder, 'config', '--quiet'))
-
-    def test_albums_admission_reuses_data_services_and_registers_shared_gateway(self):
-        self.enable_journal()
-        self.set_topology(mounted=True)
-        self.prepare_update()
-        self.enable_albums()
-        with patch.object(dev.albums, 'verify_gateway') as verify:
-            result = self.update(albums_backup=True)
-        verify.assert_called_once()
-        self.assertEqual(result['apps'], ['health', 'journal', 'birthday', 'albums'])
-        self.assertEqual(result['previous']['source'], self.old_source)
-        commands = [c.args[1] for c in self.runtime.execute.call_args_list]
-        starts = [c for c in commands if 'up' in c]
-        self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0][-2:], ['gateway', 'worker'])
-        self.assertIn(str(self.folder / dev.albums.OVERLAY), starts[0])
-        self.assertFalse(any('down' in c or '--volumes' in c or 'albumworker' in c or 'albumgateway' in c for c in commands))
-
-    def test_failed_albums_admission_restores_previous_gateway_without_touching_album_data(self):
-        self.enable_journal()
-        self.set_topology(mounted=True)
-        self.prepare_update()
-        self.enable_albums()
-        with self.assertRaisesRegex(OperationError, 'not ready'):
-            self.update(albums_backup=True, ready_error=[OperationError('not ready'), None])
-        self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), self.previous)
-        rollback = next(c.args[1] for c in self.runtime.execute.call_args_list if c.args[0] == 'platform-test-update-rollback')
-        self.assertIn(str(self.old_folder / 'compose.env'), rollback)
-        self.assertNotIn(str(self.folder / dev.albums.OVERLAY), rollback)
-
-    def prepare_album_product_migration(self):
-        name = '0073_album_development_subscription_products.sql'
-        self.enable_journal()
-        self.set_topology(mounted=True)
-        self.prepare_migration((name,))
-        self.enable_albums()
-        self.album_migrated = False
-        execute = self.runtime.execute.side_effect
-        def migrate(label, command, **kwargs):
-            if label == 'platform-test-update-album-migrate':
-                self.album_migrated = True
-            if label == 'platform-test-album-schema':
-                return ('0001_example.sql\n' + (name + '\n' if self.album_migrated else '')).encode()
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = migrate
-
-    def test_album_product_migration_is_backed_up_scoped_and_retained_on_rollback(self):
-        self.prepare_album_product_migration()
-        with patch.object(dev.albums, 'verify_gateway'):
-            with self.assertRaisesRegex(OperationError, 'not ready'):
-                self.update(albums_backup=True, ready_error=[OperationError('not ready'), None])
-        state = json.loads((self.runtime.state / 'platform-test.json').read_text())
-        self.assertEqual(state['source'], self.old_source)
-        self.assertEqual(state['album_migrations'], 2)
-        self.assertEqual(state['album_latest_migration'], '0073_album_development_subscription_products.sql')
-        labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        self.assertLess(labels.index('platform-test-update-migrate'), labels.index('platform-test-update-album-migrate'))
-        self.assertLess(labels.index('platform-test-update-album-migrate'), labels.index('platform-test-update-start'))
-        job = next(c.args[1] for c in self.runtime.execute.call_args_list if c.args[0] == 'platform-test-update-album-migrate')
-        self.assertEqual(job[-4:], ['run', '--rm', '--no-deps', 'album-migrate'])
-        execute = self.runtime.execute.side_effect
-        def retry(label, command, **kwargs):
-            if label == 'platform-test-update-schema':
-                return b'2\t0073_album_development_subscription_products.sql\n'
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = retry
-        self.runtime.execute.reset_mock()
-        with patch.object(dev.albums, 'verify_gateway'):
-            self.update(albums_backup=True)
-        self.assertFalse(any(c.args[0] in ('platform-test-update-migrate', 'platform-test-update-album-migrate')
-                             for c in self.runtime.execute.call_args_list))
-
-    def enable_album_media(self):
-        self.prepare_update()
-        self.enable_albums()
-        with (self.folder / 'albums.env').open('a') as output:
-            values = {'ALBUM_COS_ARCHIVE_SECRET_ID': 'test-archive', 'ALBUM_COS_ARCHIVE_SECRET_KEY': 'test-archive-key',
-                      'ALBUM_COS_UPLOAD_SECRET_ID': 'test-upload', 'ALBUM_COS_UPLOAD_SECRET_KEY': 'test-upload-key',
-                      'ALBUM_MAX_ORIGINAL_BYTES': '1000000000', 'ALBUM_MAX_DERIVED_BYTES': '100000000',
-                      'ALBUM_CI_VIDEO_QUEUE_ID': dev.albums.WORKER_VALUES['ALBUM_CI_VIDEO_QUEUE_ID']}
-            output.write(''.join(k + '=' + v + '\n' for k,v in values.items()))
-        # Existing admission credentials are pinned by the original resource selection.
-        original = self.root / '.albums-development/releases' / ('c' * 40)
-        (original / 'runtime.env').write_bytes((self.folder / 'albums.env').read_bytes())
-        record = json.loads((original / 'selection.json').read_text())
-        record['files']['runtime.env'] = hashlib.sha256((original / 'runtime.env').read_bytes()).hexdigest()
-        (original / 'selection.json').write_text(json.dumps(record))
-        self.save()
-        for name in dev.selection_files(self.folder):
-            shutil.copy2(self.folder / name, self.old_folder / name)
-        old_compose = {**self.compose, 'PLATFORM_TEST_IMAGE_TAG': self.old_source,
-            'PLATFORM_TEST_ENV_FILE': str(self.old_folder / 'runtime.env'),
-            'PLATFORM_ALBUM_ENV_FILE': str(self.old_folder / 'albums.env')}
-        (self.old_folder / 'compose.env').write_text(''.join(k + '=' + v + '\n' for k,v in old_compose.items()))
-        (self.old_folder / 'selection.json').write_text(json.dumps({'source': self.old_source, 'files': {
-            name: hashlib.sha256((self.old_folder / name).read_bytes()).hexdigest() for name in dev.selection_files(self.old_folder)}}))
-        recipe = (Path(__file__).with_name('testdata') / dev.albums.WORKER_COMPOSE).read_bytes()
-        (self.folder / dev.albums.WORKER_COMPOSE).write_bytes(recipe)
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            item = tarfile.TarInfo(dev.albums.WORKER_COMPOSE); item.size = len(recipe)
-            archive.addfile(item, io.BytesIO(recipe))
-        settings = dev.albums.worker_values(dev.read_environment(self.folder / 'albums.env'))
-        (self.folder / 'album-worker.env').write_text(''.join(k + '=' + v + '\n' for k,v in settings.items()))
-        self.compose['PLATFORM_ALBUM_WORKER_ENV_FILE'] = str(self.folder / 'album-worker.env')
-        self.save()
-        execute = self.runtime.execute.side_effect
-        self.runtime.execute.side_effect = lambda label, command, **kw: (b'[{"State":{"Running":false,"ExitCode":0}}]'
-            if label == 'platform-test-album-worker-stopped' else execute(label, command, **kw))
-
-    def prepare_photo_writer_migration(self):
-        self.enable_album_media()
-        # The running worker already uses the shared, scoped media recipe.
-        for name in (dev.albums.WORKER_COMPOSE, 'album-worker.env'):
-            shutil.copyfile(self.folder / name, self.old_folder / name)
-        with tarfile.open(self.old_folder / 'source.tar', 'a') as archive:
-            data = (self.old_folder / dev.albums.WORKER_COMPOSE).read_bytes()
-            entry = tarfile.TarInfo(dev.albums.WORKER_COMPOSE); entry.size = len(data)
-            archive.addfile(entry, io.BytesIO(data))
-        old_compose = dev.read_environment(self.old_folder / 'compose.env')
-        old_compose['PLATFORM_ALBUM_WORKER_ENV_FILE'] = str(self.old_folder / 'album-worker.env')
-        (self.old_folder / 'compose.env').write_text(''.join(k + '=' + v + '\n' for k,v in old_compose.items()))
-        old_files = {name: hashlib.sha256((self.old_folder / name).read_bytes()).hexdigest()
-                     for name in dev.selection_files(self.old_folder)}
-        (self.old_folder / 'selection.json').write_text(json.dumps({'source': self.old_source, 'files': old_files}))
-        for p in self.old_folder.iterdir(): p.chmod(0o600)
-        self.previous['files'] = old_files
-        dev.atomic_json(self.runtime.state / 'platform-test.json', self.previous)
-        names = [Path(name).name for name in dev.albums.SCHEMA_MIGRATIONS]
-        for name in names: self.add_illustration_migration(name=name)
-        self.photo_shared_migrated = self.photo_album_migrated = False
-        self.photo_failure = None
-        execute = self.runtime.execute.side_effect
-        def migration(label, command, **kwargs):
-            if label == self.photo_failure:
-                self.photo_failure = None
-                raise OperationError('controlled photo transition failure')
-            if label.startswith('platform-test-photo-transition-'):
-                service = label.removeprefix('platform-test-photo-transition-')
-                project = dev.albums.PROJECT if service == 'albumworker' else dev.PROJECT
-                self.assertEqual(command, ['docker', 'inspect', project + '-' + service + '-1'])
-                return json.dumps([{'Config': {'Image': dev.PROJECT + '-' + service + ':' + self.old_source,
-                    'Labels': {'com.docker.compose.project': project}}}]).encode()
-            if label == 'platform-test-album-worker-stop':
-                state = json.loads((self.runtime.state / 'platform-test.json').read_text())
-                if not self.photo_shared_migrated:
-                    self.assertEqual(state['album_worker_transition']['source'], self.source)
-            if label == 'platform-test-update-migrate': self.photo_shared_migrated = True
-            if label == 'platform-test-update-album-migrate': self.photo_album_migrated = True
-            if label == 'platform-test-update-schema':
-                return ((str(1 + len(names)) + '\t' + names[-1] if self.photo_shared_migrated
-                         else '1\t0001_example.sql') + '\n').encode()
-            if label in ('platform-test-migration-names', 'platform-test-album-schema'):
-                done = self.photo_shared_migrated if label.endswith('names') else self.photo_album_migrated
-                return ('0001_example.sql\n' + (''.join(name + '\n' for name in names) if done else '')).encode()
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = migration
-
-    def photo_update(self):
-        with patch.object(dev.albums, 'verify_gateway'), patch.object(dev.albums, 'verify_worker'):
-            return self.update(albums_backup=True)
-
-    def test_photo_migrations_wait_for_old_writer_exit_before_either_database(self):
-        self.prepare_photo_writer_migration()
-        result = self.photo_update()
-        labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        stopped = labels.index('platform-test-album-worker-stopped')
-        self.assertLess(labels.index('platform-test-build-albumworker'), stopped)
-        for name in ('migrate', 'album-migrate'):
-            self.assertLess(stopped, labels.index('platform-test-update-' + name))
-        self.assertNotIn('album_worker_transition', result)
-        self.assertNotIn('album_worker_transition', result['previous'])
-
-    def test_photo_migration_failure_restores_old_worker_and_keeps_forward_schema(self):
-        self.prepare_photo_writer_migration()
-        self.photo_failure = 'platform-test-update-album-migrate'
-        with self.assertRaisesRegex(OperationError, 'controlled photo transition failure'):
-            self.photo_update()
-        state = json.loads((self.runtime.state / 'platform-test.json').read_text())
-        self.assertEqual(state['source'], self.old_source)
-        self.assertEqual(state['latest_migration'], Path(dev.albums.SCHEMA_MIGRATIONS[-1]).name)
-        self.assertNotIn('album_worker_transition', state)
-        commands = [c.args[1] for c in self.runtime.execute.call_args_list]
-        self.assertFalse(any('down' in c or '--volumes' in c or 'mysql' in c and 'up' in c for c in commands))
-
-    def test_photo_drain_failure_does_not_start_any_migration(self):
-        self.prepare_photo_writer_migration()
-        self.photo_failure = 'platform-test-album-worker-stop'
-        with self.assertRaisesRegex(OperationError, 'controlled photo transition failure'):
-            self.photo_update()
-        self.assertFalse(self.photo_shared_migrated or self.photo_album_migrated)
-        self.assertNotIn('album_worker_transition', json.loads((self.runtime.state / 'platform-test.json').read_text()))
-
-    def test_photo_failed_recovery_retains_checkpoint_and_resumes_forward_schema(self):
-        self.prepare_photo_writer_migration()
-        self.photo_failure = 'platform-test-update-album-migrate'
-        with patch.object(dev, 'rollback_update', side_effect=OperationError('recovery unavailable')):
-            with self.assertRaisesRegex(OperationError, 'recovery unavailable'):
-                self.photo_update()
-        path = self.runtime.state / 'platform-test.json'
-        state = json.loads(path.read_text())
-        self.assertIn('album_worker_transition', state)
-        self.assertEqual(state['latest_migration'], Path(dev.albums.SCHEMA_MIGRATIONS[-1]).name)
-        self.runtime.execute.reset_mock()
-        self.photo_update()
-        self.assertNotIn('album_worker_transition', json.loads(path.read_text()))
-        labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        self.assertLess(labels.index('platform-test-update-rollback'), labels.index('platform-test-update-album-migrate'))
-        self.assertNotIn('platform-test-update-migrate', labels)
-
-    @unittest.skipUnless(hasattr(os, 'fork'), 'POSIX process kill required')
-    def test_photo_writer_sigkill_is_recovered_before_new_backup_or_migration(self):
-        self.prepare_photo_writer_migration()
-        execute = self.runtime.execute.side_effect
-        pid = os.fork()
-        if pid == 0:
-            def killed(label, command, **kwargs):
-                if label == 'platform-test-update-migrate': os.kill(os.getpid(), signal.SIGKILL)
-                return execute(label, command, **kwargs)
-            self.runtime.execute.side_effect = killed
-            try: self.photo_update()
-            finally: os._exit(93)
-        _, status = os.waitpid(pid, 0)
-        self.assertTrue(os.WIFSIGNALED(status))
-        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
-        self.assertIn('album_worker_transition', json.loads((self.runtime.state / 'platform-test.json').read_text()))
-        self.runtime.execute.reset_mock()
-        self.photo_update()
-        labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        self.assertLess(labels.index('platform-test-update-rollback'), labels.index('platform-test-update-schema'))
-        self.assertLess(labels.index('platform-test-update-rollback'), labels.index('platform-test-update-migrate'))
-
-    def test_photo_recovery_rejects_changed_target_without_stopping_processes(self):
-        self.prepare_photo_writer_migration()
-        state = {**self.previous, 'album_worker_transition': {'source': 'f' * 40, 'files': {}}}
-        dev.atomic_json(self.runtime.state / 'platform-test.json', state)
-        with self.assertRaisesRegex(OperationError, 'does not match the interrupted'):
-            self.photo_update()
-        self.assertFalse(any('stop' in c.args[1] or 'up' in c.args[1] for c in self.runtime.execute.call_args_list))
-        self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), state)
-
-    def test_photo_recovery_rejects_foreign_worker_and_retains_checkpoint(self):
-        self.prepare_photo_writer_migration()
-        record = json.loads((self.folder / 'selection.json').read_text())
-        state = {**self.previous, 'album_worker_transition': {'source': self.source, 'files': record['files']}}
-        dev.atomic_json(self.runtime.state / 'platform-test.json', state)
-        execute = self.runtime.execute.side_effect
-        self.runtime.execute.side_effect = lambda label, command, **kw: (b'[{"Config":{"Image":"foreign"}}]'
-            if label == 'platform-test-photo-transition-albumworker' else execute(label, command, **kw))
-        with self.assertRaisesRegex(OperationError, 'unrelated process'):
-            self.photo_update()
-        self.assertFalse(any('stop' in c.args[1] or 'up' in c.args[1] for c in self.runtime.execute.call_args_list))
-        self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text()), state)
-
-    def test_media_activation_requires_backup_and_registers_matched_image(self):
-        self.enable_album_media()
-        self.assertIn('albumworker', dev.image_services(self.folder))
-        with patch.object(dev.albums, 'verify_gateway'):
-            with self.assertRaisesRegex(OperationError, 'full authenticated development backup'):
-                self.update()
-        self.assertFalse(any(c.args[0] == 'platform-test-album-worker-stop' for c in self.runtime.execute.call_args_list))
-        with patch.object(dev.albums, 'verify_gateway'), patch.object(dev.albums, 'verify_worker'):
-            result = self.update(albums_backup=True)
-        self.assertEqual(result['source'], self.source)
-        self.assertIn('album-worker.env', result['files'])
-        labels = [c.args[0] for c in self.runtime.execute.call_args_list]
-        self.assertLess(labels.index('platform-test-build-albumworker'), labels.index('platform-test-album-worker-stop'))
-        self.assertLess(labels.index('platform-test-album-worker-start'), labels.index('platform-test-update-start'))
-
-    def test_media_startup_failure_restores_only_existing_worker_and_shared_api(self):
-        self.enable_album_media()
-        with patch.object(dev.albums, 'verify_gateway'), patch.object(dev.albums, 'verify_worker', side_effect=OperationError('media startup failed')):
-            with self.assertRaisesRegex(OperationError, 'media startup failed'):
-                self.update(albums_backup=True)
-        commands = [c.args[1] for c in self.runtime.execute.call_args_list if c.args[0] == 'platform-test-album-worker-start']
-        self.assertEqual(len(commands), 2)
-        self.assertIn(str(self.folder / dev.albums.WORKER_COMPOSE), commands[0])
-        self.assertTrue(any('compose.albums-test.yaml' in value for value in commands[1]))
-        self.assertEqual(commands[1][-1], 'albumworker')
-        self.assertNotIn('albumgateway', commands[1])
-        self.assertEqual(json.loads((self.runtime.state / 'platform-test.json').read_text())['source'], self.old_source)
-
-    def test_album_and_platform_receipts_recover_interruption_before_state_write(self):
-        self.prepare_album_product_migration()
-        self.migrated = self.album_migrated = True
-        execute = self.runtime.execute.side_effect
-        def committed(label, command, **kwargs):
-            if label == 'platform-test-update-schema':
-                return b'2\t0073_album_development_subscription_products.sql\n'
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = committed
-        with patch.object(dev.albums, 'verify_gateway'):
-            result = self.update(albums_backup=True)
-        self.assertEqual(result['migrations'], 2)
-        self.assertEqual(result['album_migrations'], 2)
-        self.assertFalse(any(c.args[0] in ('platform-test-update-migrate', 'platform-test-update-album-migrate')
-                             for c in self.runtime.execute.call_args_list))
-
-    def test_previous_album_overlay_remains_readable_but_cannot_run_new_job(self):
-        self.enable_albums()
-        body = (Path(__file__).parent / 'testdata/previous-platform-albums-test.yaml').read_bytes()
-        self.assertEqual(hashlib.sha256(body).hexdigest(), dev.albums.ROLLBACK_OVERLAY_SHA256)
-        (self.folder / dev.albums.OVERLAY).write_bytes(body)
-        with tarfile.open(self.folder / 'source.tar') as archive:
-            entries = [(m.name, archive.extractfile(m).read()) for m in archive.getmembers()]
-        with tarfile.open(self.folder / 'source.tar', 'w') as archive:
-            for name, data in entries:
-                if name == dev.albums.OVERLAY: data = body
-                entry = tarfile.TarInfo(name); entry.size = len(data)
-                archive.addfile(entry, io.BytesIO(data))
-        self.save()
-        dev.selection(self.runtime, self.source)
-
-    def test_album_product_migration_never_runs_without_both_recovery_selections(self):
-        self.prepare_album_product_migration()
-        with self.assertRaisesRegex(OperationError, 'full authenticated development backup'):
-            self.update()
-        self.assertFalse(any(c.args[0].startswith('platform-test-build') or 'migrate' in c.args[0]
-                             for c in self.runtime.execute.call_args_list))
-
-    def test_album_migration_failure_keeps_original_api_and_does_not_restore_data(self):
-        self.prepare_album_product_migration()
-        execute = self.runtime.execute.side_effect
-        def fail(label, command, **kwargs):
-            if label == 'platform-test-update-album-migrate':
-                raise OperationError('scoped migration failed')
-            return execute(label, command, **kwargs)
-        self.runtime.execute.side_effect = fail
-        with self.assertRaisesRegex(OperationError, 'scoped migration failed'):
-            self.update(albums_backup=True)
-        state = json.loads((self.runtime.state / 'platform-test.json').read_text())
-        self.assertEqual(state['source'], self.old_source)
-        self.assertEqual(state['migrations'], 2)
-        self.assertFalse(any('up' in c.args[1] or 'down' in c.args[1] or '--volumes' in c.args[1]
-                             for c in self.runtime.execute.call_args_list))
 
     def test_admission_requires_matched_scheduled_backup_and_maintenance_before_any_mutation(self):
         self.enable_journal()
         scripts = self.root / 'deploy/tencent'
-        for name in ('operations.py', 'platform_test_artifacts.py', 'platform_test_maintenance.py', 'platform_test_albums.py'):
+        for name in ('operations.py', 'platform_test_artifacts.py', 'platform_test_maintenance.py', 'platform_test_journal.py'):
             path = scripts / name
             expected = path.read_bytes()
             path.write_bytes(b'old operations version')

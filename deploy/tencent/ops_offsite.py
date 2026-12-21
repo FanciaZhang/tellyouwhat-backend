@@ -65,8 +65,8 @@ def create_recovery_bundle(runtime, filename, *, scope='host'):
             copy_runtime(source, target)
             env = target / ".env.production"
             values = read_environment(env)
-            from ops_albums import require_configuration
-            require_configuration(runtime, source, values)
+            from ops_common import require_supported_apps
+            require_supported_apps(values)
             # The decryption key is preserved separately from its encrypted backup.
             env.write_text("\n".join(line for line in env.read_text().splitlines() if not line.lstrip().startswith("BACKUP_ENCRYPTION_KEY=")) + "\n")
             external = values.get("ARK_MANAGEMENT_CREDENTIAL_HOST_FILE")
@@ -84,15 +84,12 @@ def create_recovery_bundle(runtime, filename, *, scope='host'):
         for path in (runtime.root / "deploy/tencent").glob("*"):
             if path.is_file() and not path.is_symlink() and path.suffix in (".py", ".sh") and not path.name.endswith("_test.py"):
                 shutil.copy2(path, scripts / path.name)
-        from albums_artifacts import backup_configuration as backup_albums
-        albums_production = backup_albums(runtime, bundle / 'albums-production', 'production')
-        test_routing, apple_delivery, albums_development, platform_test, journal_development = {}, {}, {}, {}, {}
+        test_routing, apple_delivery, platform_test, journal_development = {}, {}, {}, {}
         if scope == 'host':
             from test_routes import backup_configuration
             test_routing = backup_configuration(runtime, bundle / 'test-routing')
             from apple_delivery_artifacts import backup_configuration as backup_apple_delivery
             apple_delivery = backup_apple_delivery(runtime, bundle / 'apple-delivery')
-            albums_development = backup_albums(runtime, bundle / 'albums-development', 'development')
             from platform_test_artifacts import backup_configuration as backup_platform_test
             platform_test = backup_platform_test(runtime, bundle / 'platform-test')
             from journal_development_artifacts import backup_configuration as backup_journal_development
@@ -105,8 +102,7 @@ def create_recovery_bundle(runtime, filename, *, scope='host'):
         os.replace(encrypted, destination)
     return {"recovery_filename": destination.name, "recovery_sha256": file_digest(destination),
             "recovery_images": images, "recovery_test_routing": test_routing,
-            "recovery_apple_delivery": apple_delivery, "recovery_albums_development": albums_development,
-            "recovery_albums_production": albums_production,
+            "recovery_apple_delivery": apple_delivery,
             "recovery_platform_test": platform_test, "recovery_journal_development": journal_development}
 
 
@@ -162,21 +158,13 @@ def download(runtime, filename, directory):
     return source
 
 
-def verify_recovery_bundle(runtime, source, manifest, *, albums_checkpoints=None, verify_checkpoint_source=False):
+def verify_recovery_bundle(runtime, source, manifest):
     from ops_backup import crypt
     from release import KEY_FILES
-    if albums_checkpoints is None:
-        albums_checkpoints = {}
-    if verify_checkpoint_source and not albums_checkpoints:
-        raise OperationError('source verification requires an independent Albums checkpoint')
-    if (not isinstance(albums_checkpoints, dict)
-            or any(environment not in ('development', 'production')
-                   or not manifest.get('recovery_albums_' + environment)
-                   or not isinstance(selection, (tuple, list)) or len(selection) != 2
-                   or not isinstance(selection[0], (str, Path)) or not str(selection[0])
-                   or not isinstance(selection[1], str) or not re.fullmatch('[a-f0-9]{64}', selection[1])
-                   for environment, selection in albums_checkpoints.items())):
-        raise OperationError('independent Albums checkpoints must match the recovered environments and pinned digests')
+    supported = {'recovery_scope', 'recovery_filename', 'recovery_sha256', 'recovery_images', 'recovery_test_routing',
+                 'recovery_apple_delivery', 'recovery_platform_test', 'recovery_journal_development'}
+    if any(key.startswith('recovery_') and key not in supported and value for key, value in manifest.items()):
+        raise OperationError('use the matching archived tools to verify additional recovery components')
     encrypted = Path(source).parent / manifest["recovery_filename"]
     with tempfile.TemporaryDirectory(prefix="recovery-check-", dir=runtime.state) as directory:
         archive_path = Path(directory) / "recovery.tar.gz"
@@ -195,14 +183,7 @@ def verify_recovery_bundle(runtime, source, manifest, *, albums_checkpoints=None
             if apple_delivery:
                 from apple_delivery_artifacts import verify_recovery
                 verify_recovery(archive, apple_delivery)
-            from albums_artifacts import verify_recovery as verify_albums
-            for environment in ('development', 'production'):
-                if manifest.get('recovery_albums_' + environment):
-                    verify_albums(archive, manifest['recovery_albums_' + environment], environment)
             if manifest.get('recovery_platform_test'):
-                if ('current/albums.env' in manifest['recovery_platform_test']
-                        and not manifest.get('recovery_albums_development')):
-                    raise OperationError('shared test Albums recovery is missing its independent data and keys')
                 from platform_test_artifacts import verify_recovery as verify_platform_test
                 verify_platform_test(archive, manifest['recovery_platform_test'])
             if manifest.get('recovery_journal_development'):
@@ -245,31 +226,9 @@ def verify_recovery_bundle(runtime, source, manifest, *, albums_checkpoints=None
                         raise OperationError('recording recovery mount configuration is missing') from error
                     if not overlay.isfile():
                         raise OperationError('recording recovery mount configuration is invalid')
-                from ops_albums import selected as albums_selected, OVERLAY as albums_overlay
-                values = read_environment(recovered_env)
-                if albums_selected(values):
-                    if not manifest.get('recovery_albums_production'):
-                        raise OperationError('shared Albums API recovery requires its full production checkpoint')
-                    for name in ('albums.env', albums_overlay):
-                        try:
-                            item = archive.getmember(prefix + name)
-                        except KeyError as error:
-                            raise OperationError('shared Albums API recovery configuration is missing') from error
-                        if not item.isfile() or not 0 < item.size <= 32768:
-                            raise OperationError('shared Albums API recovery configuration is invalid')
-                    state = json.loads(archive.extractfile('recovery/albums-production/state.json').read())
-                    if values.get('ALBUM_RESOURCE_SOURCE') != state.get('source'):
-                        raise OperationError('shared Albums API recovery differs from its data selection')
+                from ops_common import require_supported_apps
+                require_supported_apps(read_environment(recovered_env))
                 for name in ["compose.production.yaml", *["secrets/" + key for key in KEY_FILES]]:
                     if not archive.getmember(prefix + name).isfile():
                         raise OperationError("configuration recovery signing or Compose files are incomplete")
-            for environment in ('development', 'production'):
-                checkpoint = manifest.get('recovery_albums_' + environment)
-                if checkpoint:
-                    from albums_artifacts import verify_runtime_recovery as restore_albums
-                    independent = albums_checkpoints.get(environment)
-                    restore_albums(runtime, archive, checkpoint, environment=environment,
-                                   image=manifest['image'], backup_filename=manifest['filename'],
-                                   independent_checkpoint=independent,
-                                   verify_checkpoint_source=verify_checkpoint_source and independent is not None)
     return True

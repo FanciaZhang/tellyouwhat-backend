@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tellyouwhat/backend/internal/attestation"
-	"github.com/tellyouwhat/backend/internal/birthday"
 	"github.com/tellyouwhat/backend/internal/capability"
 	"github.com/tellyouwhat/backend/internal/contracts"
 	"github.com/tellyouwhat/backend/internal/entitlement"
@@ -147,7 +146,6 @@ type Dependencies struct {
 	JournalRecordingStorage    *voice.RecordingJobStore
 	JournalVoiceOrganizations  *voice.OrganizationService
 	JournalIllustrations       *illustration.Service
-	BirthdayAssistant          birthday.Assistant
 	Operations                 platformops.Reader
 	ExecutionPolicies          PolicyResolver
 	PromptConfig               *promptconfig.Cache
@@ -198,7 +196,6 @@ type Server struct {
 	journalRecordingStorage    *voice.RecordingJobStore
 	journalVoiceOrganizations  *voice.OrganizationService
 	journalIllustrations       *illustration.Service
-	birthdayAssistant          birthday.Assistant
 	operations                 platformops.Reader
 	executionPolicies          PolicyResolver
 	promptConfig               *promptconfig.Cache
@@ -276,7 +273,6 @@ func New(dependencies Dependencies) *Server {
 		journalRecordings:         dependencies.JournalRecordings,
 		journalRecordingStorage:   dependencies.JournalRecordingStorage,
 		journalVoiceOrganizations: dependencies.JournalVoiceOrganizations,
-		birthdayAssistant:         dependencies.BirthdayAssistant,
 		operations:                dependencies.Operations,
 		executionPolicies:         dependencies.ExecutionPolicies,
 		promptConfig:              dependencies.PromptConfig,

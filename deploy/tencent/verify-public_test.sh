@@ -27,14 +27,8 @@ case "$PUBLIC_TEST_RESULT" in
   redirect) printf '302'; exit ;;
   unavailable) exit 22 ;;
   wrong-body) printf '{"status":"ok"}' > "$response_file"; printf '200'; exit ;;
-  birthday-unavailable) [[ "$url" != https://api.birthday.example/* ]] || exit 22 ;;
-  albums-unavailable) [[ "$url" != https://api.albums.example/* ]] || exit 22 ;;
 esac
-if [[ "$url" == https://api.albums.example/* ]]; then
-  printf '{"code":"ok"}' > "$response_file"
-else
-  printf '{"status":"ready"}' > "$response_file"
-fi
+printf '{"status":"ready"}' > "$response_file"
 printf '200'
 CURL
 chmod +x "$test_dir/bin/curl"
@@ -42,8 +36,6 @@ chmod +x "$test_dir/bin/curl"
 targets='[{"domain":"api.health.example","field":"status","value":"ready"},
 {"domain":"api.journal.example","field":"status","value":"ready"},
 {"domain":"admin.example","field":"status","value":"ready"}]'
-all_targets=$(jq -c '. + [{"domain":"api.birthday.example","field":"status","value":"ready"},
-{"domain":"api.albums.example","field":"code","value":"ok"}]' <<< "$targets")
 
 run_verification() {
   : > "$test_dir/requests"
@@ -54,14 +46,12 @@ run_verification() {
 
 run_verification ready "$targets"
 [[ $(wc -l < "$test_dir/requests") -eq 3 ]]
-run_verification ready "$all_targets"
-[[ $(wc -l < "$test_dir/requests") -eq 5 ]]
-for failure in certificate-error redirect unavailable wrong-body birthday-unavailable albums-unavailable; do
-  if run_verification "$failure" "$all_targets" > "$test_dir/output" 2>&1; then
+for failure in certificate-error redirect unavailable wrong-body; do
+  if run_verification "$failure" "$targets" > "$test_dir/output" 2>&1; then
     printf 'Public verification accepted failure: %s\n' "$failure" >&2
     exit 1
   fi
-  [[ $(wc -l < "$test_dir/requests") -eq 5 ]]
+  [[ $(wc -l < "$test_dir/requests") -eq 3 ]]
 done
 for invalid in '' '[]' '{}' 'null' '[1]' '[{}]' \
   "$(jq -c '. + [.[0]]' <<< "$targets")" \

@@ -1,10 +1,10 @@
 # Tellyouwhat HTTP contracts
 
 `PlatformAPI/openapi.yaml` is the canonical contract for capabilities shared
-by every App. `HealthAPI/app.openapi.yaml`, `JournalAPI/app.openapi.yaml` and `BirthdayAPI/app.openapi.yaml`
+by every App. `HealthAPI/app.openapi.yaml` and `JournalAPI/app.openapi.yaml`
 contain only App-specific operations. The `openapi-compose` build tool merges
 those sources into the generated, self-contained `HealthAPI/openapi.yaml` and
-`JournalAPI/openapi.yaml` and `BirthdayAPI/openapi.yaml` public client contracts. Never edit these bundles
+`JournalAPI/openapi.yaml` public client contracts. Never edit these bundles
 directly.
 
 `AdminAPI/openapi.yaml` and `WorkerAPI/openapi.yaml` are server-only contracts
@@ -60,8 +60,3 @@ Repeat the command with `JournalAPI/openapi.yaml` and a `JournalAPI` output
 directory for Journal Web surfaces. Generated TypeScript belongs to the future
 Web target and should be regenerated in CI. Do not introduce a second
 hand-maintained Web schema.
-
-## Legacy Albums client
-
-The Albums app pins a prior backend revision for its Swift `AlbumAPI` package.
-The previous API contract and its documentation are available at `21c3bc69`.

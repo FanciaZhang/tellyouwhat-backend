@@ -10,17 +10,17 @@ from ops_common import OperationError, read_environment
 import platform_test_journal as journal
 
 OVERLAY = 'compose.platform-admin-test.yaml'
-OVERLAY_SHA256 = 'b56b568f325e3cb31d4b3a35da74e88d2715f9d7290ecfc3ada0575b1985b887'
-ALBUMS_OVERLAY_SHA256 = 'ce7c101ee6bfa2cb04b0e5bfca5676f3d1f515d5bedce98e5e67235874dc8636'
+OVERLAY_SHA256 = '51bd6a314d43ee078e9c166fa11d31aa330d3d808cbfb9c5e896bd131e5e45fe'
+PREVIOUS_OVERLAY_SHA256 = 'b56b568f325e3cb31d4b3a35da74e88d2715f9d7290ecfc3ada0575b1985b887'
 ROLLBACK_OVERLAY_SHA256 = 'd8b51b450846c7b28553ee05d98b0afcc8c607627e7b50b7d4dfab706683d51e'
 HOST = 'admin-test.tellyouwhat.cn'
 FILES = {OVERLAY: 32768, 'admin.env': 8192}
 MODELS = {'JOURNAL_ARK_LITE_MODEL_ID', 'JOURNAL_ARK_PRO_MODEL_ID', 'JOURNAL_VOICE_MODEL_ID'}
 KEY_FILE = '/journal-api-key.txt'
-FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,journal,birthday',
+FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,journal',
          'ADMIN_RP_ID': HOST, 'ADMIN_ORIGIN': 'https://' + HOST,
          'ADMIN_WRITES_ENABLED': 'true', 'PLATFORM_OPERATIONS_WRITES_ENABLED': 'true',
-         'HEALTH_APP_STORE_CONNECT_ENABLED': 'false', 'BIRTHDAY_APP_STORE_CONNECT_ENABLED': 'false',
+         'HEALTH_APP_STORE_CONNECT_ENABLED': 'false',
          'JOURNAL_APP_STORE_CONNECT_ENABLED': 'false',
          'JOURNAL_TTS_WRITES_ENABLED': 'true', 'JOURNAL_TTS_API_KEY_FILE': KEY_FILE,
          'JOURNAL_TTS_PROBE_DAILY_CHARACTERS': '10000', 'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
@@ -30,13 +30,21 @@ FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,j
 ROLLBACK_FIXED = {k: v for k, v in {**FIXED, 'ADMIN_APPS': 'journal',
     'ADMIN_RP_ID': journal.HOST, 'ADMIN_ORIGIN': 'https://' + journal.HOST,
     'ADMIN_WRITES_ENABLED': 'false'}.items() if k not in {
-        'PLATFORM_OPERATIONS_WRITES_ENABLED', 'HEALTH_APP_STORE_CONNECT_ENABLED',
-        'BIRTHDAY_APP_STORE_CONNECT_ENABLED', 'ALBUM_APP_STORE_CONNECT_ENABLED'}}
-ALBUMS_FIXED = {**FIXED, 'ADMIN_APPS': 'health,journal,birthday,albums', 'ALBUM_APP_STORE_CONNECT_ENABLED': 'false'}
-OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ALBUMS_OVERLAY_SHA256: ALBUMS_FIXED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
+        'PLATFORM_OPERATIONS_WRITES_ENABLED', 'HEALTH_APP_STORE_CONNECT_ENABLED'}}
+OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
+
+
+def previous(folder):
+    return selected(folder) and hashlib.sha256((folder / OVERLAY).read_bytes()).hexdigest() == PREVIOUS_OVERLAY_SHA256
 
 
 def settings(folder):
+    if previous(folder):
+        # Read the pinned previous recipe only for verification, backup and rollback.
+        apps = read_environment(folder / 'runtime.env')['PLATFORM_APPS']
+        if not re.fullmatch(r'health,journal,[a-z]+', apps) or ('ADMIN_APPS: ' + apps) not in [line.strip() for line in (folder / OVERLAY).read_text().splitlines()]:
+            raise OperationError('previous admin selection does not match its reviewed application list')
+        return {**FIXED, 'ADMIN_APPS': apps, apps.split(',')[-1].upper() + '_APP_STORE_CONNECT_ENABLED': 'false'}
     result = OVERLAY_SETTINGS.get(hashlib.sha256((folder / OVERLAY).read_bytes()).hexdigest())
     if result is None:
         raise OperationError('test admin overlay differs from its reviewed source')
@@ -77,16 +85,16 @@ def validate(folder, compose, archive):
         original = archive.extractfile(OVERLAY)
     except KeyError as error:
         raise OperationError('test admin overlay is absent from its source') from error
-    if original is None or original.read() != body or hashlib.sha256(body).hexdigest() not in OVERLAY_SETTINGS:
+    if original is None or original.read() != body:
         raise OperationError('test admin overlay differs from its reviewed source')
-
+    settings(folder)
 
 def require_transition(before, after):
     if selected(before) and (not selected(after) or (before / 'admin.env').read_bytes() != (after / 'admin.env').read_bytes()):
         raise OperationError('test admin update must preserve its active private configuration')
     if selected(before):
         removed = set(settings(before)['ADMIN_APPS'].split(',')) - set(settings(after)['ADMIN_APPS'].split(','))
-        if removed and (removed != {'albums'} or settings(after) != FIXED):
+        if removed and not (previous(before) and settings(after) == FIXED):
             raise OperationError('test admin update cannot narrow its active application scope')
 
 
@@ -102,7 +110,7 @@ def verify(container, folder):
     host = container.get('HostConfig', {})
     if (not selected(folder) or config.get('User') != '65532:65532'
             or any(env.get(k) != v for k, v in expected.items())
-            or any(k.startswith(('HEALTH_', 'ALBUM_', 'BIRTHDAY_', 'ARK_', 'JOURNAL_')) and k not in fixed and k not in MODELS and k != 'HEALTH_SCHEMA_MANIFEST_PATH' for k in env)
+            or any(k.startswith(('HEALTH_', 'ARK_', 'JOURNAL_')) and k not in fixed and k not in MODELS and k != 'HEALTH_SCHEMA_MANIFEST_PATH' for k in env)
             or len(mounts) != 1 or mounts[0].get('Source') != str(journal.PRIVATE_BASE / 'development/api-key.txt')
             or mounts[0].get('Destination') != KEY_FILE or mounts[0].get('Type') != 'bind' or mounts[0].get('RW') is not False
             or host.get('PortBindings') != {'8082/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18792'}]}

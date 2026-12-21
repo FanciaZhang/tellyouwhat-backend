@@ -417,3 +417,25 @@ func (repository *testRepository) ListAudit(context.Context, string, bool, int) 
 }
 
 var _ Repository = (*testRepository)(nil)
+
+func TestRetiredAssignmentsDoNotGrantAccessOrAppearInSession(t *testing.T) {
+	for _, role := range []Role{RoleAdmin, RoleOperator} {
+		t.Run(string(role), func(t *testing.T) {
+			user := User{ID: "existing", Role: role, Status: UserStatusActive, SessionVersion: 1, AppIDs: []string{"retired", "health"}}
+			service, store, _ := newTestService(t, user)
+			token := seedTestSession(t, service, store, 1)
+			payload := service.sessionPayload(user, Session{})
+			if got := payload["user"].(map[string]any)["appIDs"].([]string); !slices.Equal(got, []string{"health"}) || user.AppIDs[0] != "retired" {
+				t.Fatalf("unexpected scope %v or original assignments modified", got)
+			}
+			for _, id := range []string{"retired", "health"} {
+				res := httptest.NewRecorder()
+				req := authenticatedRequest(http.MethodGet, "/api/v1/apps/"+id+"/offers", token, false)
+				_, ok := service.RequirePermission(res, req, PermissionOfferRead, id)
+				if ok != (id == "health") || !ok && res.Code != http.StatusForbidden {
+					t.Fatalf("unexpected access to %s: %v (%d)", id, ok, res.Code)
+				}
+			}
+		})
+	}
+}

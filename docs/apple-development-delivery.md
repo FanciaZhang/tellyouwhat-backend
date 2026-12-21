@@ -1,6 +1,6 @@
 # Apple 开发版 OTA
 
-四个 App 的日常开发使用独立 `.dev` 身份、Debug 编译和 Ad Hoc 签名。TestFlight/商店继续使用正式身份、Release 与生产 API。
+健康和手记的日常开发使用独立 `.dev` 身份、Debug 编译和 Ad Hoc 签名。TestFlight/商店继续使用正式身份、Release 与生产 API。
 
 `cmd/appledelivery` 提供私有安装页、manifest 和 IPA 下载；不提供 HTTP 上传入口。它不验证 Apple 签名，也不替代各 App 的发布门禁。只有已核对最终 IPA 身份、签名和对应源码验证结果的操作员才能调用 `publish`。候选 JSON 中的布尔字段只是记录，不构成验证证据。
 
@@ -41,7 +41,7 @@ python3 deploy/tencent/apple_delivery_deploy.py --source <完整源码 SHA> --so
 
 ```json
 {
-  "bundle_id": "cn.tellyouwhat.albums.dev",
+  "bundle_id": "cn.tellyouwhat.healthapp.dev",
   "source_commit": "<完整 40 位源码提交>",
   "version": "0.1.0",
   "build": "1",
@@ -63,7 +63,7 @@ appledelivery publish --data /private/store \
   --ttl 24h --receipt /private/receipts/installation.json
 ```
 
-发布检查字节数和摘要，原子保存文件；并发进程共用文件锁。只接受四个开发身份，单包最多 512 MiB，总存储最多 2 GiB。达到上限时报错，不能删除有效候选来腾空间。
+发布检查字节数和摘要，原子保存文件；并发进程共用文件锁。只接受健康和手记的开发身份，单包最多 512 MiB，总存储最多 2 GiB。达到上限时报错，不能删除有效候选来腾空间。
 
 回执必须存入 0700 目录，文件为 0600，且不覆盖现有回执。安装地址本身就是访问凭证，只向获准设备的用户交付；不写入公开报告、日志或源码。服务仅保存凭证的摘要，链接最长 24 小时，支持 HEAD 和 Range 下载，单次传输上限 15 分钟且不越过链接有效期。原有 Ad Hoc 描述文件仍限制可安装设备。
 
@@ -117,36 +117,4 @@ DNS 通过既有 Netlify 账号配置独立安装域名，指向当前主机。�
 
 以下都完成后才可报告远程安装可用：已登记部署及回滚、完整配置的加密异地备份、DNS/TLS、日志失败对照、真实 IPA 的 HTTPS 摘要读回、链接到期、计划任务自动清理，以及 iPhone 从外网安装/启动和双版数据隔离。签名材料不得进入安装服务。
 
-当前服务源码为 `6f95f6c`，已通过 owner wrapper 部署并登记，保留 `96a4d06` 作为匹配配置的上一版。`install.tellyouwhat.cn` 的 DNS、TLS 和代理已接通，外网与服务器证书摘要一致；公开首页、健康检查和未知授权返回 404，附带禁止缓存/引用来源等响应头。服务继续为非 root、只读根文件系统/数据挂载及回环端口。
-
-真实空仓库故障测试覆盖普通、大写及显式 :443 的 Host：均触发上游 502，服务随后恢复，日志窗口没有合成安装令牌。隔离实例还验证了未保护时会泄漏、其他站点仍有错误日志的对照。包含当前/保留旧版二进制与配置、实际 Caddy Root/片段和登记等二十个文件的加密备份，已完成认证、解密逐文件校验和 COS 三对象读回；这是手动运行，尚未证明定时任务或 SQL 恢复。
-
-历史 `0e9ce2a` 的代理模板缺少修复后的日志绑定，不得恢复。当前保留的 `96a4d06` 与当前服务使用相同日志保护。2026-10-16 已通过 owner wrapper 在真实主机切至该版本，再恢复 `6f95f6c`；两版均使用原授权读取四个 App 的安装页、清单、HEAD 与 Range。四份安装包、授权和连接封装密钥未变，其他服务容器及完整代理配置一致。当前/上一版恢复选择与二十份配置文件核验通过；见 [实际回滚证据](evidence/apple-delivery-native-rollback-2026-10-16.json)。
-
-首个实际 IPA 已发布：生日 1.0 (2)、源码 `d29ed18`。该源码的应用/环境检查 54 项通过、1 项真实服务跳过，领域包 27 项通过；主包和 Widget 原生签名再次核验通过。公网 Manifest/完整 IPA 摘要、HEAD/Range、三种 Host 和一分钟真实到期 410 已通过，24 小时受限链接已私下交付用户。发布包装器回收旧授权 1 项，属于手动触发，不能代替定时清理。该记录属于首份交付时的状态；后续四个 App 已交付，安装服务已完成实际回滚，手机安装及真实业务旅程仍待验收。见 [生日 OTA 证据](evidence/birthday-ota-delivery-2026-10-16.json)。详见 [HTTPS 与实际故障证据](evidence/apple-development-https-2026-10-16.json)；早期回环部署记录保留在 [部署证据](evidence/apple-development-delivery-deployment-2026-10-16.json)。
-
-健康 1.0.2 (3) 已通过相同受限入口发布：源码 `75c96ac4`，Xcode 27.1 的本机完整 unit 流程 1,623 项零失败/跳过、双平台 Release 编译通过，随后同工具链导出并核对七个原生签名目标。约 149 MB 的实际 HTTPS 下载摘要、HEAD/Range 及等价 Host 已通过，用户安装链接私有保存。手机及真实云端旅程仍未验收；见 [健康 OTA 证据](evidence/health-ota-delivery-2026-10-16.json)。
-
-手记 1.0 (19)、源码 `1fa9ee0` 与相册 0.1.0 (2)、源码 `2164291` 已完成实际 OTA 发布，完整 HTTPS 下载摘要与各自已核对的原生 IPA 相同。手记未推送仓库；相册合计 475 项应用测试通过、88 项条件检查跳过，核心包 193 项通过，Release 编译通过。两者仍未证明手机安装或完整后端/云端隔离；见 `evidence/journal-ota-delivery-2026-10-16.json`、`evidence/albums-ota-delivery-2026-10-16.json`。
-
-回滚后重新生成完整加密备份并认证、解密核验：当前/上一版 OTA 的二十份恢复文件、相册开发 SQL/账本等十五份文件均纳入，COS 三对象完整读回摘要通过。此项是手动执行，未代替计划任务验收；见 [回滚后备份证据](evidence/apple-delivery-post-rollback-backup-2026-10-16.json)。
-
-健康 Debug/Ad Hoc 1.0.2 (4)、源码 `100514f0` 已交付，包含自动开发认证和 Release 引导测试入口隔离。Xcode 27.1 的本机完整 unit 流程 1,624 项通过、零失败/跳过，iOS/watchOS Release 编译通过；七个签名目标及独立开发权限已核对。公网安装页、Manifest、完整约 149 MB IPA 的 SHA-256、HEAD/Range、等价 Host 和隐私响应头通过。安装临时上传目录已清理，签名包与证据保留于私有候选目录；正式健康进程未重启。此记录不代表手机安装、真实 App Attest、CloudKit、GitHub workflow 或完整 Release 门禁通过。见 `evidence/health-automatic-access-ota-2026-10-16.json`。
-
-
-## 2026-10-16 新开发包实际交付
-
-四个 Debug/Ad Hoc 包已重新归档、导出并发布受限 HTTPS 安装链接：健康 **1.4.0 (5)**（`7edd4003`）、手记 **1.0 (22)**（`cf538ebf`）、生日 **1.0 (6)**（`9666f25d`）、相册 **0.1.0 (3)**（`379d35bf`）。最终 IPA 已核对主包及嵌入目标的版本、独立开发身份、签名、描述文件和隔离权限；中文名称为“告你××开发”，主 App 图标为 `AppIconDevelopment`。
-
-健康首次 unit 检查发现图标测试仍期待正式 AppIcon，修正为按编译配置断言后，同一最终源码的完整 unit 流程通过：1,624 项零失败/跳过，iOS/watchOS Release 编译通过；新包七个签名目标均核对。其他三款相较前一已验收包仅名称/图标及相应测试配置变化，复用既有业务验证，完成这次实际签名导出核验。
-
-测试网关已通过登记入口切到 `2bf5709`，只调整健康/手记/生日构建允许列表至分别包含 5/22/6；实际运行配置及四个公网测试就绪检查通过。安装服务同源更新统一名称，原版本保留用于回滚；正式业务服务未部署。变更前后均已备份，变更后加密配置包的认证及解密内容检查通过。
-
-四个安装页、Manifest、HEAD/Range、等价 Host 和完整 HTTPS IPA 字节数/SHA-256 均验证通过。链接最长 24 小时，真实地址仅在私有回执及用户会话交付。临时上传目录已移除，本机验证包保留，Xcode 临时运行已结束。
-
-证据见 [新包验收记录](evidence/adhoc-refresh-2026-10-16.json)。这不是 TestFlight/App Store 发布；手机安装、真实登录、CloudKit 和业务旅程仍由用户验收，未连接手机。
-
-
-### 2026-10-17 健康开发权益修复包
-
-健康 Ad Hoc 1.4.0 (6)（App 源码 `7cdc67bc`）已发布受限安装链接，完整 HTTPS IPA 摘要校验通过。测试配置更新 `02d6456e` 将健康构建允许列表追加为 4/5/6，经注册的发布流程和认证备份检查完成；随后独立的生日构建 7 更新 `c67f7a33` 保留了该列表，运行中的网关和 worker 已读回确认。此次未更改正式健康 API。实际手机的测试权益激活和 AI 识别由用户验收，不能由包校验代替。配置证据见 `evidence/health-build-6-admission-2026-10-17.json`。
+历史部署与验收记录保存在 Git 历史和 `docs/evidence`。旧版代理模板 `0e9ce2a` 缺少修复后的日志绑定，不得恢复。

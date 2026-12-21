@@ -16,7 +16,6 @@ PORTS = {"legacy": (18080, 18081, 18082), "blue": (18080, 18081, 18082), "green"
 STATE = "blue-green.json"
 PROXY_FILE = Path("/etc/caddy/tellyouwhat-backend.caddy")
 PROXY_ROOT = Path("/etc/caddy/Caddyfile")
-LEGACY_ALBUM_PROXY = Path("/etc/caddy/albums-test.caddy")
 PROXY_API = "http://127.0.0.1:2019/config/"
 
 
@@ -92,9 +91,6 @@ def ready(runtime, slot, attempts):
 
 
 def require_ready(runtime, slot, attempts):
-    from ops_albums import verify_gateway
-    root = slot_path(runtime, slot)
-    verify_gateway(runtime, root, read_environment(root / ".env.production"), slot["slot"])
     if not ready(runtime, slot, attempts):
         raise OperationError("slot dependencies are not ready")
 
@@ -163,23 +159,10 @@ def proxy_hosts(value):
 
 
 def capture_proxy(runtime):
-    root = PROXY_ROOT.read_text()
-    marker = 'import ' + str(LEGACY_ALBUM_PROXY)
-    if root.count(str(LEGACY_ALBUM_PROXY)) != root.splitlines().count(marker) or root.splitlines().count(marker) > 1:
-        raise OperationError('legacy Albums proxy import is not in the managed layout')
-    legacy = None
-    if marker in root.splitlines():
-        if LEGACY_ALBUM_PROXY.is_symlink() or not LEGACY_ALBUM_PROXY.is_file():
-            raise OperationError('legacy Albums proxy must be a regular file')
-        adapted = json.loads(runtime.execute('proxy-legacy-inspect',
-            ['caddy', 'adapt', '--config', str(LEGACY_ALBUM_PROXY), '--adapter', 'caddyfile']))
-        if proxy_hosts(adapted) != {'api.albums.tellyouwhat.cn': {'127.0.0.1:18091'}}:
-            raise OperationError('legacy Albums fragment contains unrecognized routes')
-        legacy = LEGACY_ALBUM_PROXY.read_text()
-    return {'fragment': PROXY_FILE.read_text(), 'legacyAlbums': legacy}
+    return {'fragment': PROXY_FILE.read_text()}
 
 
-def shared_proxy(config, slot, legacy):
+def shared_proxy(config, slot):
     from release import public_targets
     targets = public_targets(config)
     gateway, _, admin = PORTS[slot['slot']]
@@ -212,8 +195,7 @@ def shared_proxy(config, slot, legacy):
         body = (headers + f'\n\treverse_proxy 127.0.0.1:{admin} {{\n\t\theader_up X-Real-IP {{remote_host}}\n\t}}'
                 if is_admin else 'import tellyouwhat_public_api')
         fragment += f'\n{host} {{{tls}\n\t{body}\n}}\n'
-    return {'fragment': fragment, 'hosts': hosts,
-            'legacyAlbums': None if 'api.albums.tellyouwhat.cn' in hosts else legacy}
+    return {'fragment': fragment, 'hosts': hosts}
 
 
 def bind_proxy(runtime, state, candidate):
@@ -222,7 +204,7 @@ def bind_proxy(runtime, state, candidate):
         state['current']['proxy'] = capture_proxy(runtime)
     if 'proxy' not in candidate:
         config = read_environment(slot_path(runtime, candidate) / '.env.production')
-        candidate['proxy'] = shared_proxy(config, candidate, state['current']['proxy']['legacyAlbums'])
+        candidate['proxy'] = shared_proxy(config, candidate)
     write_state(runtime, state, candidate=candidate)
 
 
@@ -250,61 +232,30 @@ def switch_proxy(runtime, slot):
     if root_before.count(str(PROXY_FILE)) != 1 or ('import ' + str(PROXY_FILE)) not in root_before.splitlines():
         raise OperationError("Caddy must import the dedicated backend fragment exactly once")
     selection = slot.get('proxy') or capture_proxy(runtime)
-    legacy_marker = 'import ' + str(LEGACY_ALBUM_PROXY)
-    if (root_before.count(str(LEGACY_ALBUM_PROXY)) != root_before.splitlines().count(legacy_marker)
-            or root_before.splitlines().count(legacy_marker) > 1):
-        raise OperationError('legacy Albums proxy import is not in the managed layout')
-    root_after = root_before
-    if selection['legacyAlbums']:
-        if (LEGACY_ALBUM_PROXY.is_symlink() or not LEGACY_ALBUM_PROXY.is_file()
-                or LEGACY_ALBUM_PROXY.read_text() != selection['legacyAlbums']):
-            raise OperationError('legacy Albums proxy differs from the selected recovery snapshot')
-        if legacy_marker not in root_after.splitlines():
-            root_after = root_after.rstrip() + '\n\n' + legacy_marker + '\n'
-    else:
-        if legacy_marker in root_before.splitlines():
-            capture_proxy(runtime)
-        root_after = ''.join(line for line in root_before.splitlines(keepends=True) if line.rstrip('\r\n') != legacy_marker)
     candidate = runtime.state / "proxy-fragment.caddy"
     atomic_text(candidate, render_proxy(selection['fragment'], slot))
     # Keep the validation root next to the original to preserve relative imports.
     validation_root = PROXY_ROOT.parent / ".tellyouwhat-validation"
     temporary_root = runtime.state / "proxy-root.caddy"
-    atomic_text(temporary_root, root_after.replace(str(PROXY_FILE), str(candidate)))
+    atomic_text(temporary_root, root_before.replace(str(PROXY_FILE), str(candidate)))
     runtime.execute("proxy-stage", ["sudo", "-n", "install", "-m", "600", str(temporary_root), str(validation_root)])
     runtime.execute("proxy-validate", ["sudo", "-n", "caddy", "validate", "--config", str(validation_root), "--adapter", "caddyfile"])
     if PROXY_FILE.read_text() != before or PROXY_ROOT.read_text() != root_before:
         raise OperationError("Caddy configuration changed during preparation")
     backup = runtime.state / "proxy-before.caddy"
     atomic_text(backup, before)
-    root_backup = runtime.state / 'proxy-root-before.caddy'
-    atomic_text(root_backup, root_before)
-    root_candidate = runtime.state / 'proxy-root-after.caddy'
-    atomic_text(root_candidate, root_after)
     pending = PROXY_FILE.parent / ".tellyouwhat-fragment.pending"
     permissions = PROXY_FILE.stat()
     install = ["sudo", "-n", "install", "-m", format(permissions.st_mode & 0o777, "o"),
                "-o", str(permissions.st_uid), "-g", str(permissions.st_gid)]
-    def install_root(source, label):
-        permissions = PROXY_ROOT.stat()
-        pending_root = PROXY_ROOT.parent / '.tellyouwhat-root.pending'
-        runtime.execute(label, ['sudo', '-n', 'install', '-m', format(permissions.st_mode & 0o777, 'o'),
-                        '-o', str(permissions.st_uid), '-g', str(permissions.st_gid), str(source), str(pending_root)])
-        runtime.execute(label + '-sync', ['sudo', '-n', 'sync', '-f', str(pending_root)])
-        runtime.execute(label + '-commit', ['sudo', '-n', 'mv', '-f', str(pending_root), str(PROXY_ROOT)])
-        runtime.execute(label + '-commit-sync', ['sudo', '-n', 'sync', '-f', str(PROXY_ROOT)])
     try:
         runtime.execute("proxy-install", [*install, str(candidate), str(pending)])
         runtime.execute("proxy-sync", ["sudo", "-n", "sync", "-f", str(pending)])
         runtime.execute("proxy-commit", ["sudo", "-n", "mv", "-f", str(pending), str(PROXY_FILE)])
         runtime.execute("proxy-commit-sync", ["sudo", "-n", "sync", "-f", str(PROXY_FILE)])
-        if root_after != root_before:
-            install_root(root_candidate, 'proxy-root-install')
         runtime.execute("proxy-reload", ["sudo", "-n", "caddy", "reload", "--config", str(PROXY_ROOT), "--adapter", "caddyfile"])
         assert_route(slot)
     except Exception:
-        if root_after != root_before:
-            install_root(root_backup, 'proxy-root-restore')
         runtime.execute("proxy-restore", [*install, str(backup), str(pending)])
         runtime.execute("proxy-restore-sync", ["sudo", "-n", "sync", "-f", str(pending)])
         runtime.execute("proxy-restore-commit", ["sudo", "-n", "mv", "-f", str(pending), str(PROXY_FILE)])
@@ -403,10 +354,7 @@ def validate_slot_config(runtime, slot):
     config = json.loads(output)
     if config.get("name") != "tellyouwhat-" + slot["slot"]:
         raise OperationError("candidate Compose project is not isolated")
-    from ops_albums import selected, verify_compose
-    selected_config = read_environment(slot_path(runtime, slot) / ".env.production")
-    verify_compose(selected_config, config)
-    for service, port, limit in zip(SERVICES, PORTS[slot["slot"]], (512 if selected(selected_config) else 384, 768, 192)):
+    for service, port, limit in zip(SERVICES, PORTS[slot["slot"]], (384, 768, 192)):
         value = config["services"][service]
         bindings = value.get("ports", [])
         if (value.get("image") != slot["images"][service]
@@ -456,33 +404,6 @@ def publish(runtime, state):
     runtime.record("release", current=state["current"], previous=state.get("previous"),
                    acceptance="internal", deployment=state["phase"], proxyRevision=state.get("proxyRevision"))
 
-
-def retire_albums_route(runtime):
-    state = read_state(runtime)
-    if not state or state.get('phase') != 'STABLE' or state.get('candidate'):
-        raise OperationError('wait for the shared production release to settle')
-    from ops_albums import selected
-    slots = {k: state[k] for k in ('current', 'previous') if state.get(k)}
-    if any(selected(read_environment(slot_path(runtime, slot) / '.env.production')) for slot in slots.values()):
-        raise OperationError('an Albums route is still part of a shared release')
-    if any('proxy' not in slot for slot in slots.values()):
-        raise OperationError('current and rollback routes must have recorded proxy selections')
-    assert_route(slots['current'])
-    live = capture_proxy(runtime)
-    if slots['current']['proxy'].get('legacyAlbums') != live['legacyAlbums']:
-        raise OperationError('legacy Albums route differs from the active release record')
-    retired = {k: {**slot, 'proxy': {**slot['proxy'], 'legacyAlbums': None}} for k, slot in slots.items()}
-    revision = switch_proxy(runtime, retired['current'])
-    try:
-        if 'api.albums.tellyouwhat.cn' in proxy_hosts(proxy_config()):
-            raise OperationError('legacy Albums hostname remains active')
-        require_ready(runtime, retired['current'], 1)
-        write_state(runtime, state, **retired, proxyRevision=revision)
-    except Exception:
-        switch_proxy(runtime, slots['current'])
-        raise
-    publish(runtime, state)
-    return runtime.record('albums-route-retirement', passed=True, source=retired['current']['tag'])
 
 
 def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
