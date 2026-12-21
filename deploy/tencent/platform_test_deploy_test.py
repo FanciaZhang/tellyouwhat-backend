@@ -228,6 +228,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         return originals, targets, reviewed
 
     def test_reviewed_shared_backup_targets_match_current_source(self):
+        self.assertIn('tencent/release.py', dev.SHARED_BACKUP_UPGRADE)
         for name, (_, digest) in dev.SHARED_BACKUP_UPGRADE.items():
             self.assertEqual(hashlib.sha256((Path(dev.__file__).resolve().parent.parent / name).read_bytes()).hexdigest(), digest)
 

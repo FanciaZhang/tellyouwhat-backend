@@ -27,6 +27,8 @@ FILES = {'source.tar': 64 * 1024**2, 'compose.platform-test.yaml': 32768,
 HEALTH_HOST = 'api-test.health.tellyouwhat.cn'
 # Paired recovery implementations from the authenticated running and candidate source archives.
 SHARED_BACKUP_UPGRADE = {
+    'tencent/release.py': ('b4b372a9b33fc471876b2c260cf55c631b36b6061c67258d6b895e383d863c2d',
+                     'd37641267cdb6d9370dbcfea3cc40a0625e25cefc4891df1067d3a78bca0f65c'),
     'tencent/operations.py': ('2574fb4a5f1328d66370c02036e00d92faaaa5490fc4b804cd74a73c4357b090',
                      'cff6bbeb98fb1f866cbdce4b53ac8580addf7c175522e0c91d9c771b4d598dac'),
     'tencent/ops_backup.py': ('7580d3eb23c8dab69404275086bbaaa4c7e66d73021931599f739cf0dfdceb07',
