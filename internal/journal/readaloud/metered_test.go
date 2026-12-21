@@ -52,7 +52,7 @@ func metered(t *testing.T, store *spendStore, provider Synthesizer) *MeteredSynt
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewMeteredSynthesizer(provider, c, StandardCharacterNanos)
+	s, err := NewMeteredSynthesizer(provider, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestMeteredSpeechCountsUnicodeAndSettlesProviderUsage(t *testing.T) {
 	input := validSynthesis()
 	input.Text = "你a e\u0301🙂\n"
 	_, err := s.Synthesize(context.Background(), input, func([]byte) error { return nil })
-	if err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 8*StandardCharacterNanos || store.attempts[0].Operation != "journal.read_aloud" || !store.known || store.actual != 8*StandardCharacterNanos {
+	if err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 8*v3CharacterNanos || store.attempts[0].Operation != "journal.read_aloud" || !store.known || store.actual != 8*v3CharacterNanos {
 		t.Fatal("wrong character reservation or actual settlement", err, store)
 	}
 	if _, err = CharacterCount(string([]byte{0xff})); err == nil {
@@ -116,7 +116,7 @@ func TestV3PricingDoesNotDoubleSubscriberQuotas(t *testing.T) {
 			t.Fatalf("incorrect V3 cost for %q", text)
 		}
 	}
-	if n, _ := CharacterCount("今天"); n != 2 || StandardCharacterNanos != 150000 {
+	if n, _ := CharacterCount("今天"); n != 2 || v3CharacterNanos != 150000 {
 		t.Fatal("incorrect user allowance or 3.0 price")
 	}
 }

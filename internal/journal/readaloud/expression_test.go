@@ -70,7 +70,7 @@ func TestExpressionReservationUsesWireCostWithoutInflatingSubscriberUnits(t *tes
 	input := validSynthesis()
 	input.Text = "好😂"
 	result, err := speaker.Synthesize(context.Background(), input, func([]byte) error { return nil })
-	if err != nil || result.Characters != 2 || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 10*StandardCharacterNanos || store.actual != 10*StandardCharacterNanos {
+	if err != nil || result.Characters != 2 || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != 10*v3CharacterNanos || store.actual != 10*v3CharacterNanos {
 		t.Fatal(result, err)
 	}
 }
@@ -129,7 +129,7 @@ func TestExpressionPhrasesKeepMultiwordTagsAndReserveExactWireCost(t *testing.T)
 	store := &spendStore{}
 	engine := &spendingProvider{usage: SynthesisUsage{UsageKnown: true, BillableCharacters: units, AudioBytes: 2}}
 	speaker := metered(t, store, engine)
-	if _, err := speaker.Synthesize(context.Background(), input, func([]byte) error { return nil }); err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != int64(units)*StandardCharacterNanos || store.actual != store.attempts[0].ReservedNanos {
+	if _, err := speaker.Synthesize(context.Background(), input, func([]byte) error { return nil }); err != nil || len(store.attempts) != 1 || store.attempts[0].ReservedNanos != int64(units)*v3CharacterNanos || store.actual != store.attempts[0].ReservedNanos {
 		t.Fatal(err, store)
 	}
 	input.Text = "[clears throat]😊"

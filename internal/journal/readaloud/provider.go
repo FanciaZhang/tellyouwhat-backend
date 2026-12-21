@@ -22,7 +22,9 @@ import (
 
 const (
 	Endpoint          = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech"
-	ResourceID        = "doubao-seed-tts-3.0"
+	ResourceIDV3      = "doubao-seed-tts-3.0"
+	ResourceIDV2      = "seed-tts-2.0"
+	endpointV2        = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 	SampleRate        = 24_000
 	MaximumTextBytes  = 900
 	MaximumAudioBytes = SampleRate * 2 * 240
@@ -34,8 +36,21 @@ var (
 	errProviderDial    = fmt.Errorf("%w: dial failed", ErrProvider)
 	errProviderTimeout = fmt.Errorf("%w: timeout", ErrProvider)
 	ErrIncomplete      = errors.New("incomplete read-aloud audio")
-	voiceIDPattern     = regexp.MustCompile(`^multi_(female|male)_[a-zA-Z0-9_-]{1,94}_v3_uranus_bigtts$`)
+	voiceIDV2Pattern   = regexp.MustCompile(`^[a-z]{2}_(female|male)_[a-zA-Z0-9_-]{1,94}_uranus_bigtts$`)
+	voiceIDV3Pattern   = regexp.MustCompile(`^multi_(female|male)_[a-zA-Z0-9_-]{1,94}_v3_uranus_bigtts$`)
 )
+
+// Resolve the resource from the same server-owned voice ID at admission,
+// publication, probing, cost reservation and dispatch. No version fallback.
+func voiceResource(id string) string {
+	if voiceIDV2Pattern.MatchString(id) {
+		return ResourceIDV2
+	}
+	if voiceIDV3Pattern.MatchString(id) {
+		return ResourceIDV3
+	}
+	return ""
+}
 
 // The provider message, request body and unknown error codes can echo private
 // journal text. Only keep documented machine codes for retry and diagnostics.
@@ -99,7 +114,7 @@ type Synthesis struct {
 }
 
 type SynthesisUsage struct {
-	BillableCharacters int // Supplier units; Han characters count twice.
+	BillableCharacters int // Supplier units. Only V3 doubles Han characters.
 	Characters         int
 	UsageKnown         bool
 	AudioBytes         int
@@ -111,8 +126,8 @@ type Synthesizer interface {
 }
 
 type Provider struct {
-	endpoint, apiKey string
-	client           *http.Client
+	endpoint, endpointV2, apiKey string
+	client                       *http.Client
 }
 
 func NewProvider(endpoint, apiKey string, client *http.Client) (*Provider, error) {
@@ -129,7 +144,12 @@ func NewProvider(endpoint, apiKey string, client *http.Client) (*Provider, error
 	// A provider redirect must not forward the key to another origin.
 	copy := *client
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Provider{endpoint: endpoint, apiKey: apiKey, client: &copy}, nil
+	v2 := endpointV2
+	// Both protocols use the injected test server.
+	if endpoint != Endpoint {
+		v2 = endpoint
+	}
+	return &Provider{endpoint: endpoint, endpointV2: v2, apiKey: apiKey, client: &copy}, nil
 }
 
 func (input Synthesis) Valid() bool {
@@ -137,7 +157,7 @@ func (input Synthesis) Valid() bool {
 		return false
 	}
 	if !utf8.ValidString(input.Text) || len(input.Text) > MaximumTextBytes || strings.TrimSpace(input.Text) == "" ||
-		!voiceIDPattern.MatchString(input.VoiceID) || input.Pitch < -12 || input.Pitch > 12 {
+		voiceResource(input.VoiceID) == "" || input.Pitch < -12 || input.Pitch > 12 {
 		return false
 	}
 	switch input.Style {
@@ -168,20 +188,23 @@ func (provider *Provider) Synthesize(ctx context.Context, input Synthesis, emit 
 	return provider.synthesize(ctx, input, emit)
 }
 
-func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (result SynthesisUsage, err error) {
-	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
-		return result, ErrInput
-	}
-	script := renderSpeech(input.Text)
-	settings := map[string]any{"pitch": input.Pitch, "fidelity_boost": true}
+func (input Synthesis) instructions() []string {
 	switch input.Style {
 	case "calm":
-		settings["instructions"] = []string{"请平静、舒缓地忠实朗读，不增删文字。"}
+		return []string{"请平静、舒缓地忠实朗读，不增删文字。"}
 	case "storytelling":
-		settings["instructions"] = []string{"请用自然讲述的语气忠实朗读，不增删文字。"}
+		return []string{"请用自然讲述的语气忠实朗读，不增删文字。"}
+	}
+	return nil
+}
+
+func (provider *Provider) requestV3(ctx context.Context, input Synthesis, script speechScript) (*http.Request, error) {
+	settings := map[string]any{"pitch": input.Pitch, "fidelity_boost": true}
+	if instructions := input.instructions(); instructions != nil {
+		settings["instructions"] = instructions
 	}
 	body, _ := json.Marshal(map[string]any{
-		"model_id": ResourceID, "text": script.wire, "language_code": input.languageCode(),
+		"model_id": ResourceIDV3, "text": script.wire, "language_code": input.languageCode(),
 		"output_format":  map[string]any{"format": "pcm", "sample_rate": SampleRate},
 		"voice_settings": settings, "enable_subtitle": input.OnTimings != nil,
 		"enable_inline_tag": script.inline,
@@ -189,11 +212,29 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 	endpoint := strings.TrimRight(provider.endpoint, "/") + "/" + url.PathEscape(input.VoiceID) + "/streaming"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
+		return nil, ErrInput
+	}
+	request.Header.Set("X-Request-Id", input.RequestID)
+	return request, nil
+}
+
+func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit func([]byte) error) (result SynthesisUsage, err error) {
+	if provider == nil || !input.Valid() || !hasSpeech(input.Text) || emit == nil {
 		return result, ErrInput
+	}
+	script := renderSpeech(input.Text)
+	v2 := voiceResource(input.VoiceID) == ResourceIDV2
+	var request *http.Request
+	if v2 {
+		request, err = provider.requestV2(ctx, input, script.spoken.text)
+	} else {
+		request, err = provider.requestV3(ctx, input, script)
+	}
+	if err != nil {
+		return result, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Api-Key", provider.apiKey)
-	request.Header.Set("X-Request-Id", input.RequestID)
 	response, err := provider.client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -214,10 +255,13 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 	if len(logID) <= 128 && !strings.ContainsAny(logID, "\r\n") {
 		result.LogID = logID
 	}
+	if v2 {
+		return readV2Stream(ctx, response, input, script.spoken, result.LogID, emit)
+	}
 	if response.StatusCode != http.StatusOK {
 		var failure streamFrame
 		_ = json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure)
-		if err := result.recordUsage(failure, false); err != nil {
+		if err := result.recordUsage(failure.Usage.Characters, false); err != nil {
 			return result, err
 		}
 		return result, providerFailure(response, failure.Error.Code, result.LogID)
@@ -227,17 +271,10 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 	ready := false
 	for {
 		var frame streamFrame
-		if err := decoder.Decode(&frame); err != nil {
-			if ctx.Err() != nil {
-				return result, ctx.Err()
-			}
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				return result, errProviderTimeout
-			}
-			return result, ErrIncomplete
+		if err := decodeFrame(ctx, decoder, &frame); err != nil {
+			return result, err
 		}
-		if err := result.recordUsage(frame, frame.Event == "final" && frame.IsFinal && frame.Reason == "TTS_STREAM_FINAL_REASON_CLOSED"); err != nil {
+		if err := result.recordUsage(frame.Usage.Characters, frame.Event == "final" && frame.IsFinal && frame.Reason == "TTS_STREAM_FINAL_REASON_CLOSED"); err != nil {
 			return result, err
 		}
 		if frame.Event == "error" {
@@ -281,11 +318,25 @@ func (provider *Provider) synthesize(ctx context.Context, input Synthesis, emit 
 	}
 }
 
-func (u *SynthesisUsage) recordUsage(frame streamFrame, closed bool) error {
-	if frame.Usage.Characters == nil {
+func decodeFrame(ctx context.Context, decoder *json.Decoder, frame any) error {
+	if err := decoder.Decode(frame); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return errProviderTimeout
+		}
+		return ErrIncomplete
+	}
+	return nil
+}
+
+func (u *SynthesisUsage) recordUsage(characters *int, closed bool) error {
+	if characters == nil {
 		return nil
 	}
-	count := *frame.Usage.Characters
+	count := *characters
 	if count < 0 || count > MaximumTextBytes*2 || count < u.BillableCharacters {
 		return ErrIncomplete
 	}

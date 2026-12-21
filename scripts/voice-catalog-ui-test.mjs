@@ -21,6 +21,7 @@ const proof={policySHA256:'fixture-policy',audioSHA256:'fixture-audio',verifiedA
 const voice=(id,name,extra={})=>({id,name,description:'适合安静地听一篇手记',languages:['zh-cn'],styles:['natural'],dialects:[],supportsPitch:false,previewURL:'',billingClass:'unreviewed',enabled:false,rank:100,probeText:'今天沿着河边散步。',...extra});
 let current={version:'version-one',defaultVoiceID:'multi_female_zhixingnv_v3_uranus_bigtts',voices:[voice('multi_female_zhixingnv_v3_uranus_bigtts','知性女声 <script>',{billingClass:'standard',enabled:true,verification:proof}),voice('multi_male_m208_v3_uranus_bigtts','Levi')],createdAt:at,publishedAt:at};
 for(const v of current.voices)v.resourceID='doubao-seed-tts-3.0';
+const bearID='zh_male_xionger_uranus_bigtts';
 const initial=structuredClone(current),drafts=[],probes=new Map();
 let actualProbeCalls=0,probeHTTPCalls=0,publishCalls=0,lastPublication,firstProbeResponseLost=true;
 let heldProbe,releaseProbe,probeArrived;
@@ -37,7 +38,7 @@ await page.route('**/api/**',async route=>{
  else if(u.pathname.endsWith('/metrics/offers'))data={metrics:[]};
  else if(u.pathname==='/api/v1/ai/health'){if(isolatedAdmin){status=503;data={error:{code:'ai_not_configured',message:'尚未配置火山管理服务身份'}};}else data={operations:[],writesEnabled:true};}
  else if(u.pathname===base)data={current,writesEnabled:true,syncEnabled:true,probesEnabled:true};
- else if(u.pathname===base+'/sync')data={voices:[voice('multi_male_m208_v3_uranus_bigtts','不要覆盖本机修改'),voice('multi_male_m191_v3_uranus_bigtts','云舟')],issues:[],providerCount:2};
+ else if(u.pathname===base+'/sync')data={voices:[voice('multi_male_m208_v3_uranus_bigtts','不要覆盖本机修改'),voice('multi_male_m191_v3_uranus_bigtts','云舟 3.0',{description:'通用场景'}),voice(bearID,'熊二 2.0',{description:'角色扮演'}),voice('multi_female_tuanzi_v3_uranus_bigtts','团子 3.0',{description:'通用场景'}),voice('multi_female_xiaohe_taiwan_v3_uranus_bigtts','小何 3.0',{description:'陪聊'})],suggestedIDs:[bearID],issues:[],providerCount:5};
  else if(u.pathname===base+'/probe'){
   probeHTTPCalls++;assert.equal(request.headers()['x-admin-csrf'],'fixture-csrf');
   const key=request.headers()['idempotency-key'];assert.ok(key);
@@ -46,7 +47,7 @@ await page.route('**/api/**',async route=>{
   if(body.id==='multi_male_cancel_voice_1_v3_uranus_bigtts'&&heldProbe){probeArrived();await heldProbe;}
   data={...probes.get(key),replayed:probeHTTPCalls>1};
   if(firstProbeResponseLost||body.id.startsWith('multi_male_unavailable_voice_')){firstProbeResponseLost=false;status=503;data={error:{message:'fixture: response was lost'}};}
-  if(body.id==='multi_female_access_v3_uranus_bigtts'){status=503;data={error:{code:'voice_provider_access_denied',message:'豆包拒绝合成，请核对当前环境的 API Key、所属项目和语音合成 3.0 权限。'}};}
+  if(body.id==='multi_female_access_v3_uranus_bigtts'){status=503;data={error:{code:'voice_provider_access_denied',message:'豆包拒绝合成，请核对当前环境的 API Key、所属项目和所选音色的合成权限。'}};}
  }
  else if(u.pathname===base+'/drafts'){
   const body=request.postDataJSON();assert.ok(body.voices.every(v=>v.verification===undefined&&v.resourceID===undefined));
@@ -54,7 +55,7 @@ await page.route('**/api/**',async route=>{
  }
  else if(u.pathname===base+'/publish'){publishCalls++;const body=request.postDataJSON();assert.equal(body.baseVersion,current?.version||'');lastPublication=body;const draft=drafts.find(d=>d.version===body.revision);current={...draft,publishedAt:at,voices:draft.voices.map(v=>({...v,...(body.skipSynthesisVerification&&v.enabled&&!v.verification?{approvedPolicySHA256:'fixture-admin-approval'}:{})}))};data=current;}
  else if(u.pathname===base+'/history')data={revisions:[current,initial].map(({version,baseVersion,createdAt,publishedAt,voices})=>({version,baseVersion,createdAt,publishedAt,voiceCount:voices.length,enabledCount:voices.filter(v=>v.enabled).length})),nextCursor:''};
- else if(u.pathname.startsWith(base+'/revisions/')){const id=decodeURIComponent(u.pathname.split('/').at(-1));data=structuredClone([initial,...drafts,current].find(v=>v.version===id));assert.ok(data,'missing revision fixture');for(const v of data.voices)v.resourceID='doubao-seed-tts-3.0';}
+ else if(u.pathname.startsWith(base+'/revisions/')){const id=decodeURIComponent(u.pathname.split('/').at(-1));data=structuredClone([initial,...drafts,current].find(v=>v.version===id));assert.ok(data,'missing revision fixture');for(const v of data.voices)v.resourceID=v.id===bearID?'seed-tts-2.0':'doubao-seed-tts-3.0';}
  else{status=404;data={error:{message:'Unhandled fixture '+u.pathname}};}
  await route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
 });
@@ -114,9 +115,27 @@ try{
  assert.equal(actualProbeCalls,1);assert.equal(probeHTTPCalls,2);assert.equal(await page.locator('#voice-form [name="enabled"]').isChecked(),false);
  await page.locator('#voice-form [name="enabled"]').check();await page.getByRole('button',{name:'设为默认声音',exact:true}).click();
  await page.getByRole('button',{name:'返回音色目录',exact:true}).click();
- await page.getByRole('button',{name:'载入 3.0 音色',exact:true}).click();await page.waitForFunction(()=>voices.edit.voices.length===3);await page.locator('#voice-search').fill('');await page.locator('#voice-count').filter({hasText:'共 3 个声音'}).waitFor();
+ await page.locator('#voice-sync').click();
+ const bearChoice=page.locator('#voice-options input[value="'+bearID+'"]');
+ assert.equal(await bearChoice.isChecked(),true);assert.equal(await page.locator('#voice-options input:checked').count(),1);
+ await bearChoice.uncheck();assert.equal(await page.locator('#voice-picker-add').isDisabled(),true);
+ await page.locator('#voice-picker-search').fill('3.0');assert.equal(await page.locator('#voice-options input').count(),3);
+ await page.locator('#voice-picker-search').fill('');await bearChoice.check();
+ await page.locator('#ai-back').click();assert.equal(await page.evaluate(()=>voices.edit.voices.length),2,'cancelling picker changed selection');
+ await page.locator('#voice-sync').click();await page.locator('#voice-picker-add').waitFor();
+ for(const color of ['light','dark'])for(const width of [390,1100]){
+  await page.emulateMedia({colorScheme:color});await page.setViewportSize({width,height:900});await page.evaluate(()=>scrollTo(0,0));await geometry();await capture('picker-'+width+'-'+color);
+ }
+ await page.locator('#voice-picker-add').click();
+ await page.waitForFunction(()=>voices.edit.voices.length===3);await page.locator('#voice-search').fill('');await page.locator('#voice-count').filter({hasText:'共 3 个声音'}).waitFor();
  assert.equal(await page.evaluate(()=>voices.edit.voices.find(v=>v.id==='multi_male_m208_v3_uranus_bigtts').name),'Levi轻声');
- assert.equal(await page.evaluate(()=>voices.edit.voices.find(v=>v.id==='multi_male_m191_v3_uranus_bigtts').enabled),false);
+ assert.equal(await page.evaluate(()=>voices.edit.voices.some(v=>v.id==='multi_male_m191_v3_uranus_bigtts')),false);
+ assert.deepEqual(await page.evaluate(()=>voices.edit.voices.map(v=>v.id)),[...initial.voices.map(v=>v.id),bearID]);
+ assert.equal(await page.evaluate(()=>voices.edit.voices[2].billingClass),'unreviewed');
+ assert.equal(await page.evaluate(()=>voices.edit.voices[2].enabled),true);
+ await page.locator('#voice-search').fill('熊二');await page.locator('[data-voice-edit]').click();
+ assert.equal(await page.locator('#voice-form [name="id"]').evaluate(el=>el.validity.patternMismatch),false);
+ await page.getByRole('button',{name:'返回音色目录',exact:true}).click();await page.locator('#voice-search').fill('');
  await page.reload({waitUntil:'networkidle'});
  await page.evaluate(async()=>{state.user={id:'fixture',role:'admin'};state.csrf='fixture-csrf';$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');$('#ai-section').classList.remove('hidden');$('#operations-section').classList.add('hidden');await openVoiceCatalog();});
  assert.equal(await page.evaluate(()=>voices.edit.defaultVoiceID),'multi_male_m208_v3_uranus_bigtts');assert.equal(await page.evaluate(()=>voices.edit.voices.length),3);
@@ -130,11 +149,15 @@ try{
  await page.locator('#voice-form fieldset').nth(1).scrollIntoViewIfNeeded();await captureViewport('editor-mobile-dark-capabilities');
  await page.locator('#voice-default').scrollIntoViewIfNeeded();await captureViewport('editor-mobile-dark-enabling');
  await page.getByRole('button',{name:'返回音色目录',exact:true}).click();
- await page.getByRole('button',{name:'保存草稿并预览',exact:true}).click();await page.getByRole('heading',{name:'确认音色目录变更',exact:true}).waitFor();
+ await page.locator('#voice-direct').click();await page.getByRole('heading',{name:'确认音色目录变更',exact:true}).waitFor();
  await geometry();await page.evaluate(()=>scrollTo(0,0));await capture('review-mobile-dark');
  await page.locator('#voice-publish').scrollIntoViewIfNeeded();await capture('review-mobile-dark-bottom');
  await page.getByRole('button',{name:'确认发布',exact:true}).click();await page.getByRole('heading',{name:'手记 · 朗读音色',exact:true}).waitFor();
  assert.equal(publishCalls,1);assert.equal(current.defaultVoiceID,'multi_male_m208_v3_uranus_bigtts');
+ assert.equal(current.voices[2].id,bearID);assert.equal(actualProbeCalls,1);
+ await page.locator('#voice-history').click();await page.locator('[data-voice-restore]').first().click();
+ await page.locator('#voice-search').waitFor();
+ assert.equal(await page.evaluate(()=>voices.edit.voices[2].id),bearID,'mixed history restore rejected');
  await page.getByRole('button',{name:'历史版本',exact:true}).click();await page.getByRole('button',{name:'载入为草稿',exact:true}).nth(1).click();
  await page.getByRole('heading',{name:'手记 · 朗读音色',exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>voices.edit.baseVersion),current.version);assert.equal(await page.evaluate(()=>voices.edit.defaultVoiceID),'multi_female_zhixingnv_v3_uranus_bigtts');
@@ -172,7 +195,7 @@ try{
  await identifier.fill('bad/path');assert.equal(await identifier.evaluate(el=>el.validity.patternMismatch),true);await identifier.fill('multi_male_bulk-voice-0_v3_uranus_bigtts');
  await page.getByRole('button',{name:'返回音色目录',exact:true}).click();await page.locator('#voice-search').fill('');
  firstProbeResponseLost=true;const beforeBulk=actualProbeCalls;
- await page.locator('#voice-batch').click();await geometry();await capture('bulk-validation-mobile');
+ await page.locator('#voice-batch').click();assert.equal(await page.locator('#voice-batch-start').isDisabled(),true);await page.locator('#voice-batch-include').check();await geometry();await capture('bulk-validation-mobile');
  await page.locator('#voice-batch-start').click();assert.equal(actualProbeCalls,beforeBulk,'price review was not required');
  await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
  await page.locator('#voice-batch-status').filter({hasText:'本轮已结束'}).waitFor({timeout:90000});
@@ -189,13 +212,13 @@ try{
  await importCandidates([voice('multi_male_cancel_voice_1_v3_uranus_bigtts','取消一'),voice('multi_male_cancel_voice_2_v3_uranus_bigtts','取消二')]);
  await page.getByRole('status').filter({hasText:'已导入 2 个'}).waitFor();
  const arrived=new Promise(resolve=>probeArrived=resolve);heldProbe=new Promise(resolve=>releaseProbe=resolve);
- await page.locator('#voice-batch').click();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();await arrived;
+ await page.locator('#voice-batch').click();await page.locator('#voice-batch-include').check();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();await arrived;
  await page.locator('#voice-batch-stop').click();releaseProbe();await page.locator('#voice-batch-status').filter({hasText:'本轮已结束'}).waitFor();
  assert.equal(actualProbeCalls,beforeBulk+bulk.length+1);heldProbe=null;
  await page.locator('#voice-batch-back').click();
  await importCandidates(Array.from({length:4},(_,i)=>voice('multi_male_unavailable_voice_'+i+'_v3_uranus_bigtts','故障 '+i)));
  await page.getByRole('status').filter({hasText:'已导入 4 个'}).waitFor();
- await page.locator('#voice-batch').click();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
+ await page.locator('#voice-batch').click();await page.locator('#voice-batch-include').check();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
  await page.locator('#voice-batch-status').filter({hasText:'连续三项失败'}).waitFor();
  assert.equal(actualProbeCalls,beforeBulk+bulk.length+5,'batch did not stop after three failed voices');
  assert.equal(sessionReads,beforeBatchSessions,'batch made redundant session requests');
@@ -205,15 +228,15 @@ try{
  await importCandidates([voice('multi_female_access_v3_uranus_bigtts','知性女声 3.0',{rank:1}),voice('multi_male_next_v3_uranus_bigtts','云舟 3.0',{rank:2})]);
  await page.getByRole('status').filter({hasText:'已导入 2 个'}).waitFor();
  const attemptsBeforeDenial=probeHTTPCalls;
- await page.locator('#voice-batch').click();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
+ await page.locator('#voice-batch').click();await page.locator('#voice-batch-include').check();await page.locator('#voice-batch-price').check();await page.locator('#voice-batch-start').click();
  await page.locator('#voice-batch-status').filter({hasText:'本轮已结束'}).waitFor();
  assert.equal(probeHTTPCalls,attemptsBeforeDenial+1,'batch continued after a project access failure');
  assert.match(await page.locator('#voice-batch-errors').innerText(),/所属项目/);
  await geometry();await capture('provider-access-denied');
  // Direct publication is explicit, performs no probe, uses the current session and excludes nonstandard billing.
  current=null;await page.evaluate(()=>sessionStorage.clear());await page.evaluate(()=>openVoiceCatalog());
- await importCandidates([voice('multi_male_direct_voice_v3_uranus_bigtts','直接开放'),voice('multi_male_paid_voice_v3_uranus_bigtts','额外付费',{billingClass:'premium'}),voice('multi_male_clone_voice_v3_uranus_bigtts','复刻声音',{billingClass:'voice-slot'})]);
- await page.getByRole('status').filter({hasText:'已导入 3 个'}).waitFor();
+ await importCandidates([voice('multi_male_direct_voice_v3_uranus_bigtts','直接开放'),voice('multi_male_paid_voice_v3_uranus_bigtts','额外付费',{billingClass:'premium'}),voice('multi_male_clone_voice_v3_uranus_bigtts','复刻声音',{billingClass:'voice-slot'}),voice(bearID,'熊二 2.0')]);
+ await page.getByRole('status').filter({hasText:'已导入 4 个'}).waitFor();
  await page.locator('#voice-search').fill('multi_male_direct_voice_v3_uranus_bigtts');await page.locator('[data-voice-edit]').click();
  await page.locator('#voice-form [name="billingClass"]').selectOption('standard');await page.locator('#voice-form [name="enabled"]').check();
  await page.locator('#voice-default').click();await page.getByRole('button',{name:'返回音色目录',exact:true}).click();
@@ -234,5 +257,5 @@ try{
  await page.locator('#voice-save').click();await page.getByRole('heading',{name:'确认音色目录变更',exact:true}).waitFor();
  assert.equal(await page.locator('#voice-publish').isDisabled(),false,'existing administrator approval lost on an unchanged draft');
  assert.deepEqual(errors,[]);
- assert.deepEqual(authRequests,[]);console.log('PASS: explicit direct publication without probe charges or forged evidence, standard billing only, session-based publication and persistent approval; atomic 69-voice import, HTML hyphen IDs, reviewed batch validation, uncertain-result replay, cancellation and outage stop, Health and Journal selection and scoped unavailable services, test-environment header geometry, catalog filtering/escaping, caret/IME, persisted draft, sync merge, capability probe replay without repeat charge, default/enable, reviewed publication, history restore, concurrent-edit merge, empty publish blocked, WAV framing, mobile/desktop light/dark geometry');
+ assert.deepEqual(authRequests,[]);console.log('PASS: selective mixed 2.0/3.0 drafts and restore, explicit direct publication without probe charges or forged evidence, standard billing only, session-based publication and persistent approval; atomic 69-voice import, HTML hyphen IDs, reviewed batch validation, uncertain-result replay, cancellation and outage stop, Health and Journal selection and scoped unavailable services, test-environment header geometry, catalog filtering/escaping, caret/IME, persisted draft, sync merge, capability probe replay without repeat charge, default/enable, reviewed publication, history restore, concurrent-edit merge, empty publish blocked, WAV framing, mobile/desktop light/dark geometry');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

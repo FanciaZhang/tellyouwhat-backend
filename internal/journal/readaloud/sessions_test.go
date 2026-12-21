@@ -496,3 +496,37 @@ func TestSessionTimingSnapshotsResumeWithoutChangingPCMCursor(t *testing.T) {
 		t.Fatal("cancel retained timing/audio buffer")
 	}
 }
+
+func TestMixedCatalogRequiresSelectedVoiceAndItsOwnRevision(t *testing.T) {
+	f := newSessionFixture(t)
+	ctx := context.Background()
+	command := f.command
+	command.VoiceID = xiongerID
+	if _, err := f.s.Create(ctx, f.grant, command); err != ErrVoiceChanged {
+		t.Fatal("unpublished speaker admitted", err)
+	}
+	catalog := f.s.catalog.(sessionCatalog)
+	v := Configuration(draftVoice())
+	v.ID, v.Name, v.Enabled = xiongerID, "熊二 2.0", true
+	voice := v.Voice()
+	voice.ApprovedPolicySHA256 = voice.policyHash()
+	catalog.value.Voices = append(catalog.value.Voices, voice)
+	f.s.catalog = catalog
+	if _, err := f.s.Create(ctx, f.grant, command); err != ErrVoiceChanged {
+		t.Fatal("V3 proof reused for V2", err)
+	}
+	command.VoiceID = "zh_female_vv_uranus_bigtts"
+	command.VoiceRevision = voice.policyHash()
+	if _, err := f.s.Create(ctx, f.grant, command); err != ErrVoiceChanged || f.provider.calls.Load() != 0 {
+		t.Fatal("unselected V2 speaker admitted", err)
+	}
+	command.VoiceID = xiongerID
+	close(f.provider.release)
+	if _, err := f.s.Create(ctx, f.grant, command); err != nil {
+		t.Fatal(err)
+	}
+	waitSession(t, f.s, f.grant.Subject, command.RequestID, "succeeded")
+	if f.provider.calls.Load() != 1 {
+		t.Fatal("unexpected provider invocation count")
+	}
+}

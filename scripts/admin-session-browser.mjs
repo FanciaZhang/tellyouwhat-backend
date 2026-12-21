@@ -75,8 +75,23 @@ try {
 
   await click('#ai-tab');
   await click('[data-prompt-open=voices]');
+  const bear='zh_male_xionger_uranus_bigtts',narrator='multi_female_zhixingnv_v3_uranus_bigtts';
   await click('#voice-sync');
-  await page.locator('#voice-rows article').first().waitFor();
+  await page.locator('#voice-options input[value="'+bear+'"]').uncheck();
+  await page.locator('#voice-options input[value="'+narrator+'"]').check();
+  await click('#voice-picker-add');
+  await click('#voice-direct');
+  await click('#voice-publish');
+  await page.locator('#notice').filter({hasText:'音色目录已发布'}).waitFor();
+  await click('#voice-sync');
+  await page.locator('#voice-picker-add').waitFor();
+  assert.deepEqual(await page.locator('#voice-options input:checked').evaluateAll(items=>items.map(i=>i.value)),[bear]);
+  assert.equal(await page.locator('#voice-options input[value="'+narrator+'"]').count(),0);
+  await page.locator('#voice-picker-search').fill('熊二');
+  await page.evaluate(()=>scrollTo(0,0));await capture('add-xionger');
+  await click('#voice-picker-add');
+  await page.locator('#voice-rows article').nth(1).waitFor();
+  assert.equal(await page.locator('#voice-rows article').count(),2);
   await click('#voice-direct');
   await page.locator('#voice-publish').waitFor();
   const publish=page.getByRole('button',{name:'确认发布',exact:true});
@@ -87,7 +102,7 @@ try {
   await publish.click();
   await page.locator('#notice').filter({hasText:'音色目录已发布'}).waitFor();
   assert.deepEqual(ceremonies,['/api/v1/auth/setup/options','/api/v1/auth/login/options']);
-  await capture('published');
+  await page.evaluate(()=>scrollTo(0,0));await capture('published',true);
   await click('#security-tab');
   await click('#add-passkey');
   const extra=page.locator('#passkeys article').filter({hasText:'测试备用密钥'});

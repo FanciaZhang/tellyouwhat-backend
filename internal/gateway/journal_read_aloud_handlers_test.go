@@ -30,7 +30,7 @@ func (catalogSpeechFixture) Synthesize(_ context.Context, _ readaloud.Synthesis,
 	return readaloud.SynthesisUsage{AudioBytes: 2}, emit([]byte{1, 2})
 }
 func TestReadAloudCatalogPublicHTTPAndConditionalCache(t *testing.T) {
-	voice := readaloud.Voice{ID: "multi_male_synthetic_v3_uranus_bigtts", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
+	voice := readaloud.Voice{ID: "multi_male_synthetic_v3_uranus_bigtts", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceIDV3, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
 	voice, _, err := readaloud.VerifyVoice(context.Background(), voice, catalogSpeechFixture{}, time.Now())
 	if err != nil {
 		t.Fatal(err)

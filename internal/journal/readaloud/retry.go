@@ -23,6 +23,8 @@ func transientFailure(err error) (time.Duration, bool) {
 		return 0, false
 	}
 	switch e.Status {
+	case http.StatusBadRequest:
+		return e.retryAfter, e.Code == "concurrent_limit_exceeded"
 	case http.StatusOK, http.StatusTooManyRequests, http.StatusInternalServerError,
 		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		switch e.Code {

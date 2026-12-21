@@ -148,7 +148,7 @@ func TestJournalSpeechRetryRechecksAccessAndChargesOneCustomerClaim(t *testing.T
 		}
 		return SynthesisUsage{AudioBytes: 2, Characters: 2, BillableCharacters: 4, UsageKnown: true}, emit([]byte{1, 0})
 	})
-	f.s.provider, err = NewMeteredSynthesizer(attempt, controller, StandardCharacterNanos)
+	f.s.provider, err = NewMeteredSynthesizer(attempt, controller)
 	if err != nil {
 		t.Fatal(err)
 	}

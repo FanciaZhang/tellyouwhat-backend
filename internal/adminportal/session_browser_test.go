@@ -114,7 +114,9 @@ func TestAdminSessionBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := published.Public(); err != nil {
-		t.Fatal(err)
+	public, err := published.Public()
+	if err != nil || len(public.Voices) != 2 || public.DefaultVoiceID != "multi_female_zhixingnv_v3_uranus_bigtts" ||
+		public.Voices[0].ID != public.DefaultVoiceID || public.Voices[1].ID != "zh_male_xionger_uranus_bigtts" {
+		t.Fatalf("unexpected selected voices: %+v (%v)", public, err)
 	}
 }

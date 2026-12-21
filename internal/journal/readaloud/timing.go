@@ -177,6 +177,17 @@ func validTimings(timings []Timing, length int) bool {
 }
 
 func supportsSubtitles(input Synthesis) bool {
+	if voiceResource(input.VoiceID) == ResourceIDV2 {
+		if input.Dialect != "" || (input.Language != "" && input.Language != "zh-cn" && input.Language != "en") {
+			return false
+		}
+		for _, r := range renderSpeech(input.Text).spoken.text {
+			if unicode.IsLetter(r) && r > unicode.MaxASCII && !unicode.Is(unicode.Han, r) {
+				return false
+			}
+		}
+		return true
+	}
 	// V3 rejects unsupported languages when subtitles are requested.
 	switch input.languageCode() {
 	case "cs", "da", "fi", "hi", "hu", "no", "sv":

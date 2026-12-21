@@ -17,6 +17,7 @@ type DiscoveredVoices struct {
 	Voices        []VoiceConfiguration `json:"voices"`
 	Issues        []DiscoveryIssue     `json:"issues"`
 	ProviderCount int                  `json:"providerCount"`
+	SuggestedIDs  []string             `json:"suggestedIDs"`
 }
 
 // The V3 public list has repeated entries across categories. Keep one stable
@@ -25,6 +26,11 @@ type DiscoveredVoices struct {
 type publicVoice struct {
 	id, name, category, languages string
 }
+
+// https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh
+// Only reviewed V2 additions belong here. Do not import the whole vendor
+// inventory or activate a new voice when reading an existing publication.
+const xiongerID = "zh_male_xionger_uranus_bigtts"
 
 var publicVoices = []publicVoice{
 	{"multi_female_zhixingnv_v3_uranus_bigtts", "知性女声 3.0", "通用场景", "zh-cn ja ko fr de it vi th id ms fil"},
@@ -96,6 +102,7 @@ var publicVoices = []publicVoice{
 	{"multi_male_motivational-coach_v3_uranus_bigtts", "Rory 3.0", "趣味口音", "en"},
 	{"multi_male_joker_v3_uranus_bigtts", "Joker 3.0", "趣味口音", "en"},
 	{"multi_male_michael-mouse_v3_uranus_bigtts", "Chip 3.0", "趣味口音", "en"},
+	{xiongerID, "熊二 2.0", "角色扮演", "zh-cn"},
 }
 
 // All voices within a language read the same public excerpt. Cloud previews
@@ -110,7 +117,7 @@ func (Discovery) Candidates(ctx context.Context) (DiscoveredVoices, error) {
 	if err := ctx.Err(); err != nil {
 		return DiscoveredVoices{}, err
 	}
-	result := DiscoveredVoices{ProviderCount: len(publicVoices), Voices: make([]VoiceConfiguration, 0, len(publicVoices)), Issues: []DiscoveryIssue{}}
+	result := DiscoveredVoices{SuggestedIDs: []string{xiongerID}, ProviderCount: len(publicVoices), Voices: make([]VoiceConfiguration, 0, len(publicVoices)), Issues: []DiscoveryIssue{}}
 	seen := map[string]bool{}
 	for i, v := range publicVoices {
 		voice := VoiceConfiguration{ID: v.id, Name: v.name, Description: v.category, Languages: strings.Fields(v.languages), Rank: i + 1,

@@ -28,7 +28,7 @@ func (s *catalogSynthesizer) Synthesize(_ context.Context, input Synthesis, emit
 func draftVoice() Voice {
 	return Voice{ID: "multi_female_zhixingnv_v3_uranus_bigtts", Name: "知性女声", Languages: []string{"zh-cn", "en"},
 		Styles: []string{"natural", "calm"}, Dialects: []string{"yue"}, SupportsPitch: true,
-		ResourceID: ResourceID, BillingClass: "standard", ProbeText: "今天的风很轻，适合停下来听一听。"}
+		ResourceID: ResourceIDV3, BillingClass: "standard", ProbeText: "今天的风很轻，适合停下来听一听。"}
 }
 
 func TestCatalogRequiresRealProbeEvidenceForEnabledCapabilities(t *testing.T) {

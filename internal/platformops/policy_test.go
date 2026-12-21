@@ -86,7 +86,7 @@ func (p *readAloudProvider) Synthesize(_ context.Context, _ readaloud.Synthesis,
 func TestReadAloudMySQLPauseBlocksNewPaidCallsBeforeReservation(t *testing.T) {
 	s, actor, costs := fixture(t)
 	provider := &readAloudProvider{}
-	speaker, err := readaloud.NewMeteredSynthesizer(provider, costs, readaloud.StandardCharacterNanos)
+	speaker, err := readaloud.NewMeteredSynthesizer(provider, costs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestReadAloudMySQLAutomaticProtectionAndSingleRecoveryProbe(t *testing.T) {
 	}
 	setCircuit("open")
 	provider := &readAloudProvider{}
-	speaker, err := readaloud.NewMeteredSynthesizer(provider, costs, readaloud.StandardCharacterNanos)
+	speaker, err := readaloud.NewMeteredSynthesizer(provider, costs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +167,14 @@ func TestReadAloudMySQLAutomaticProtectionAndSingleRecoveryProbe(t *testing.T) {
 		t.Fatal("automatic protection allowed paid TTS", err, provider.calls)
 	}
 	setCircuit("probe")
-	lease, err := costs.Reserve(ctx, "journal", "journal.read_aloud", readaloud.ResourceID, 600000)
+	lease, err := costs.Reserve(ctx, "journal", "journal.read_aloud", readaloud.ResourceIDV3, 600000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = costs.Reserve(ctx, "journal", "journal.read_aloud", readaloud.ResourceID, 600000); !errors.Is(err, costcontrol.ErrProtectionActive) {
+	if _, err = costs.Reserve(ctx, "journal", "journal.read_aloud", readaloud.ResourceIDV3, 600000); !errors.Is(err, costcontrol.ErrProtectionActive) {
 		t.Fatal("read-aloud admitted more than one recovery probe", err)
 	}
-	if err = lease.Finish(ctx, 600000, true, costcontrol.Outcome{Success: true, UsageKnown: true, Model: readaloud.ResourceID}); err != nil {
+	if err = lease.Finish(ctx, 600000, true, costcontrol.Outcome{Success: true, UsageKnown: true, Model: readaloud.ResourceIDV3}); err != nil {
 		t.Fatal(err)
 	}
 	metrics, err := s.Metrics(ctx, time.Now())

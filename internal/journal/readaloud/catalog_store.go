@@ -37,7 +37,7 @@ type VoiceConfiguration struct {
 
 func (c VoiceConfiguration) Voice() Voice {
 	return Voice{ID: c.ID, Name: c.Name, Description: c.Description, Languages: c.Languages, Styles: c.Styles,
-		Dialects: c.Dialects, SupportsPitch: c.SupportsPitch, PreviewURL: c.PreviewURL, ResourceID: ResourceID,
+		Dialects: c.Dialects, SupportsPitch: c.SupportsPitch, PreviewURL: c.PreviewURL, ResourceID: voiceResource(c.ID),
 		BillingClass: c.BillingClass, Enabled: c.Enabled, Rank: c.Rank, ProbeText: c.ProbeText}
 }
 func Configuration(v Voice) VoiceConfiguration {
@@ -105,7 +105,7 @@ func (s CatalogStore) Get(ctx context.Context, id string) (CatalogRevision, erro
 // An archived catalog is never a source of voices or synthetic approvals.
 func (s CatalogStore) EditingBase(ctx context.Context) (CatalogRevision, error) {
 	r, err := catalogRevision(s.DB.QueryRowContext(ctx, `SELECT r.document,r.published_at FROM journal_voice_catalog_current c JOIN journal_voice_catalog_revisions r ON r.id=c.revision_id WHERE c.singleton_id=1`))
-	if err == nil && slices.ContainsFunc(r.Voices, func(v Voice) bool { return v.ResourceID != ResourceID }) {
+	if err == nil && slices.ContainsFunc(r.Voices, func(v Voice) bool { return v.ResourceID == "" || v.ResourceID != voiceResource(v.ID) }) {
 		r.Voices = []Voice{}
 		r.DefaultVoiceID = ""
 	}

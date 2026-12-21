@@ -90,8 +90,8 @@ func (voice Voice) Validate() error {
 	default:
 		return ErrCatalog
 	}
-	if !voiceIDPattern.MatchString(voice.ID) || strings.TrimSpace(voice.Name) == "" || utf8.RuneCountInString(voice.Name) > 80 ||
-		utf8.RuneCountInString(voice.Description) > 500 || voice.ResourceID != ResourceID ||
+	if voice.ResourceID == "" || strings.TrimSpace(voice.Name) == "" || utf8.RuneCountInString(voice.Name) > 80 ||
+		utf8.RuneCountInString(voice.Description) > 500 || voice.ResourceID != voiceResource(voice.ID) ||
 		len(voice.Languages) == 0 || !validSet(voice.Languages, 40) || !validSet(voice.Styles, 3) ||
 		!slices.Contains(voice.Styles, "natural") || !validSet(voice.Dialects, 8) || voice.Rank < 0 || voice.Rank > 10000 ||
 		!utf8.ValidString(voice.ProbeText) || len(voice.ProbeText) > 180 || strings.TrimSpace(voice.ProbeText) == "" {

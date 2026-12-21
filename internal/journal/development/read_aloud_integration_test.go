@@ -41,7 +41,7 @@ func configuredReadAloud(t *testing.T) (*readaloud.MeteredSynthesizer, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metered, err := readaloud.NewMeteredSynthesizer(provider, budget, readaloud.StandardCharacterNanos)
+	metered, err := readaloud.NewMeteredSynthesizer(provider, budget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestConfiguredReadAloudJournalProjection(t *testing.T) {
 	now := time.Now().UTC()
 	voice, _, err := readaloud.VerifyVoice(ctx, readaloud.Voice{
 		ID: "multi_female_zhixingnv_v3_uranus_bigtts", Name: "知性女声 3.0", Languages: []string{"zh-cn"}, Styles: []string{"natural"},
-		ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "早上好。"}, metered, now)
+		ResourceID: readaloud.ResourceIDV3, BillingClass: "standard", ProbeText: "早上好。"}, metered, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,5 +163,37 @@ func TestConfiguredReadAloudJournalProjection(t *testing.T) {
 			t.Fatal(ctx.Err())
 		case <-changed:
 		}
+	}
+}
+
+// Use a public sentence for both generations, with one admission per
+// voice and no automatic retry. Only the configured development project is used.
+func TestConfiguredReadAloudCuratedVoices(t *testing.T) {
+	speaker, directory := configuredReadAloud(t)
+	for _, sample := range []struct{ name, id string }{
+		{"xionger", "zh_male_xionger_uranus_bigtts"},
+		{"narrator", "multi_female_zhixingnv_v3_uranus_bigtts"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			const text = "雨停了，河面上又有了阳光。"
+			var pcm []byte
+			var cues []readaloud.Timing
+			usage, err := speaker.Synthesize(ctx, readaloud.Synthesis{RequestID: uuid.NewString(), VoiceID: sample.id,
+				Text: text, Language: "zh-cn", Style: "natural", OnTimings: func(c []readaloud.Timing) error { cues = c; return nil }},
+				func(audio []byte) error { pcm = append(pcm, audio...); return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(directory, sample.name+".pcm"), pcm, 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("audio bytes=%d timing cues=%d subscriber characters=%d vendor characters=%d", len(pcm), len(cues), usage.Characters, usage.BillableCharacters)
+			if usage.AudioBytes != len(pcm) || !usage.UsageKnown || usage.Characters != len([]rune(text)) || len(cues) < 2 ||
+				cues[len(cues)-1].EndMilliseconds > len(pcm)*1000/(readaloud.SampleRate*2)+100 {
+				t.Fatal("missing audio, usage or timing evidence")
+			}
+		})
 	}
 }

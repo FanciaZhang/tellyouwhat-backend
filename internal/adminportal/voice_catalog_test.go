@@ -27,7 +27,7 @@ func TestVoiceProbeReportsVendorAccessWithoutLeakingDetailsOrExpiringAdminSessio
 		{403, "forbidden", "voice_provider_access_denied", "所属项目"},
 		{401, "", "voice_provider_access_denied", "API Key"},
 		{200, "invalid_api_key", "voice_provider_access_denied", "API Key"},
-		{200, "model_access_denied", "voice_provider_access_denied", "3.0"},
+		{200, "model_access_denied", "voice_provider_access_denied", "合成权限"},
 		{403, "insufficient_credits", "voice_provider_credits_exhausted", "计费"},
 		{503, "internal_error", "voice_catalog_unavailable", "已发布目录保持不变"},
 	} {

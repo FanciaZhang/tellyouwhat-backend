@@ -233,7 +233,7 @@ func runReadAloudHTTPAccounting(t *testing.T, simulatorIdentity bool) {
 	mutation := func() aiconfig.Mutation {
 		return aiconfig.Mutation{Actor: actor, Key: uuid.NewString(), RequestID: uuid.NewString()}
 	}
-	v := readaloud.Voice{ID: "multi_male_synthetic_v3_uranus_bigtts", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceID, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
+	v := readaloud.Voice{ID: "multi_male_synthetic_v3_uranus_bigtts", Name: "测试声音", Languages: []string{"zh-cn"}, Styles: []string{"natural"}, ResourceID: readaloud.ResourceIDV3, BillingClass: "standard", ProbeText: "专门编写的公开试听短句。", Enabled: true}
 	v, _, err := readaloud.VerifyVoice(ctx, v, catalogSpeechFixture{}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,7 @@ func runReadAloudHTTPAccounting(t *testing.T, simulatorIdentity bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metered, err := readaloud.NewMeteredSynthesizer(provider, costs, readaloud.StandardCharacterNanos)
+	metered, err := readaloud.NewMeteredSynthesizer(provider, costs)
 	if err != nil {
 		t.Fatal(err)
 	}

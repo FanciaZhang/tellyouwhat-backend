@@ -488,6 +488,10 @@ small { line-height: 1.5; }
 .voice-catalog .ai-foot .muted { flex:1 1 180px; }
 .voice-row { min-width:0; }
 .voice-row small { display:block; overflow-wrap:anywhere; }
+#voice-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:8px 16px; }
+#voice-options label { cursor:pointer; margin:0; gap:12px; padding:8px; }
+#voice-options label:has(:checked) { background:color-mix(in srgb, var(--green) 13%, transparent); border-radius:8px; }
+#voice-options small { display:block; color:var(--muted); margin-top:4px; }
 .voice-checks { display:flex; flex-wrap:wrap; gap:8px 20px; }
 #voice-audio audio { width:100%; max-width:440px; }
 @media(max-width:650px){.voice-row { grid-template-columns:minmax(0,1fr) auto; }.voice-row .ai-modelcell { grid-column:1 / -1; grid-row:2; }}

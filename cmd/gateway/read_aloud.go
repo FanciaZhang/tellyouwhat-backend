@@ -53,7 +53,7 @@ func configuredReadAloud(ctx context.Context, c *readAloudConfig, storage appSto
 	if err != nil {
 		return nil, nil, err
 	}
-	metered, err := readaloud.NewMeteredSynthesizer(provider, costs, readaloud.StandardCharacterNanos)
+	metered, err := readaloud.NewMeteredSynthesizer(provider, costs)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -34,7 +34,7 @@ func readAloudServices(database *sql.DB, limits costcontrol.Limits) (adminportal
 	if err != nil {
 		return nil, nil, err
 	}
-	providerWithCosts, err := readaloud.NewMeteredSynthesizer(provider, costs, readaloud.StandardCharacterNanos)
+	providerWithCosts, err := readaloud.NewMeteredSynthesizer(provider, costs)
 	if err != nil {
 		return nil, nil, err
 	}
