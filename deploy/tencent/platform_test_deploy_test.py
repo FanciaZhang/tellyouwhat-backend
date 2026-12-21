@@ -227,6 +227,29 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
         return originals, targets, reviewed
 
+    def test_premerge_validator_is_pinned_and_rolled_back_to_installed_bytes(self):
+        _, _, reviewed = self.shared_backup_fixture()
+        name = 'deploy/tencent/platform_test_deploy.py'
+        path = self.root / name
+        baseline, installed = b'# registered validator', b'# installed validator'
+        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
+            entry = tarfile.TarInfo(name)
+            entry.size = len(baseline)
+            archive.addfile(entry, io.BytesIO(baseline))
+        self.save()
+        pair = tuple(hashlib.sha256(data).hexdigest() for data in (baseline, installed))
+        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), patch.object(dev, 'PREMERGE_VALIDATOR', pair):
+            path.write_bytes(installed)
+            with self.assertRaisesRegex(RuntimeError, 'activation failed'):
+                with dev.test_operations_transition(self.runtime, self.source):
+                    self.assertEqual(path.read_bytes(), Path(dev.__file__).read_bytes())
+                    raise RuntimeError('activation failed')
+            self.assertEqual(path.read_bytes(), installed)
+            path.write_bytes(installed + b' drift')
+            with self.assertRaisesRegex(OperationError, 'differ from the registered'):
+                with dev.test_operations_transition(self.runtime, self.source):
+                    self.fail('unreviewed validator accepted')
+
     def test_reviewed_shared_backup_targets_match_current_source(self):
         self.assertIn('tencent/release.py', dev.SHARED_BACKUP_UPGRADE)
         for name, (_, digest) in dev.SHARED_BACKUP_UPGRADE.items():

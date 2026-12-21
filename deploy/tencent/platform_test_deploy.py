@@ -25,6 +25,12 @@ PROJECT = 'tellyouwhat-platform-test'
 FILES = {'source.tar': 64 * 1024**2, 'compose.platform-test.yaml': 32768,
          'runtime.env': 32768, 'compose.env': 16384}
 HEALTH_HOST = 'api-test.health.tellyouwhat.cn'
+# The registered 6a88a93a archive and its installed pre-merge 5d378370 validator.
+# Keep the actual installed bytes for rollback, including its backup requirement.
+PREMERGE_VALIDATOR = (
+    '237f32aeab33095740b69f5e37abc5c587e48cc512d47ecce01556f98f87165f',
+    '4e39991160aa9368de1c40f289365a092abfa14265fc78d9a13e1312e62622b5',
+)
 # Paired recovery implementations from the authenticated running and candidate source archives.
 SHARED_BACKUP_UPGRADE = {
     'tencent/release.py': ('b4b372a9b33fc471876b2c260cf55c631b36b6061c67258d6b895e383d863c2d',
@@ -440,6 +446,9 @@ def test_operations_transition(runtime, update_from):
                         or hashlib.sha256(originals[name]).hexdigest() not in SHARED_BACKUP_UPGRADE[shared_name]):
                     raise OperationError('shared backup baseline differs from the registered rollback source')
                 originals[name] = baseline
+            elif (shared_upgrade and name == 'deploy/tencent/platform_test_deploy.py'
+                  and (hashlib.sha256(baseline).hexdigest(), hashlib.sha256(originals[name]).hexdigest()) == PREMERGE_VALIDATOR):
+                continue
             elif baseline != originals[name]:
                 raise OperationError('installed test operations differ from the registered rollback source')
     created_directories = []
