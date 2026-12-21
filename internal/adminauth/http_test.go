@@ -97,7 +97,7 @@ func TestSessionRejectsDisabledUsersAndAuthorizationVersionChanges(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, store, repository := newTestService(t, test.user)
-			token := seedTestSession(t, service, store, 1, true)
+			token := seedTestSession(t, service, store, 1)
 			request := authenticatedRequest(http.MethodGet, "/api/v1/session", token, false)
 			response := httptest.NewRecorder()
 			service.GetSession(testGinContext(response, request))
@@ -118,7 +118,7 @@ func TestTemporaryUserStoreFailureDoesNotDestroyAValidSession(t *testing.T) {
 	t.Parallel()
 	user := User{ID: "user", Role: RoleAdmin, Status: UserStatusActive, SessionVersion: 1}
 	service, store, repository := newTestService(t, user)
-	token := seedTestSession(t, service, store, 1, true)
+	token := seedTestSession(t, service, store, 1)
 	repository.userByIDErr = errors.New("database unavailable")
 	request := authenticatedRequest(http.MethodGet, "/api/v1/session", token, false)
 	response := httptest.NewRecorder()
@@ -136,7 +136,7 @@ func TestPermissionDenialIsServerEnforcedAndAudited(t *testing.T) {
 	operator := User{ID: "operator", DisplayName: "运营", Role: RoleOperator,
 		Status: UserStatusActive, SessionVersion: 1, AppIDs: []string{"health"}}
 	service, store, repository := newTestService(t, operator)
-	token := seedTestSession(t, service, store, 1, true)
+	token := seedTestSession(t, service, store, 1)
 	request := authenticatedRequest(http.MethodGet, "/api/v1/admin/users", token, false)
 	request.Header.Set("X-Request-ID", "not-a-database-safe-request-id")
 	response := httptest.NewRecorder()
@@ -151,17 +151,58 @@ func TestPermissionDenialIsServerEnforcedAndAudited(t *testing.T) {
 	}
 }
 
-func TestReauthenticationRequiresSameOriginCSRF(t *testing.T) {
+func TestSessionGuardsChangesAcrossTheFullLoginLifetime(t *testing.T) {
 	t.Parallel()
-	admin := User{ID: "admin", DisplayName: "管理员", Role: RoleAdmin,
-		Status: UserStatusActive, SessionVersion: 1}
+	for _, tc := range []struct {
+		name      string
+		age, idle time.Duration
+		want      int
+	}{
+		{"active after five minutes", 6 * time.Minute, 6 * time.Minute, http.StatusOK},
+		{"active near absolute expiry", sessionLifetime - time.Second, time.Minute, http.StatusOK},
+		{"idle", time.Hour, sessionIdleLimit + time.Second, http.StatusUnauthorized},
+		{"expired despite activity", sessionLifetime, time.Second, http.StatusUnauthorized},
+		{"future activity", time.Hour, -time.Second, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := User{ID: "admin", Handle: []byte("test-handle"), DisplayName: "管理员", Role: RoleAdmin, Status: UserStatusActive, SessionVersion: 1}
+			service, store, _ := newTestService(t, admin)
+			token, session, err := service.createSession(context.Background(), admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := service.now().Add(tc.age)
+			service.now = func() time.Time { return now }
+			session.LastSeenAt = now.Add(-tc.idle)
+			if err := store.PutSession(context.Background(), TokenHash(token), session, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			req := authenticatedRequest(http.MethodPost, "/api/v1/security/passkeys/options", token, true)
+			req.Header.Set("X-Admin-CSRF", session.CSRFToken)
+			req.Body = ioNopCloser{bytes.NewReader([]byte(`{"displayName":"备用"}`))}
+			res := httptest.NewRecorder()
+			service.BeginAdditionalPasskey(testGinContext(res, req), adminhttpapi.BeginAdditionalPasskeyParams{})
+			if res.Code != tc.want {
+				t.Fatalf("registration options = %d, want %d: %s", res.Code, tc.want, res.Body.String())
+			}
+		})
+	}
+}
+
+func TestSessionRequiresOriginAndCSRFForEveryWriteMethod(t *testing.T) {
+	t.Parallel()
+	admin := User{ID: "admin", Role: RoleAdmin, Status: UserStatusActive, SessionVersion: 1}
 	service, store, _ := newTestService(t, admin)
-	token := seedTestSession(t, service, store, 1, true)
-	request := authenticatedRequest(http.MethodPost, "/api/v1/auth/reauth/options", token, false)
-	response := httptest.NewRecorder()
-	service.BeginReauthentication(testGinContext(response, request), adminhttpapi.BeginReauthenticationParams{})
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("cross-origin reauthentication start returned %d %s", response.Code, response.Body.String())
+	token := seedTestSession(t, service, store, 1)
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		for _, header := range []string{"Origin", "X-Admin-CSRF"} {
+			req := authenticatedRequest(method, "/api/v1/admin/users", token, true)
+			req.Header.Set(header, "invalid")
+			res := httptest.NewRecorder()
+			if _, ok := service.RequirePermission(res, req, PermissionUsersManage, ""); ok || res.Code != http.StatusForbidden {
+				t.Fatalf("%s with invalid %s returned %d", method, header, res.Code)
+			}
+		}
 	}
 }
 
@@ -182,7 +223,7 @@ func TestDeletePasskeyDistinguishesConflictsMissingRowsAndStorageFailures(t *tes
 				Status: UserStatusActive, SessionVersion: 1}
 			service, store, repository := newTestService(t, admin)
 			repository.deleteCredentialErr = test.repository
-			token := seedTestSession(t, service, store, 1, true)
+			token := seedTestSession(t, service, store, 1)
 			request := authenticatedRequest(http.MethodDelete, "/api/v1/security/passkeys/Y3JlZA", token, true)
 			response := httptest.NewRecorder()
 			service.DeletePasskey(testGinContext(response, request), "Y3JlZA", adminhttpapi.DeletePasskeyParams{})
@@ -205,14 +246,6 @@ func TestSessionCookieIsAlwaysHostBoundAndSecure(t *testing.T) {
 	}
 }
 
-func TestFutureReauthenticationTimestampIsNotAccepted(t *testing.T) {
-	t.Parallel()
-	service, _, _ := newTestService(t, User{})
-	if service.recentlyReauthenticated(Session{ReauthenticatedAt: service.now().Add(time.Second)}) {
-		t.Fatal("future reauthentication timestamp was accepted")
-	}
-}
-
 func TestDisplayNamesRejectControlAndInvisibleFormattingCharacters(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"Alice\nAdmin", "Alice\u202eAdmin", "Alice\u200bAdmin"} {
@@ -225,12 +258,12 @@ func TestDisplayNamesRejectControlAndInvisibleFormattingCharacters(t *testing.T)
 	}
 }
 
-func TestAdminCanCreateScopedInvitationOnlyAfterRecentPasskeyVerification(t *testing.T) {
+func TestAdminCanCreateScopedInvitationInAnActiveSession(t *testing.T) {
 	t.Parallel()
 	admin := User{ID: "admin", DisplayName: "管理员", Role: RoleAdmin,
 		Status: UserStatusActive, SessionVersion: 1}
 	service, store, repository := newTestService(t, admin)
-	token := seedTestSession(t, service, store, 1, true)
+	token := seedTestSession(t, service, store, 1)
 	body := []byte(`{"displayName":"小林","role":"operator","appIDs":["health"]}`)
 	request := authenticatedRequest(http.MethodPost, "/api/v1/admin/invitations", token, true)
 	request.Body = ioNopCloser{bytes.NewReader(body)}
@@ -251,27 +284,17 @@ func TestAdminCanCreateScopedInvitationOnlyAfterRecentPasskeyVerification(t *tes
 		len(payload.EnrollmentURL) < len("https://admin.example.com/enroll#token=") {
 		t.Fatalf("enrollment URL = %q, err = %v", payload.EnrollmentURL, err)
 	}
-
-	staleToken := seedTestSession(t, service, store, 1, false)
-	staleRequest := authenticatedRequest(http.MethodPost, "/api/v1/admin/invitations", staleToken, true)
-	staleRequest.Body = ioNopCloser{bytes.NewReader(body)}
-	staleRequest.ContentLength = int64(len(body))
-	staleResponse := httptest.NewRecorder()
-	service.CreateUserInvitation(testGinContext(staleResponse, staleRequest), adminhttpapi.CreateUserInvitationParams{})
-	if staleResponse.Code != http.StatusUnauthorized {
-		t.Fatalf("invitation did not require recent passkey verification: %d", staleResponse.Code)
-	}
 }
 
-func TestPasswordAndRecoveryCodeRoutesDoNotExist(t *testing.T) {
+func TestRemovedAuthenticationRoutesDoNotExist(t *testing.T) {
 	t.Parallel()
 	document, err := adminhttpapi.GetSwagger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/v1/auth/password", "/api/v1/auth/recovery", "/api/v1/security/recovery-codes"} {
+	for _, path := range []string{"/api/v1/auth/reauth/options", "/api/v1/auth/reauth/finish", "/api/v1/auth/password", "/api/v1/auth/recovery", "/api/v1/security/recovery-codes"} {
 		if document.Paths.Map()[path] != nil {
-			t.Fatalf("legacy secret route %s exists in the administration contract", path)
+			t.Fatalf("removed route %s exists in the administration contract", path)
 		}
 	}
 }
@@ -301,16 +324,13 @@ func newTestService(t *testing.T, user User) (*Service, *MemoryStateStore, *test
 	return service, store, repository
 }
 
-func seedTestSession(t *testing.T, service *Service, store *MemoryStateStore, version uint64, recent bool) string {
+func seedTestSession(t *testing.T, service *Service, store *MemoryStateStore, version uint64) string {
 	t.Helper()
-	token := "01234567890123456789012345678901" + map[bool]string{true: "a", false: "b"}[recent]
+	token := "01234567890123456789012345678901"
 	now := service.now()
 	session := Session{
 		UserID: service.repository.(*testRepository).user.ID, SessionVersion: version,
-		CSRFToken: "csrf-token", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
-	}
-	if recent {
-		session.ReauthenticatedAt = now
+		CSRFToken: "csrf-token", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
 	}
 	if err := store.PutSession(context.Background(), TokenHash(token), session, time.Hour); err != nil {
 		t.Fatal(err)

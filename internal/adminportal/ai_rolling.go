@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tellyouwhat/backend/internal/adminauth"
 	"github.com/tellyouwhat/backend/internal/adminhttpapi"
 	"github.com/tellyouwhat/backend/internal/aiconfig"
 	"github.com/tellyouwhat/backend/internal/airollout"
@@ -55,7 +54,7 @@ func (s *Server) readRollingToken(token string, actor string, in airollout.Input
 	return out, out.Actor == actor && out.Input == in && out.Expires > s.now().Unix()
 }
 func (s *Server) CreateAIRollingPreview(c *gin.Context, _ adminhttpapi.CreateAIRollingPreviewParams) {
-	auth, ok := s.aiPreviewAccess(c)
+	auth, ok := s.aiAccess(c, true)
 	if !ok {
 		return
 	}
@@ -138,22 +137,4 @@ func (s *Server) SubmitAIRollingCommand(c *gin.Context, _ adminhttpapi.SubmitAIR
 		return
 	}
 	writeJSON(c.Writer, 202, command)
-}
-
-// Preflight and unpublished drafts require the managing role and CSRF protection.
-// Fresh Passkey verification is reserved for the final online mutation.
-func (s *Server) aiPreviewAccess(c *gin.Context) (adminauth.Authenticated, bool) {
-	auth, ok := s.aiAccess(c, false)
-	if !ok {
-		return auth, false
-	}
-	auth, ok = s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "health", true, false)
-	if !ok {
-		return auth, false
-	}
-	if !s.config.AI.WritesEnabled {
-		writeFailure(c.Writer, 503, "writes_disabled", "管理写操作尚未启用")
-		return auth, false
-	}
-	return auth, true
 }

@@ -45,14 +45,10 @@ func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
-	put := func() {
-		t.Helper()
-		if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	put()
 	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Operations: store, OperationsWritesEnabled: true, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
 	router.Use(limitAdminRequestBody())
@@ -112,8 +108,6 @@ func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
 	bad.FailurePercent = 1
 	invalid.Policy.Automation = &bad
 	check(call("POST", root+"/config/drafts", invalid, true, true, uuid.NewString()), 422)
-	session.ReauthenticatedAt = time.Time{}
-	put()
 	res := call("POST", root+"/config/drafts", input, true, true, uuid.NewString())
 	check(res, 200)
 	var draft platformops.Revision
@@ -135,10 +129,9 @@ func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
 		return out.PreviewToken
 	}
 	body := map[string]any{"revision": draft.ID, "baseVersion": current.ID, "previewToken": preview()}
-	check(call("POST", root+"/config/publish", body, true, true, uuid.NewString()), 401)
+	check(call("POST", root+"/config/publish", body, false, true, uuid.NewString()), 401)
+	check(call("POST", root+"/config/publish", body, true, false, uuid.NewString()), 403)
 	now = now.Add(6 * time.Minute)
-	session.ReauthenticatedAt = now
-	put()
 	check(call("POST", root+"/config/publish", body, true, true, uuid.NewString()), 409)
 	body["previewToken"] = preview() + "tampered"
 	check(call("POST", root+"/config/publish", body, true, true, uuid.NewString()), 409)
@@ -151,8 +144,6 @@ func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
 		t.Fatal("automation publication missing", err)
 	}
 	now = now.Add(6 * time.Minute)
-	session.ReauthenticatedAt = now
-	put()
 	replay := call("POST", root+"/config/publish", body, true, true, key)
 	check(replay, 200)
 	if replay.Body.String() != res.Body.String() {

@@ -26,7 +26,6 @@ const (
 	invitationLifetime = 15 * time.Minute
 	sessionIdleLimit   = 30 * time.Minute
 	sessionLifetime    = 12 * time.Hour
-	reauthLifetime     = 5 * time.Minute
 	maximumJSONBody    = 1 << 20
 )
 
@@ -277,63 +276,9 @@ func (service *Service) FinishEnrollment(context *gin.Context, _ adminhttpapi.Fi
 	service.completeAuthentication(writer, request, user, action, http.StatusCreated)
 }
 
-func (service *Service) BeginReauthentication(context *gin.Context, _ adminhttpapi.BeginReauthenticationParams) {
-	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, false)
-	if !ok {
-		return
-	}
-	options, session, err := service.webauthn.BeginLogin(authenticated.User,
-		webauthn.WithUserVerification(protocol.VerificationRequired))
-	if err != nil {
-		writeFailure(writer, http.StatusServiceUnavailable, "passkey_unavailable", "无法开始通行密钥验证")
-		return
-	}
-	service.saveCeremony(writer, request, CeremonyState{
-		Kind: "reauth", User: authenticated.User, Session: *session, CreatedAt: service.now(),
-	}, options.Response)
-}
-
-func (service *Service) FinishReauthentication(context *gin.Context, _ adminhttpapi.FinishReauthenticationParams) {
-	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, false)
-	if !ok {
-		return
-	}
-	ceremony, ok := service.takeCeremony(writer, request, "reauth")
-	if !ok {
-		return
-	}
-	if authenticated.User.ID != ceremony.User.ID {
-		service.audit(request.Context(), authenticated.User.ID, "", request,
-			"admin.reauthenticate", "denied", "admin_user", ceremony.User.ID, nil)
-		writeFailure(writer, http.StatusForbidden, "reauthentication_mismatch", "必须使用当前账号的通行密钥")
-		return
-	}
-	credential, err := service.webauthn.FinishLogin(ceremony.User, ceremony.Session, request)
-	if err != nil {
-		service.audit(request.Context(), ceremony.User.ID, "", request, "admin.reauthenticate", "denied", "", "", nil)
-		writeFailure(writer, http.StatusUnauthorized, "passkey_invalid", "通行密钥验证失败")
-		return
-	}
-	if err := service.repository.UpdateCredential(request.Context(), ceremony.User.ID, *credential, service.now()); err != nil {
-		writeFailure(writer, http.StatusServiceUnavailable, "passkey_update_failed", "无法更新通行密钥状态")
-		return
-	}
-	authenticated.Session.ReauthenticatedAt = service.now()
-	if err := service.saveSession(request.Context(), authenticated.Token, authenticated.Session); err != nil {
-		writeFailure(writer, http.StatusServiceUnavailable, "session_unavailable", "无法更新管理会话")
-		return
-	}
-	service.audit(request.Context(), ceremony.User.ID, "", request, "admin.reauthenticate", "succeeded", "", "", nil)
-	writeJSON(writer, http.StatusOK, map[string]any{
-		"reauthenticatedUntil": service.now().Add(reauthLifetime),
-	})
-}
-
 func (service *Service) ListPasskeys(context *gin.Context) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, false, false)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -347,7 +292,7 @@ func (service *Service) ListPasskeys(context *gin.Context) {
 
 func (service *Service) BeginAdditionalPasskey(context *gin.Context, _ adminhttpapi.BeginAdditionalPasskeyParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, true)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -375,7 +320,7 @@ func (service *Service) BeginAdditionalPasskey(context *gin.Context, _ adminhttp
 
 func (service *Service) FinishAdditionalPasskey(context *gin.Context, _ adminhttpapi.FinishAdditionalPasskeyParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, true)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -412,7 +357,7 @@ func (service *Service) FinishAdditionalPasskey(context *gin.Context, _ adminhtt
 
 func (service *Service) DeletePasskey(context *gin.Context, rawCredentialID adminhttpapi.CredentialID, _ adminhttpapi.DeletePasskeyParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, true)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -442,7 +387,7 @@ func (service *Service) DeletePasskey(context *gin.Context, rawCredentialID admi
 
 func (service *Service) GetSession(context *gin.Context) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, false, false)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -451,7 +396,7 @@ func (service *Service) GetSession(context *gin.Context) {
 
 func (service *Service) Logout(context *gin.Context, _ adminhttpapi.LogoutParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, true, false)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -461,32 +406,13 @@ func (service *Service) Logout(context *gin.Context, _ adminhttpapi.LogoutParams
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func (service *Service) RequireAuthenticated(
-	writer http.ResponseWriter,
-	request *http.Request,
-	csrf bool,
-	reauthenticated bool,
-) (Authenticated, bool) {
-	token, session, user, ok := service.requireSession(writer, request, csrf)
-	if !ok {
-		return Authenticated{}, false
-	}
-	if reauthenticated && !service.recentlyReauthenticated(session) {
-		writeFailure(writer, http.StatusUnauthorized, "reauthentication_required", "请再次验证通行密钥")
-		return Authenticated{}, false
-	}
-	return Authenticated{Token: token, User: user, Session: session}, true
-}
-
 func (service *Service) RequirePermission(
 	writer http.ResponseWriter,
 	request *http.Request,
 	permission Permission,
 	appID string,
-	csrf bool,
-	reauthenticated bool,
 ) (Authenticated, bool) {
-	authenticated, ok := service.RequireAuthenticated(writer, request, csrf, reauthenticated)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return Authenticated{}, false
 	}
@@ -513,50 +439,50 @@ func (service *Service) RecordAudit(
 	service.audit(ctx, userID, appID, request, action, outcome, targetType, targetID, metadata)
 }
 
-func (service *Service) requireSession(
+func (service *Service) RequireAuthenticated(
 	writer http.ResponseWriter,
 	request *http.Request,
-	csrf bool,
-) (string, Session, User, bool) {
+) (Authenticated, bool) {
 	token := sessionToken(request)
 	if token == "" {
 		writeFailure(writer, http.StatusUnauthorized, "authentication_required", "请使用通行密钥登录")
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
 	hash := TokenHash(token)
 	session, found, err := service.state.GetSession(request.Context(), hash)
 	now := service.now()
 	if err != nil {
 		writeFailure(writer, http.StatusServiceUnavailable, "session_unavailable", "管理会话暂时不可用")
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
 	idle := now.Sub(session.LastSeenAt)
 	if !found || session.UserID == "" || !now.Before(session.ExpiresAt) ||
 		idle < 0 || idle > sessionIdleLimit {
 		service.expireSession(writer, request.Context(), hash)
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
 	user, found, err := service.repository.UserByID(request.Context(), session.UserID)
 	if err != nil {
 		writeFailure(writer, http.StatusServiceUnavailable, "session_unavailable", "管理会话暂时不可用")
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
 	if !found || user.Status != UserStatusActive || !user.Role.Valid() ||
 		user.SessionVersion != session.SessionVersion {
 		service.expireSession(writer, request.Context(), hash)
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
-	if csrf && (request.Header.Get("Origin") != service.config.Origin ||
+	// All authenticated non-GET requests, including searches and downloads, require same-origin CSRF protection.
+	if request.Method != http.MethodGet && (request.Header.Get("Origin") != service.config.Origin ||
 		request.Header.Get("X-Admin-CSRF") == "" || request.Header.Get("X-Admin-CSRF") != session.CSRFToken) {
 		writeFailure(writer, http.StatusForbidden, "csrf_invalid", "请求安全验证失败")
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
 	session.LastSeenAt = now
 	if err := service.saveSession(request.Context(), token, session); err != nil {
 		writeFailure(writer, http.StatusServiceUnavailable, "session_unavailable", "管理会话暂时不可用")
-		return "", Session{}, User{}, false
+		return Authenticated{}, false
 	}
-	return token, session, user, true
+	return Authenticated{Token: token, User: user, Session: session}, true
 }
 
 func (service *Service) completeAuthentication(
@@ -566,7 +492,7 @@ func (service *Service) completeAuthentication(
 	action string,
 	status int,
 ) {
-	token, session, err := service.createSession(request.Context(), user, true)
+	token, session, err := service.createSession(request.Context(), user)
 	if err != nil {
 		writeFailure(writer, http.StatusServiceUnavailable, "session_unavailable", "无法创建管理会话")
 		return
@@ -576,7 +502,7 @@ func (service *Service) completeAuthentication(
 	writeJSON(writer, status, service.sessionPayload(user, session))
 }
 
-func (service *Service) createSession(ctx context.Context, user User, reauthenticated bool) (string, Session, error) {
+func (service *Service) createSession(ctx context.Context, user User) (string, Session, error) {
 	token, err := RandomToken(32)
 	if err != nil {
 		return "", Session{}, err
@@ -590,9 +516,6 @@ func (service *Service) createSession(ctx context.Context, user User, reauthenti
 		UserID: user.ID, SessionVersion: user.SessionVersion, CSRFToken: csrf,
 		CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(sessionLifetime),
 	}
-	if reauthenticated {
-		session.ReauthenticatedAt = now
-	}
 	if err := service.state.PutSession(ctx, TokenHash(token), session, sessionLifetime); err != nil {
 		return "", Session{}, err
 	}
@@ -605,11 +528,6 @@ func (service *Service) saveSession(ctx context.Context, token string, session S
 		return errors.New("session expired")
 	}
 	return service.state.PutSession(ctx, TokenHash(token), session, remaining)
-}
-
-func (service *Service) recentlyReauthenticated(session Session) bool {
-	elapsed := service.now().Sub(session.ReauthenticatedAt)
-	return !session.ReauthenticatedAt.IsZero() && elapsed >= 0 && elapsed <= reauthLifetime
 }
 
 func (service *Service) saveCeremony(writer http.ResponseWriter, request *http.Request, state CeremonyState, publicKey any) {
@@ -660,10 +578,9 @@ func (service *Service) newUser(writer http.ResponseWriter, displayName string, 
 
 func (service *Service) sessionPayload(user User, session Session) map[string]any {
 	return map[string]any{
-		"authenticated":           true,
-		"csrfToken":               session.CSRFToken,
-		"expiresAt":               session.ExpiresAt,
-		"recentlyReauthenticated": service.recentlyReauthenticated(session),
+		"authenticated": true,
+		"csrfToken":     session.CSRFToken,
+		"expiresAt":     session.ExpiresAt,
 		"user": map[string]any{
 			"id": user.ID, "displayName": user.DisplayName, "role": user.Role,
 			"appIDs": append([]string{}, user.AppIDs...),

@@ -17,8 +17,8 @@ import (
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
-func (s *Server) promptsAccess(c *gin.Context, write, reauth bool) (adminauth.Authenticated, bool) {
-	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "", write, reauth)
+func (s *Server) promptsAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
+	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "")
 	if !ok {
 		return auth, false
 	}
@@ -45,7 +45,7 @@ func promptsFailure(c *gin.Context, err error) {
 	}
 }
 func (s *Server) GetPromptConfig(c *gin.Context, params adminhttpapi.GetPromptConfigParams) {
-	if _, ok := s.promptsAccess(c, false, false); !ok {
+	if _, ok := s.promptsAccess(c, false); !ok {
 		return
 	}
 	s.promptConfigView(c, params.Scope)
@@ -94,7 +94,7 @@ func (s *Server) promptConfigView(c *gin.Context, scope string) {
 	writeJSON(c.Writer, 200, map[string]any{"current": r, "writesEnabled": s.promptWritesEnabled(scope), "modelCatalogAvailable": s.config.AI != nil && voiceDebugOwner(c) == "", "canPublish": voiceDebugOwner(c) == "", "configuredModels": models, "modelNames": names, "scopes": promptconfig.Scopes(), "refreshSeconds": 60, "sync": sync})
 }
 func (s *Server) ListPromptHistory(c *gin.Context, params adminhttpapi.ListPromptHistoryParams) {
-	if _, ok := s.promptsAccess(c, false, false); !ok {
+	if _, ok := s.promptsAccess(c, false); !ok {
 		return
 	}
 	cursor := ""
@@ -109,7 +109,7 @@ func (s *Server) ListPromptHistory(c *gin.Context, params adminhttpapi.ListPromp
 	writeJSON(c.Writer, 200, h)
 }
 func (s *Server) CreatePromptDraft(c *gin.Context, _ adminhttpapi.CreatePromptDraftParams) {
-	auth, ok := s.promptsAccess(c, true, false)
+	auth, ok := s.promptsAccess(c, true)
 	if !ok {
 		return
 	}
@@ -205,7 +205,7 @@ func (s *Server) verifyPromptClaim(token, actor string, p promptconfig.Publicati
 	return json.Unmarshal(raw, &claim) == nil && s.now().Unix() < claim.ExpiresAt && claim.Actor == actor && claim.Publication == p && claim.PolicyDigest == promptsDigest(policy)
 }
 func (s *Server) GetPromptRevision(c *gin.Context, revision string) {
-	auth, ok := s.promptsAccess(c, false, false)
+	auth, ok := s.promptsAccess(c, false)
 	if !ok {
 		return
 	}
@@ -240,7 +240,7 @@ func (s *Server) GetPromptRevision(c *gin.Context, revision string) {
 	writeJSON(c.Writer, 200, map[string]any{"revision": r, "before": current.Policy, "after": r.Policy, "canPublish": canPublish, "blockers": blockers, "previewToken": token, "expiresAt": expires})
 }
 func (s *Server) PublishPromptConfig(c *gin.Context, _ adminhttpapi.PublishPromptConfigParams) {
-	auth, ok := s.promptsAccess(c, true, true)
+	auth, ok := s.promptsAccess(c, true)
 	if !ok {
 		return
 	}

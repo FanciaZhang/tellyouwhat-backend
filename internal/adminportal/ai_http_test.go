@@ -73,14 +73,10 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
-	putSession := func() {
-		t.Helper()
-		if err := sessions.PutSession(context.Background(), adminauth.TokenHash(token), session, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := sessions.PutSession(context.Background(), adminauth.TokenHash(token), session, time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	putSession()
 	store := &aiStoreFixture{}
 	ep := inventoryFixture{}.ep
 	ep.ID = "ep-health"
@@ -124,15 +120,7 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 		assert(call("POST", path, map[string]any{}, true, true, uuid.NewString()), 403)
 		repo.user.Role = adminauth.RoleAdmin
 		assert(call("POST", path, map[string]any{}, true, false, uuid.NewString()), 403)
-		session.ReauthenticatedAt = time.Time{}
-		putSession()
-		expected := 401
-		if path == "/api/v1/ai/rolling/preview" {
-			expected = 422
-		}
-		assert(call("POST", path, map[string]any{}, true, true, uuid.NewString()), expected)
-		session.ReauthenticatedAt = now
-		putSession()
+		assert(call("POST", path, map[string]any{}, true, true, uuid.NewString()), 422)
 		s.config.AI.WritesEnabled = false
 		assert(call("POST", path, map[string]any{}, true, true, uuid.NewString()), 503)
 		s.config.AI.WritesEnabled = true
@@ -144,11 +132,8 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 	assert(call("POST", "/api/v1/ai/health/drafts", draft, true, true, uuid.NewString()), 403)
 	repo.user.Role = adminauth.RoleAdmin
 	assert(call("POST", "/api/v1/ai/health/drafts", draft, true, false, uuid.NewString()), 403)
-	session.ReauthenticatedAt = time.Time{}
-	putSession()
-	assert(call("POST", "/api/v1/ai/health/publish", map[string]any{}, true, true, uuid.NewString()), 401)
-	session.ReauthenticatedAt = now
-	putSession()
+	assert(call("POST", "/api/v1/ai/health/publish", map[string]any{}, false, true, uuid.NewString()), 401)
+	assert(call("POST", "/api/v1/ai/health/publish", map[string]any{}, true, false, uuid.NewString()), 403)
 	s.config.AI.WritesEnabled = false
 	assert(call("POST", "/api/v1/ai/health/drafts", draft, true, true, uuid.NewString()), 503)
 	s.config.AI.WritesEnabled = true
@@ -156,11 +141,7 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 	if store.writes != 0 {
 		t.Fatal("unauthorized write reached store")
 	}
-	session.ReauthenticatedAt = time.Time{}
-	putSession()
 	assert(call("POST", "/api/v1/ai/health/drafts", draft, true, true, uuid.NewString()), 200)
-	session.ReauthenticatedAt = now
-	putSession()
 	previewPath := "/api/v1/ai/health/meal_decision/revisions/" + store.draft.ID
 	response := call("GET", previewPath, nil, true, false, "")
 	assert(response, 200)
@@ -177,8 +158,6 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 	ep.Name = ""
 	s.config.AI.Inventory = inventoryFixture{ep}
 	now = now.Add(5 * time.Minute)
-	session.ReauthenticatedAt = now
-	putSession()
 	assert(call("POST", "/api/v1/ai/health/publish", pub, true, true, uuid.NewString()), 409)
 	response = call("GET", previewPath, nil, true, false, "")
 	assert(response, 200)

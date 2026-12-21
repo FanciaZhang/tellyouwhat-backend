@@ -83,7 +83,7 @@ func TestPersonalHTTPExistingInventoryAuthClaimAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
 	if err = sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
 		t.Fatal(err)
 	}

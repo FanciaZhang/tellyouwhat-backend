@@ -42,14 +42,10 @@ func TestPromptHTTPPublicationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
-	put := func() {
-		t.Helper()
-		if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	put()
 	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, AI: &AIConfig{WritesEnabled: true}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
 	router.Use(limitAdminRequestBody())
@@ -94,8 +90,6 @@ func TestPromptHTTPPublicationLifecycle(t *testing.T) {
 	check(call("POST", root+"/drafts", input, true, true, uuid.NewString()), 503)
 	s.config.AI.WritesEnabled = true
 	check(call("POST", root+"/drafts", input, true, true, ""), 400)
-	session.ReauthenticatedAt = time.Time{}
-	put()
 	res := call("POST", root+"/drafts", input, true, true, uuid.NewString())
 	check(res, 200)
 	var draft promptconfig.Revision
@@ -117,10 +111,9 @@ func TestPromptHTTPPublicationLifecycle(t *testing.T) {
 		return out.PreviewToken
 	}
 	body := map[string]any{"scope": scope, "revision": draft.ID, "baseVersion": current.ID, "previewToken": preview()}
-	check(call("POST", root+"/publish", body, true, true, uuid.NewString()), 401)
+	check(call("POST", root+"/publish", body, false, true, uuid.NewString()), 401)
+	check(call("POST", root+"/publish", body, true, false, uuid.NewString()), 403)
 	now = now.Add(6 * time.Minute)
-	session.ReauthenticatedAt = now
-	put()
 	check(call("POST", root+"/publish", body, true, true, uuid.NewString()), 409)
 	body["previewToken"] = preview() + "tampered"
 	check(call("POST", root+"/publish", body, true, true, uuid.NewString()), 409)
@@ -129,8 +122,6 @@ func TestPromptHTTPPublicationLifecycle(t *testing.T) {
 	res = call("POST", root+"/publish", body, true, true, key)
 	check(res, 200)
 	now = now.Add(6 * time.Minute)
-	session.ReauthenticatedAt = now
-	put()
 	replay := call("POST", root+"/publish", body, true, true, key)
 	check(replay, 200)
 	if replay.Body.String() != res.Body.String() {

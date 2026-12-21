@@ -118,7 +118,6 @@ function voiceEditor(index,newVoice=false){
   }
   if(!pending)return;
   await aiWork(async generation=>{
-   await reauthenticate();
    const result=await api(voiceBase+'/probe',{method:'POST',csrfRequired:true,idempotencyKey:pending.key,body:pending.body});
    voiceRememberProof(result.voice);voicePersist();sessionStorage.removeItem(pendingKey);pending=null;
    if(generation!==ai.generation)return;
@@ -152,7 +151,7 @@ async function voiceCommand(action,body){
 function voiceSaveDraft(skipSynthesisVerification=false){return aiWork(async generation=>{const draft=await voiceCommand('drafts',voices.edit);if(generation!==ai.generation)return;draft.voices.forEach(voiceRememberProof);voiceReview(draft,skipSynthesisVerification);});}
 function voiceDirectPublication(){
  const candidates=voices.edit.voices.filter(v=>['unreviewed','standard'].includes(v.billingClass));
- if(!candidates.length||!confirm('确认这 '+candidates.length+' 个候选均为标准公共音色，并跳过付费合成验证？下一步将预览变更，发布仍需通行密钥确认。'))return;
+ if(!candidates.length||!confirm('确认这 '+candidates.length+' 个候选均为标准公共音色，并跳过付费合成验证？下一步预览变更。'))return;
  candidates.forEach(v=>{v.billingClass='standard';v.enabled=true;});
  if(!candidates.some(v=>v.id===voices.edit.defaultVoiceID))voices.edit.defaultVoiceID=candidates.sort((a,b)=>a.rank-b.rank)[0].id;
  voicePersist();return voiceSaveDraft(true);
@@ -171,10 +170,10 @@ function voiceReview(draft,skipSynthesisVerification=false){
  for(const id of new Set([...old.keys(),...after.keys()]))if(summaries(old.get(id))!==summaries(after.get(id)))changes.push({id,before:old.get(id),after:after.get(id)});
  const blockers=voiceBlockers(draft,skipSynthesisVerification);
  aiFrame('确认音色目录变更','发布后 App 最多约四小时刷新；服务端立即执行停用限制。',
-  '<div class="card">'+(skipSynthesisVerification?'<p class="notice" id="voice-direct-notice">管理员确认直接开放：跳过付费合成验证，不会生成试听费用。未验证的声音会如实保留未合成验证状态。</p>':'')+'<p>默认声音：'+aiEscape(voices.data.current?.defaultVoiceID||'未设置')+' → '+aiEscape(draft.defaultVoiceID||'未设置')+'</p><p>启用声音：'+before.filter(v=>v.enabled).length+' → '+draft.voices.filter(v=>v.enabled).length+'</p>'+blockers.map(r=>'<p class="notice error">'+aiEscape(r)+'</p>').join('')+'</div><div class="prompt-diff">'+changes.map(c=>'<article class="card"><h3>'+aiEscape(c.after?.name||c.before?.name||c.id)+'</h3><div class="prompt-two"><div><small>当前发布版</small>'+voiceSummary(c.before)+'</div><div><small>候选版本</small>'+voiceSummary(c.after)+'</div></div></article>').join('')+'</div><div class="ai-foot"><button id="voice-edit-again">继续编辑</button><button id="voice-publish" class="primary" data-ai-work '+(blockers.length?'disabled':'')+'>通行密钥确认并发布</button></div>',voiceList);
+  '<div class="card">'+(skipSynthesisVerification?'<p class="notice" id="voice-direct-notice">管理员确认直接开放：跳过付费合成验证，不会生成试听费用。未验证的声音会如实保留未合成验证状态。</p>':'')+'<p>默认声音：'+aiEscape(voices.data.current?.defaultVoiceID||'未设置')+' → '+aiEscape(draft.defaultVoiceID||'未设置')+'</p><p>启用声音：'+before.filter(v=>v.enabled).length+' → '+draft.voices.filter(v=>v.enabled).length+'</p>'+blockers.map(r=>'<p class="notice error">'+aiEscape(r)+'</p>').join('')+'</div><div class="prompt-diff">'+changes.map(c=>'<article class="card"><h3>'+aiEscape(c.after?.name||c.before?.name||c.id)+'</h3><div class="prompt-two"><div><small>当前发布版</small>'+voiceSummary(c.before)+'</div><div><small>候选版本</small>'+voiceSummary(c.after)+'</div></div></article>').join('')+'</div><div class="ai-foot"><button id="voice-edit-again">继续编辑</button><button id="voice-publish" class="primary" data-ai-work '+(blockers.length?'disabled':'')+'>确认发布</button></div>',voiceList);
  $('#voice-edit-again').onclick=voiceList;
  $('#voice-publish').onclick=()=>aiWork(async generation=>{
-  await reauthenticate();await voiceCommand('publish',{revision:draft.version,baseVersion:draft.baseVersion,...(skipSynthesisVerification?{skipSynthesisVerification:true}:{})});
+  await voiceCommand('publish',{revision:draft.version,baseVersion:draft.baseVersion,...(skipSynthesisVerification?{skipSynthesisVerification:true}:{})});
   sessionStorage.removeItem(voiceStorage());ai.dirty=false;if(generation!==ai.generation)return;
   await openVoiceCatalog();notice('音色目录已发布。');
  });
@@ -265,8 +264,6 @@ function voiceBatch(){
   let success=0,processed=0,consecutive=0;
   try{
    for(const v of candidates){
-    if(stopped||generation!==ai.generation)break;
-    const session=await api('/api/v1/session');if(!session.recentlyReauthenticated)await reauthenticate();
     if(stopped||generation!==ai.generation)break;
     v.billingClass='standard';voicePersist();
     const pending={key:uuid(),body:voiceConfiguration(v)},key=voicePendingKey(v);sessionStorage.setItem(key,JSON.stringify(pending));

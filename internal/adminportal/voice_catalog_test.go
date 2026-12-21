@@ -116,7 +116,7 @@ func TestVoiceCatalogHTTPAuthCSRFWriteGateAndNoClientVerification(t *testing.T) 
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
 	if err := sessions.PutSession(context.Background(), adminauth.TokenHash(token), session, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -156,14 +156,21 @@ func TestVoiceCatalogHTTPAuthCSRFWriteGateAndNoClientVerification(t *testing.T) 
 	if r := call("POST", base+"/drafts", map[string]any{"voices": []any{map[string]any{"id": "voice", "approvedPolicySHA256": "forged"}}}, true, session.CSRFToken); r.Code != 400 {
 		t.Fatal("client injected publication approval", r.Code, r.Body.String())
 	}
-	session.ReauthenticatedAt = now.Add(-time.Hour)
-	if err := sessions.PutSession(context.Background(), adminauth.TokenHash(token), session, time.Hour); err != nil {
-		t.Fatal(err)
+	for _, action := range []string{"/publish", "/probe"} {
+		if r := call("POST", base+action, map[string]any{}, false, session.CSRFToken); r.Code != 401 {
+			t.Fatalf("anonymous %s returned %d", action, r.Code)
+		}
+		if r := call("POST", base+action, map[string]any{}, true, ""); r.Code != 403 {
+			t.Fatalf("%s without CSRF returned %d", action, r.Code)
+		}
 	}
-	if r := call("POST", base+"/publish", map[string]any{"skipSynthesisVerification": true}, true, session.CSRFToken); r.Code != 401 || !strings.Contains(r.Body.String(), "reauthentication_required") {
-		t.Fatal("publication skipped fresh authentication", r.Code)
+	if r := call("POST", base+"/publish", map[string]any{"skipSynthesisVerification": true}, true, session.CSRFToken); r.Code != 422 || !strings.Contains(r.Body.String(), "voice_catalog_invalid") {
+		t.Fatal("active session did not reach catalog validation", r.Code, r.Body.String())
 	}
 	repo.user.Role = adminauth.RoleOperator
+	if r := call("POST", base+"/publish", map[string]any{}, true, session.CSRFToken); r.Code != 403 {
+		t.Fatal("operator allowed to publish", r.Code)
+	}
 	if r := call("GET", base, nil, true, session.CSRFToken); r.Code != 403 {
 		t.Fatal("operator acquired AI configuration permission", r.Code)
 	}

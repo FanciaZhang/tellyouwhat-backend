@@ -11,7 +11,7 @@ import (
 
 func (service *Service) ListAdminUsers(context *gin.Context) {
 	writer, request := context.Writer, context.Request
-	if _, ok := service.RequirePermission(writer, request, PermissionUsersManage, "", false, false); !ok {
+	if _, ok := service.RequirePermission(writer, request, PermissionUsersManage, ""); !ok {
 		return
 	}
 	users, err := service.repository.ListUsers(request.Context())
@@ -29,7 +29,7 @@ func (service *Service) ListAdminUsers(context *gin.Context) {
 
 func (service *Service) CreateUserInvitation(context *gin.Context, _ adminhttpapi.CreateUserInvitationParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "", true, true)
+	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "")
 	if !ok {
 		return
 	}
@@ -59,7 +59,7 @@ func (service *Service) CreateUserInvitation(context *gin.Context, _ adminhttpap
 
 func (service *Service) CreateRecoveryInvitation(context *gin.Context, rawUserID adminhttpapi.UserID, _ adminhttpapi.CreateRecoveryInvitationParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "", true, true)
+	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "")
 	if !ok {
 		return
 	}
@@ -129,7 +129,7 @@ func (service *Service) issueInvitation(
 
 func (service *Service) RevokeUserInvitation(context *gin.Context, rawInvitationID adminhttpapi.InvitationID, _ adminhttpapi.RevokeUserInvitationParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "", true, true)
+	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "")
 	if !ok {
 		return
 	}
@@ -153,7 +153,7 @@ func (service *Service) RevokeUserInvitation(context *gin.Context, rawInvitation
 
 func (service *Service) UpdateAdminUser(context *gin.Context, rawUserID adminhttpapi.UserID, _ adminhttpapi.UpdateAdminUserParams) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "", true, true)
+	authenticated, ok := service.RequirePermission(writer, request, PermissionUsersManage, "")
 	if !ok {
 		return
 	}
@@ -206,7 +206,7 @@ func (service *Service) UpdateAdminUser(context *gin.Context, rawUserID adminhtt
 
 func (service *Service) ListAudit(context *gin.Context) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := service.RequireAuthenticated(writer, request, false, false)
+	authenticated, ok := service.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}

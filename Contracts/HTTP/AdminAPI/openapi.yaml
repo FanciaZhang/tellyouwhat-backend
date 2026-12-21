@@ -434,32 +434,6 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/OK" }
         default: { $ref: "#/components/responses/Error" }
-  /api/v1/auth/reauth/options:
-    post:
-      operationId: beginReauthentication
-      tags: [Authentication]
-      parameters:
-        - { $ref: "#/components/parameters/Origin" }
-        - { $ref: "#/components/parameters/CSRFToken" }
-      responses:
-        "200": { $ref: "#/components/responses/OK" }
-        default: { $ref: "#/components/responses/Error" }
-  /api/v1/auth/reauth/finish:
-    post:
-      operationId: finishReauthentication
-      tags: [Authentication]
-      parameters:
-        - { $ref: "#/components/parameters/CeremonyID" }
-        - { $ref: "#/components/parameters/Origin" }
-        - { $ref: "#/components/parameters/CSRFToken" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/WebAuthnCredential" }
-      responses:
-        "200": { $ref: "#/components/responses/OK" }
-        default: { $ref: "#/components/responses/Error" }
   /api/v1/security/passkeys:
     get:
       operationId: listPasskeys
@@ -843,7 +817,7 @@ components:
   schemas:
     VoiceConfiguration: {"type": "object", "additionalProperties": false, "required": ["id", "name", "description", "languages", "styles", "dialects", "supportsPitch", "previewURL", "billingClass", "enabled", "rank", "probeText"], "properties": {"id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "name": {"type": "string", "minLength": 1, "maxLength": 80}, "description": {"type": "string", "maxLength": 500}, "languages": {"type": "array", "minItems": 1, "maxItems": 40, "uniqueItems": true, "items": {"type": "string", "maxLength": 16}}, "styles": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"type": "string", "enum": ["natural", "calm", "storytelling"]}}, "dialects": {"type": "array", "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "maxLength": 16}}, "supportsPitch": {"type": "boolean"}, "previewURL": {"type": "string", "maxLength": 2048}, "billingClass": {"type": "string", "enum": ["unreviewed", "standard", "premium", "voice-slot", "unavailable"]}, "enabled": {"type": "boolean"}, "rank": {"type": "integer", "minimum": 0, "maximum": 10000}, "probeText": {"type": "string", "minLength": 1, "maxLength": 180, "description": "Public synthetic sample; at most 180 UTF-8 bytes."}}}
     VoiceCatalogDraft: {"type": "object", "additionalProperties": false, "required": ["baseVersion", "defaultVoiceID", "voices"], "properties": {"baseVersion": {"type": "string", "maxLength": 36}, "defaultVoiceID": {"type": "string", "maxLength": 128}, "voices": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/components/schemas/VoiceConfiguration"}}}}
-    VoiceCatalogPublication: {"type": "object", "additionalProperties": false, "required": ["baseVersion", "revision"], "properties": {"baseVersion": {"type": "string", "maxLength": 36}, "revision": {"type": "string", "format": "uuid"}, "skipSynthesisVerification": {"type": "boolean", "description": "Explicit administrator approval of standard public voices without paid synthesis verification; publication still requires recent passkey authentication."}}}
+    VoiceCatalogPublication: {"type": "object", "additionalProperties": false, "required": ["baseVersion", "revision"], "properties": {"baseVersion": {"type": "string", "maxLength": 36}, "revision": {"type": "string", "format": "uuid"}, "skipSynthesisVerification": {"type": "boolean", "description": "Allows an authorized administrator to approve standard public voices without paid synthesis verification."}}}
     OfferDeliveryCommand:
       type: object
       additionalProperties: false

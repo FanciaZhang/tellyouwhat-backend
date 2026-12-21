@@ -16,8 +16,7 @@ async function deliveryRun(task){
 }
 async function deliveryCommand(body){
  const d=delivery;if(!d?.poolID)throw new Error('请重新选择码池');
- const invoke=()=>api(deliveryPath(d),{method:'POST',body,csrfRequired:true});
- try{return await invoke();}catch(e){if(e.code!=='reauthentication_required')throw e;await reauthenticate();if(delivery!==d)throw new Error('页面已切换，请重新操作');return await invoke();}
+ return api(deliveryPath(d),{method:'POST',body,csrfRequired:true});
 }
 async function openOfferInventory(id,personal=false){
  const offer=state.offerData?.offers?.find(o=>o.id===id);if(!offer)return;
@@ -125,7 +124,7 @@ function showDeliverySecret(r,code){
 }
 function showDeliveryLink(r){
  const data=delivery.data,records=data.verifiedSubscriptions||[];
- const dialog=deliveryDialog('关联已验证订阅',`<p class="warning">这是管理员根据外部核对结果建立的关联。Apple 不提供领取人姓名或具体一次性码，不能仅凭日期或数量猜测归属。</p><form id="delivery-link-form"><label>已核对的订阅凭据<select name="reference" required><option value="">请选择明确核对过的记录</option>${records.map(v=>`<option value="${escapeHTML(v.reference)}" ${v.linkedRequestID?'disabled':''}>${escapeHTML(v.reference.slice(0,12))}… · ${formatTime(v.firstObservedAt)}${v.linkedRequestID?'（已关联）':''}</option>`).join('')}</select></label>${data.moreVerified?'<p class="muted">仅列出最近 100 个订阅。</p>':''}<label class="check"><input type="checkbox" required>我有独立依据确认这条订阅属于该领取人</label><button class="primary">验证并关联</button><p id="delivery-link-error" class="muted" role="alert"></p></form>`);
+ const dialog=deliveryDialog('关联已验证订阅',`<p class="warning">这是管理员根据外部核对结果建立的关联。Apple 不提供领取人姓名或具体一次性码，不能仅凭日期或数量猜测归属。</p><form id="delivery-link-form"><label>已核对的订阅凭据<select name="reference" required><option value="">请选择明确核对过的记录</option>${records.map(v=>`<option value="${escapeHTML(v.reference)}" ${v.linkedRequestID?'disabled':''}>${escapeHTML(v.reference.slice(0,12))}… · ${formatTime(v.firstObservedAt)}${v.linkedRequestID?'（已关联）':''}</option>`).join('')}</select></label>${data.moreVerified?'<p class="muted">仅列出最近 100 个订阅。</p>':''}<label class="check"><input type="checkbox" required>我有独立依据确认这条订阅属于该领取人</label><button class="primary">确认关联</button><p id="delivery-link-error" class="muted" role="alert"></p></form>`);
  const d=delivery;dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;try{if(delivery!==d)return;await deliveryCommand({action:'link_verified',requestID:r.id,version:r.version,reference:form.reference.value});dialog.close();await refreshDelivery();deliveryMessage('已记录管理员关联；领取人身份并非由 Apple 验证');}catch(e){dialog.querySelector('#delivery-link-error').textContent=e.message;}finally{button.disabled=false;}};
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)document.querySelector('#delivery-secret-dialog[data-clear-on-hide]')?.remove();});
@@ -146,13 +145,6 @@ function renderDeliveryReport(data){
 
 const personalDrafts=new Map();
 const personalPath=d=>`/api/v1/apps/${encodeURIComponent(d.app)}/offers/${encodeURIComponent(d.offer.id)}/personal-deliveries`;
-async function personalAPI(d,path,options){
- try{return await api(path,options);}catch(e){
-  if(e.code!=='reauthentication_required')throw e;
-  await reauthenticate();if(delivery!==d)throw new Error('页面已切换，请重新操作');
-  return await api(path,options);
- }
-}
 function personalSubmitState(d){
  if(delivery!==d)return;
  const form=$('#personal-form'),button=form.querySelector('[type=submit]');
@@ -191,20 +183,20 @@ async function openPersonalDelivery(offerID){
   try{
    if(delivery!==d)return;
    if(d.batchPending){
-    const result=await personalAPI(d,`/api/v1/apps/${encodeURIComponent(d.app)}/offers/${encodeURIComponent(d.offer.id)}/one-time-code-batches`,{method:'POST',csrfRequired:true,idempotencyKey:d.batchPending.key,body:d.batchPending.body});
+    const result=await api(`/api/v1/apps/${encodeURIComponent(d.app)}/offers/${encodeURIComponent(d.offer.id)}/one-time-code-batches`,{method:'POST',csrfRequired:true,idempotencyKey:d.batchPending.key,body:d.batchPending.body});
     if(!result.codePool?.id)throw new Error('暂时无法确认新兑换码，请重试同一次操作');
     d.pending.poolID=result.codePool.id;
     // These codes were just generated for this flow and have not been distributed.
     d.pending.confirmUnissued=!result.deliveryReady;
     d.createdPool=result.codePool;d.batchPending=null;
    }
-   const result=await personalAPI(d,personalPath(d),{method:'POST',csrfRequired:true,body:d.pending});
+   const result=await api(personalPath(d),{method:'POST',csrfRequired:true,body:d.pending});
    if(delivery!==d)return;
    personalDrafts.delete(d.draftKey);d.pending=null;d.createdPool=null;d.forceNew=false;d.requestKey=uuid();form.elements.name.value='';d.cursor='';
    // A failed list refresh must not hide a successfully generated claim link.
    showPersonalLink(result);await refreshPersonal(d).catch(()=>deliveryMessage('领取链接已生成，记录暂未刷新，可稍后点刷新查看。'));
   }catch(e){if(delivery===d){
-   if(!d.batchPending&&!d.createdPool&&['inventory_unavailable','invalid_delivery','delivery_not_found','reauthentication_required','forbidden'].includes(e.code))d.pending=null;
+   if(!d.batchPending&&!d.createdPool&&['inventory_unavailable','invalid_delivery','delivery_not_found','forbidden'].includes(e.code))d.pending=null;
    deliveryMessage(d.pending?`${e.message}。点击重试会继续同一次操作，不会重复生成或分配。`:e.message,true);
    await refreshPersonal(d).catch(()=>{});
   }}finally{d.busy=false;if(delivery===d){personalSubmitState(d);$('#delivery-back').disabled=false;if(!d.pending)personalDrafts.delete(d.draftKey);}}
@@ -250,7 +242,7 @@ async function refreshPersonal(d){
  $$('[data-personal-pool]').forEach(b=>b.onclick=()=>openDeliveryPool(d,b.dataset.personalPool));
  $$('[data-personal-link]').forEach(b=>b.onclick=async()=>{
   if(d.busy)return;d.busy=true;b.disabled=true;
-  try{const result=await personalAPI(d,personalPath(d),{method:'POST',csrfRequired:true,body:{action:'resume',requestKey:b.dataset.personalLink}});if(delivery===d)showPersonalLink(result);}
+  try{const result=await api(personalPath(d),{method:'POST',csrfRequired:true,body:{action:'resume',requestKey:b.dataset.personalLink}});if(delivery===d)showPersonalLink(result);}
   catch(e){if(delivery===d)deliveryMessage(e.message,true);}
   finally{d.busy=false;if(b.isConnected)b.disabled=false;}
  });

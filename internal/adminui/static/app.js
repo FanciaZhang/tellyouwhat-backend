@@ -246,14 +246,9 @@ function offerCard(offer,metric,writesEnabled,metricsAvailable,environment,summa
   return `<article class="card offer"><div><h3>${escapeHTML(offer.name)}</h3>${offer.productID?`<p class="muted">${escapeHTML(offer.subscriptionName||offer.productID)}<br><small>${escapeHTML(offer.productID)}</small></p>`:''}<div class="chips">${chips.map((v,i)=>`<span class="chip ${!offer.active&&i===chips.length-1?'inactive':''}">${escapeHTML(v)}</span>`).join('')}</div><p class="muted"><small>${environment==='production'?'正式':'沙盒'}已生成 ${environment==='production'?offer.productionCodeCount:offer.sandboxCodeCount} 次兑换额度 · ${observed}</small></p>${legacy}<p class="muted"><small>${tracked}</small></p>${metric?`<small class="muted">最近收到核销记录：${formatTime(metric.lastRedeemedAt)}</small>`:''}</div><div class="offer-actions">${actions}</div></article>`;
 }
 
-async function reauthenticate() {
-  await ceremony("/api/v1/auth/reauth/options", "/api/v1/auth/reauth/finish");
-}
-
 async function deactivate(id, name) {
   if (!confirm(`停用“${name}”？\n\n停用后不能重新启用，未使用的邀请码将无法再兑换。`)) return;
   await run(async () => {
-    await reauthenticate();
     await api(appPath(`/offers/${encodeURIComponent(id)}/deactivate`), { method: "POST", body: {}, csrfRequired: true, idempotent: true });
     notice("Offer 已停用");
     await loadOffers();
@@ -282,8 +277,7 @@ function poolRow(pool) {
   return `<div class="pool"><span><strong>${escapeHTML(title)}</strong><br>${pool.numberOfCodes} 次 · 到期 ${escapeHTML(pool.expirationDate || "未设置")}</span>${pool.kind === "oneTime" ? `<button type="button" class="secondary" data-download-batch="${escapeHTML(pool.id)}">下载 CSV</button>` : ""}</div>`;
 }
 
-async function downloadBatch(id, shouldReauthenticate = true) {
-  if (shouldReauthenticate) await reauthenticate();
+async function downloadBatch(id) {
   const response = await fetch(appPath(`/one-time-code-batches/${encodeURIComponent(id)}/download`), {
     method: "POST", headers: { "X-Admin-CSRF": state.csrf }, credentials: "same-origin"
   });
@@ -328,7 +322,6 @@ async function loadPasskeys() {
 async function removePasskey(id) {
   if (!confirm("移除这枚通行密钥？\n\n安全信息变化后，当前设备也需要重新登录。")) return;
   await run(async () => {
-    await reauthenticate();
     await api(`/api/v1/security/passkeys/${encodeURIComponent(id)}`, { method: "DELETE", csrfRequired: true });
     location.reload();
   });
@@ -385,7 +378,6 @@ async function saveUser(userID) {
   if (role === "operator" && appIDs.length === 0) { notice("运营人员至少需要分配一个 App", true); return; }
   if (!confirm(`保存“${originalName}”的角色和权限？\n\n如果角色、状态或 App 范围发生变化，该人员的现有后台会话会立即失效。`)) return;
   await run(async () => {
-    await reauthenticate();
     const data = await api(`/api/v1/admin/users/${encodeURIComponent(userID)}`, {
       method: "PATCH", body: { displayName: originalName, role, status, appIDs }, csrfRequired: true
     });
@@ -397,7 +389,6 @@ async function saveUser(userID) {
 async function recoverUser(userID) {
   if (!confirm("为这个人签发恢复邀请？\n\n签发后，其现有通行密钥和所有后台会话会立即失效。")) return;
   await run(async () => {
-    await reauthenticate();
     const data = await api(`/api/v1/admin/users/${encodeURIComponent(userID)}/recovery-invitations`, {
       method: "POST", body: {}, csrfRequired: true
     });
@@ -412,7 +403,6 @@ async function revokeInvitation(invitationID, kind) {
     : "撤销这个邀请？";
   if (!confirm(warning)) return;
   await run(async () => {
-    await reauthenticate();
     await api(`/api/v1/admin/invitations/${encodeURIComponent(invitationID)}`, { method: "DELETE", csrfRequired: true });
     notice("邀请已撤销");
     await loadPeople();
@@ -515,7 +505,6 @@ $("#add-passkey").onclick = () => {
   const displayName = prompt("给这枚通行密钥起一个名称", "备用通行密钥")?.trim();
   if (!displayName) return;
   run(async () => {
-    await reauthenticate();
     await ceremony("/api/v1/security/passkeys/options", "/api/v1/security/passkeys/finish", { displayName });
     notice("新的通行密钥已登记");
     await loadPasskeys();
@@ -541,7 +530,6 @@ $("#invite-form").onsubmit = event => {
     const role = form.get("role");
     const appIDs = form.getAll("appIDs");
     if (role === "operator" && appIDs.length === 0) throw new Error("运营人员至少需要分配一个 App");
-    await reauthenticate();
     const data = await api("/api/v1/admin/invitations", {
       method: "POST", body: { displayName: form.get("displayName").trim(), role, appIDs }, csrfRequired: true
     });
@@ -573,7 +561,6 @@ $("#offer-form").onsubmit = event => {
 };
 
 $("#confirm-create").onclick = () => run(async () => {
-  await reauthenticate();
   await api(appPath("/offers"), {
     method: "POST", body: { draft: state.preview.draft, previewToken: state.preview.previewToken },
     csrfRequired: true, idempotent: true
@@ -591,7 +578,6 @@ $("#codes-form").onsubmit = event => {
     const form = new FormData(event.currentTarget);
     const id = form.get("offerID");
     const kind = form.get("kind");
-    await reauthenticate();
     const body = { numberOfCodes: Number(form.get("numberOfCodes")), expirationDate: form.get("expirationDate") };
     if (kind === "custom") body.code = form.get("code").trim();
     else body.environment = form.get("environment");

@@ -77,7 +77,7 @@ func (s *Server) syncDeliveryPool(ctx context.Context, app, offer, pool string) 
 	return offerdelivery.Pool{}, offerdelivery.ErrNotFound
 }
 
-func (s *Server) deliveryAccess(c *gin.Context, app string, write, recent bool) (string, bool) {
+func (s *Server) deliveryAccess(c *gin.Context, app string, write bool) (string, bool) {
 	c.Header("Cache-Control", "no-store")
 	if _, _, ok := s.offerManager(c.Writer, app); !ok {
 		return "", false
@@ -86,7 +86,7 @@ func (s *Server) deliveryAccess(c *gin.Context, app string, write, recent bool) 
 	if write {
 		permission = adminauth.PermissionOfferManage
 	}
-	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, permission, app, write, recent)
+	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, permission, app)
 	if !ok {
 		return "", false
 	}
@@ -100,7 +100,7 @@ func (s *Server) GetOfferDelivery(c *gin.Context, app adminhttpapi.AppID, offer 
 	s.readOfferDelivery(c, app, offer, pool, "", "", c.Query("cursor"))
 }
 func (s *Server) readOfferDelivery(c *gin.Context, app, offer, pool, query, status, cursor string) {
-	if _, ok := s.deliveryAccess(c, app, false, false); !ok {
+	if _, ok := s.deliveryAccess(c, app, false); !ok {
 		return
 	}
 	p, err := s.config.Delivery.GetPool(c.Request.Context(), app, pool)
@@ -178,7 +178,7 @@ type deliveryCommand struct {
 }
 
 func (s *Server) CommandOfferDelivery(c *gin.Context, app adminhttpapi.AppID, offer adminhttpapi.OfferID, pool string, _ adminhttpapi.CommandOfferDeliveryParams) {
-	if _, ok := s.deliveryAccess(c, app, false, false); !ok {
+	if _, ok := s.deliveryAccess(c, app, false); !ok {
 		return
 	}
 	var in deliveryCommand
@@ -186,14 +186,10 @@ func (s *Server) CommandOfferDelivery(c *gin.Context, app adminhttpapi.AppID, of
 		return
 	}
 	if in.Action == "search" {
-		if _, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionOfferRead, app, true, false); !ok {
-			return
-		}
 		s.readOfferDelivery(c, app, offer, pool, in.Query, in.Status, in.Cursor)
 		return
 	}
-	recent := in.Action == "reveal" || in.Action == "import" || in.Action == "confirm_inventory" || in.Action == "link_verified" || in.Action == "record_external" || in.Action == "share_claim" || in.Action == "revoke_claim"
-	actor, ok := s.deliveryAccess(c, app, true, recent)
+	actor, ok := s.deliveryAccess(c, app, true)
 	if !ok {
 		return
 	}

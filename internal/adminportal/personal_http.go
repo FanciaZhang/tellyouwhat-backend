@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Server) ListPersonalDeliveries(c *gin.Context, app adminhttpapi.AppID, offer adminhttpapi.OfferID, _ adminhttpapi.ListPersonalDeliveriesParams) {
-	if _, ok := s.deliveryAccess(c, app, false, false); !ok {
+	if _, ok := s.deliveryAccess(c, app, false); !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -107,7 +107,7 @@ func (s *Server) personalPools(ctx context.Context, app, offer string) ([]person
 }
 
 func (s *Server) CreatePersonalDelivery(c *gin.Context, app adminhttpapi.AppID, offer adminhttpapi.OfferID, _ adminhttpapi.CreatePersonalDeliveryParams) {
-	actor, ok := s.deliveryAccess(c, app, true, true)
+	actor, ok := s.deliveryAccess(c, app, true)
 	if !ok {
 		return
 	}

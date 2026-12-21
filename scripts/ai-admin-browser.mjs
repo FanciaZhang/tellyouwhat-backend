@@ -38,7 +38,7 @@ try {
   await page.locator('[name=webSearchEnabled]').check();
   await page.getByRole('button',{name:'预览变更',exact:true}).click();
   await page.getByRole('heading',{name:'确认参数变更',exact:true}).waitFor();
-  await page.getByRole('button',{name:'通行密钥确认并发布'}).click();
+  await page.getByRole('button',{name:'确认发布'}).click();
   await notice('配置已发布');
   config=await checkAPI('/api/v1/ai/health');
   const row=config.operations.find(r=>r.operation==='meal_decision');
@@ -60,14 +60,14 @@ try {
   console.log('PASS complete cloud catalog, selected account prices, scoped protocol checks and real native DryRun');
   if(process.env.ARK_BROWSER_TEST_SCREENSHOT)await page.screenshot({path:process.env.ARK_BROWSER_TEST_SCREENSHOT,fullPage:true});
   if(process.env.ARK_BROWSER_TEST_READ_ONLY!=='1'){
-    await page.getByRole('button',{name:'通行密钥确认并开始'}).click();
+    await page.getByRole('button',{name:'开始切换'}).click();
     await notice('操作已保存');
     const deadline=Date.now()+180000;let detail;
     do{detail=await checkAPI('/api/v1/ai/endpoints/'+endpoint);if(detail.rolling?.RollingGray>0)break;await new Promise(resolve=>setTimeout(resolve,2000));}while(Date.now()<deadline);
     assert.ok(detail.rolling?.RollingGray>0,'durable native start did not reach cloud');
     await page.getByRole('button',{name:'立即刷新'}).click();
     await page.getByRole('button',{name:'撤销本次灰度',exact:true}).click();
-    await page.getByRole('button',{name:'通行密钥确认并提交'}).click();
+    await page.getByRole('button',{name:'确认提交'}).click();
     const cancelDeadline=Date.now()+180000;
     do{detail=await checkAPI('/api/v1/ai/endpoints/'+endpoint);if(detail.commands.some(c=>c.input.action==='cancel'&&c.state==='succeeded'))break;await new Promise(resolve=>setTimeout(resolve,2000));}while(Date.now()<cancelDeadline);
     assert.ok(detail.commands.some(c=>c.input.action==='cancel'&&c.state==='succeeded'));

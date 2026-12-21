@@ -65,7 +65,7 @@ func (s *Server) evaluationSample(c *gin.Context, id string) (prompteval.Sample,
 	return s.config.Evaluations.SampleForActor(c.Request.Context(), id, voiceDebugOwner(c), s.now())
 }
 func (s *Server) ListEvaluationSamples(c *gin.Context) {
-	if _, ok := s.promptsAccess(c, false, false); !ok {
+	if _, ok := s.promptsAccess(c, false); !ok {
 		return
 	}
 	if _, ok := s.evaluationAccess(c, false); !ok {

@@ -38,7 +38,7 @@ await page.route('**/api/**',async route=>{
 });
 try{
  await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'networkidle'});
- await page.evaluate(async()=>{state.currentApp='health';state.csrf='fixture';reauthenticate=async()=>{};$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');await loadOffers();});
+ await page.evaluate(async()=>{state.currentApp='health';state.csrf='fixture';$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');await loadOffers();});
  await page.getByRole('button',{name:'熟人发放',exact:true}).click();
  const name=page.locator('#personal-form [name=name]');await name.pressSequentially('pro');assert.equal(await name.inputValue(),'pro');await name.fill('小王');
  assert.equal(await page.locator('#personal-form input').count(),1);

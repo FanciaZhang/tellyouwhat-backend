@@ -21,6 +21,8 @@ let catalogReady=new Promise(resolve=>{releaseCatalog=resolve;});
 const context=await browser.newContext({viewport:{width:1280,height:1000}}),page=await context.newPage(),errors=[];
 await page.addInitScript(()=>{window.cspFailures=[];document.addEventListener('securitypolicyviolation',e=>window.cspFailures.push(e.violatedDirective));});
 page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+const authRequests=[];
+page.on('request',request=>{const path=new URL(request.url()).pathname;if(path.startsWith('/api/v1/auth/'))authRequests.push(path);});
 await page.route('**/api/**',async route=>{
  const request=route.request(),url=new URL(request.url()),pathname=url.pathname;let data={},status=200;
  if(pathname==='/api/v1/session'){status=401;data={error:{message:'login'}};}
@@ -90,20 +92,19 @@ async function testModelSearch(){
 }
 try{
  await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'networkidle'});
- await page.evaluate(async()=>{state.user={id:'fixture'};state.csrf='fixture';window.passkeyChecks=0;reauthenticate=async()=>{window.passkeyChecks++;};$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');$('#ai-section').classList.remove('hidden');$('#operations-section').classList.add('hidden');await loadAI();});
+ await page.evaluate(async()=>{state.user={id:'fixture',role:'admin'};state.csrf='fixture';$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');$('#ai-section').classList.remove('hidden');$('#operations-section').classList.add('hidden');await loadAI();});
  assert.equal(await page.locator('[data-ai-row]').count(),8);
  await page.locator('[data-ai-params="4"]').click();await page.locator('[name=reasoningEffort]').selectOption('high');await page.locator('[name=webSearchEnabled]').check();await page.getByRole('button',{name:'预览变更',exact:true}).click();await waitHeading('确认参数变更');
- assert.equal(await page.evaluate(()=>window.passkeyChecks),0);
- await page.getByRole('button',{name:'通行密钥确认并发布'}).click();await waitHeading('AI 管理');assert.equal(rows[4].current.policy.reasoningEffort,'high');assert.equal(await page.evaluate(()=>window.passkeyChecks),1);
+ await page.getByRole('button',{name:'确认发布'}).click();await waitHeading('AI 管理');assert.equal(rows[4].current.policy.reasoningEffort,'high');
  await testModelSearch();
  await page.getByRole('searchbox').fill('DeepSeek');assert.equal(await page.locator('[data-ai-model]').count(),1);await page.getByRole('searchbox').fill('Seedream');await page.locator('[data-ai-model]').click();await settle();await page.getByRole('button',{name:'检查并预览'}).click();await page.locator('#ai-error').waitFor();assert.equal(posts,0);
- await page.getByRole('button',{name:'← 返回',exact:true}).click();await page.getByRole('searchbox').fill('2.1');await page.locator('[data-ai-model]').click();await settle();await page.getByRole('button',{name:'检查并预览'}).click();await waitHeading('确认模型切换');assert.equal(await page.evaluate(()=>window.passkeyChecks),1);
- await page.getByRole('button',{name:'通行密钥确认并开始'}).dblclick();await waitHeading('正在切换模型');assert.equal(posts,1);assert.equal(await page.evaluate(()=>window.passkeyChecks),2);
- assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'),'90');await page.getByRole('button',{name:'回退一个阶段',exact:true}).click();await waitHeading('回退一个阶段');await page.getByRole('button',{name:'通行密钥确认并提交'}).click();await waitHeading('正在切换模型');assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'),'88');
+ await page.getByRole('button',{name:'← 返回',exact:true}).click();await page.getByRole('searchbox').fill('2.1');await page.locator('[data-ai-model]').click();await settle();await page.getByRole('button',{name:'检查并预览'}).click();await waitHeading('确认模型切换');
+ await page.getByRole('button',{name:'开始切换'}).dblclick();await waitHeading('正在切换模型');assert.equal(posts,1);
+ assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'),'90');await page.getByRole('button',{name:'回退一个阶段',exact:true}).click();await waitHeading('回退一个阶段');await page.getByRole('button',{name:'确认提交'}).click();await waitHeading('正在切换模型');assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'),'88');
  rolling.RollingGray=100;rows[3].endpoint.ModelReference.FoundationModel=target;commands[0].state='succeeded';
  await page.getByRole('button',{name:'立即刷新'}).click();await waitHeading('模型切换已完成');assert.equal(await page.getByRole('button',{name:'回退一个阶段',exact:true}).count(),0);await page.getByRole('button',{name:'切回原模型',exact:true}).click();await waitHeading('检查切换条件');assert.ok(await page.locator('#ai-view').innerText().then(t=>t.includes(source.Name)));
  await page.getByRole('button',{name:'← 返回',exact:true}).click();await page.getByRole('button',{name:'← 返回',exact:true}).click();await waitHeading('AI 管理');
  for(const width of [360,390,736,1280]){for(const colorScheme of ['light','dark']){await page.setViewportSize({width,height:1000});await page.emulateMedia({colorScheme});await overflow();if(process.env.AI_UI_SCREENSHOT_DIR){await fs.mkdir(process.env.AI_UI_SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.AI_UI_SCREENSHOT_DIR,`overview-${width}-${colorScheme}.png`),fullPage:true});}}}
  await page.getByRole('tab',{name:'模型与接入点',exact:true}).click();await settle();assert.equal(await page.locator('.ai-row').count(),8);await page.getByRole('tab',{name:'变更记录',exact:true}).click();await settle();assert.ok(await page.locator('.ai-history-row').count()>=2);
- assert.deepEqual(errors,[]);assert.deepEqual(await page.evaluate(()=>window.cspFailures),[]);console.log('PASS sequential typing, caret/selection editing, IME composition, delayed catalog, pagination, overview, incompatibility, one Passkey, publish, duplicate guard, 90% rollback, completion/reverse, history and responsive light/dark layouts');
+ assert.deepEqual(errors,[]);assert.deepEqual(await page.evaluate(()=>window.cspFailures),[]);assert.deepEqual(authRequests,[]);console.log('PASS sequential typing, caret/selection editing, IME composition, delayed catalog, pagination, overview, incompatibility, session-based publish, duplicate guard, 90% rollback, completion/reverse, history and responsive light/dark layouts');
 }finally{releaseCatalog();await browser.close();server.close();}

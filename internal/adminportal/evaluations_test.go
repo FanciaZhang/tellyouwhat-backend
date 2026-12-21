@@ -48,14 +48,10 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
-	put := func() {
-		t.Helper()
-		if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	put()
 	cipher, _ := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	evaluations := &prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Hour}}
 	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
@@ -98,8 +94,6 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{"sampleIDs": input.SampleIDs, "candidates": []any{map[string]any{"revision": current.ID, "label": "当前版"}}})
 	_ = json.Unmarshal(raw, &input)
 	check(call("POST", root+"/preview", input, true, false, ""), 403)
-	session.ReauthenticatedAt = time.Time{}
-	put()
 	res := call("POST", root+"/preview", input, true, true, "")
 	check(res, 200)
 	var preview struct {

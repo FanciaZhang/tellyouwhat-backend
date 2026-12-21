@@ -14,8 +14,8 @@ type VoiceDiscovery interface {
 	Candidates(context.Context) (readaloud.DiscoveredVoices, error)
 }
 
-func (s *Server) voiceCatalogAccess(c *gin.Context, write, reauth bool) (adminauth.Authenticated, bool) {
-	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "journal", write, reauth)
+func (s *Server) voiceCatalogAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
+	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "journal")
 	if !ok {
 		return auth, false
 	}
@@ -54,7 +54,7 @@ func voiceCatalogFailure(c *gin.Context, err error) {
 	}
 }
 func (s *Server) GetVoiceCatalog(c *gin.Context) {
-	if _, ok := s.voiceCatalogAccess(c, false, false); !ok {
+	if _, ok := s.voiceCatalogAccess(c, false); !ok {
 		return
 	}
 	current, err := s.config.VoiceCatalog.EditingBase(c.Request.Context())
@@ -68,7 +68,7 @@ func (s *Server) GetVoiceCatalog(c *gin.Context) {
 	writeJSON(c.Writer, 200, map[string]any{"current": value, "writesEnabled": s.config.VoiceWritesEnabled, "syncEnabled": s.config.VoiceDiscovery != nil, "probesEnabled": s.config.VoiceProbe != nil})
 }
 func (s *Server) ListVoiceCatalogHistory(c *gin.Context, params adminhttpapi.ListVoiceCatalogHistoryParams) {
-	if _, ok := s.voiceCatalogAccess(c, false, false); !ok {
+	if _, ok := s.voiceCatalogAccess(c, false); !ok {
 		return
 	}
 	cursor := ""
@@ -83,7 +83,7 @@ func (s *Server) ListVoiceCatalogHistory(c *gin.Context, params adminhttpapi.Lis
 	writeJSON(c.Writer, 200, history)
 }
 func (s *Server) GetVoiceCatalogRevision(c *gin.Context, id string) {
-	if _, ok := s.voiceCatalogAccess(c, false, false); !ok {
+	if _, ok := s.voiceCatalogAccess(c, false); !ok {
 		return
 	}
 	r, err := s.config.VoiceCatalog.Get(c.Request.Context(), id)
@@ -94,7 +94,7 @@ func (s *Server) GetVoiceCatalogRevision(c *gin.Context, id string) {
 	writeJSON(c.Writer, 200, r)
 }
 func (s *Server) CreateVoiceCatalogDraft(c *gin.Context, _ adminhttpapi.CreateVoiceCatalogDraftParams) {
-	auth, ok := s.voiceCatalogAccess(c, true, false)
+	auth, ok := s.voiceCatalogAccess(c, true)
 	if !ok {
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) CreateVoiceCatalogDraft(c *gin.Context, _ adminhttpapi.CreateVo
 	writeJSON(c.Writer, 200, r)
 }
 func (s *Server) PublishVoiceCatalog(c *gin.Context, _ adminhttpapi.PublishVoiceCatalogParams) {
-	auth, ok := s.voiceCatalogAccess(c, true, true)
+	auth, ok := s.voiceCatalogAccess(c, true)
 	if !ok {
 		return
 	}
@@ -134,7 +134,7 @@ func (s *Server) PublishVoiceCatalog(c *gin.Context, _ adminhttpapi.PublishVoice
 	writeJSON(c.Writer, 200, r)
 }
 func (s *Server) SyncVoiceCatalog(c *gin.Context, _ adminhttpapi.SyncVoiceCatalogParams) {
-	if _, ok := s.voiceCatalogAccess(c, true, false); !ok {
+	if _, ok := s.voiceCatalogAccess(c, true); !ok {
 		return
 	}
 	if s.config.VoiceDiscovery == nil {
@@ -149,7 +149,7 @@ func (s *Server) SyncVoiceCatalog(c *gin.Context, _ adminhttpapi.SyncVoiceCatalo
 	writeJSON(c.Writer, 200, inventory)
 }
 func (s *Server) ProbeVoiceCatalogVoice(c *gin.Context, _ adminhttpapi.ProbeVoiceCatalogVoiceParams) {
-	auth, ok := s.voiceCatalogAccess(c, true, true)
+	auth, ok := s.voiceCatalogAccess(c, true)
 	if !ok {
 		return
 	}

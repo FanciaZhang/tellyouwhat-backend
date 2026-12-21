@@ -11,6 +11,8 @@ const params={model:'ep-journal',reasoningEffort:'disabled',temperature:null,max
 const policy={systemPrompt:'',journal:{entryTitlePrompt:'从完整正文中起一个自然、简短、有依据的标题；可摘句、概括或含蓄表达，不覆盖手写标题。',organize:{prompt:'只整理原文明示的事实。',lite:{...params},pro:{...params},liteMaxCharacters:6000,liteMaxBooks:24,liteMaxTags:80},voice:{prompt:'保留手动修改，只有后续口述才能纠正已修改内容。'.repeat(40),removeRepetition:true,parameters:{...params},automaticPunctuation:true,normalizeNumbers:true},defaultStyle:'natural',styles:['自然记录','轻快活泼','严谨纪实','日常流水','散文随笔'].map((name,i)=>({id:i===0?'natural':'style-'+i,name,description:'理顺表达，保留自己的语气。',example:'下班后去了河边散步。',prompt:'保留已有细节。',enabled:true,order:i}))}};
 let current={id:'published',scope:'journal',policy,createdAt:new Date().toISOString()},draft;
 const context=await browser.newContext({viewport:{width:390,height:844}});const page=await context.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
+const authRequests=[];
+page.on('request',request=>{const path=new URL(request.url()).pathname;if(path.startsWith('/api/v1/auth/'))authRequests.push(path);});
 await page.route('**/api/**',async route=>{const u=new URL(route.request().url());let data,status=200;
  if(u.pathname==='/api/v1/session'){status=401;data={error:{message:'login'}};}
  else if(u.pathname==='/api/v1/ai/health')data={operations:[],writesEnabled:true};
@@ -25,7 +27,7 @@ await page.route('**/api/**',async route=>{const u=new URL(route.request().url()
 });
 try{
  await page.goto(`http://127.0.0.1:${server.address().port}`,{waitUntil:'networkidle'});
- await page.evaluate(async()=>{state.user={id:'fixture',role:'admin'};state.csrf='fixture';window.checks=0;reauthenticate=async()=>window.checks++;$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');$('#ai-section').classList.remove('hidden');$('#operations-section').classList.add('hidden');await loadAI();});
+ await page.evaluate(async()=>{state.user={id:'fixture',role:'admin'};state.csrf='fixture';$('#auth').classList.add('hidden');$('#workspace').classList.remove('hidden');$('#ai-section').classList.remove('hidden');$('#operations-section').classList.add('hidden');await loadAI();});
  await page.getByRole('button',{name:'手记 · 智能整理',exact:false}).click();
  const titlePolicy=page.locator('[name="journal.entryTitlePrompt"]');assert((await titlePolicy.inputValue()).includes('完整正文'));await titlePolicy.fill('按正文选择有记忆点的标题，不制造情节。');
  const titleOutput=process.env.PROMPT_UI_SCREENSHOT_DIR;if(titleOutput){await fs.mkdir(titleOutput,{recursive:true});for(const color of ['light','dark']){await page.emulateMedia({colorScheme:color});await page.setViewportSize({width:1100,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(titleOutput,`post-organization-title-policy-${color}.png`),fullPage:true});}await page.setViewportSize({width:390,height:844});await page.emulateMedia({colorScheme:'light'});}
@@ -39,6 +41,6 @@ try{
  const output=process.env.PROMPT_UI_SCREENSHOT_DIR;if(output)await fs.mkdir(output,{recursive:true});
  for(const color of ['light','dark'])for(const width of [390,1100]){await page.emulateMedia({colorScheme:color});await page.setViewportSize({width,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'horizontal overflow');if(output)await page.screenshot({path:path.join(output,`styles-${width}-${color}.png`),fullPage:true});}
  await page.getByRole('button',{name:'保存草稿并预览'}).click();await page.getByRole('heading',{name:'确认配置变更'}).waitFor();await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'当前发布版',exact:true}).click();assert.equal(await page.locator('.prompt-diff').getAttribute('data-version'),'before');await page.getByRole('button',{name:'候选版本',exact:true}).click();if(output)await page.screenshot({path:path.join(output,'compare-mobile-dark.png'),fullPage:true});
- await page.getByRole('button',{name:'Passkey 确认并发布'}).click();await page.getByRole('heading',{name:'手记 · 写作风格',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.checks),1);assert.equal(current.policy.journal.styles[5].name,'克制叙述');assert.deepEqual(errors,[]);
- console.log('PASS: stable typing/caret/IME, draft retention, model catalog, styles, mobile/dark layouts, comparison, single Passkey publication');
+ await page.getByRole('button',{name:'确认发布'}).click();await page.getByRole('heading',{name:'手记 · 写作风格',exact:true}).waitFor();assert.equal(current.policy.journal.styles[5].name,'克制叙述');assert.deepEqual(errors,[]);
+ assert.deepEqual(authRequests,[]);console.log('PASS: stable typing/caret/IME, draft retention, model catalog, styles, mobile/dark layouts, comparison, session-based publication');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

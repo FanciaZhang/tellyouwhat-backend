@@ -10,7 +10,7 @@ import (
 
 // Debug access never grants prompt publication or account-wide AI management.
 func (s *Server) voiceDebugAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
-	a, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionVoiceDebug, "journal", write, false)
+	a, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionVoiceDebug, "journal")
 	if !ok {
 		return a, false
 	}

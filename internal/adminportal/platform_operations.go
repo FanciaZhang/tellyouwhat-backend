@@ -18,8 +18,8 @@ import (
 	"github.com/tellyouwhat/backend/internal/platformops"
 )
 
-func (s *Server) operationsAccess(c *gin.Context, write, reauth bool) (adminauth.Authenticated, bool) {
-	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionOperationsManage, "", write, reauth)
+func (s *Server) operationsAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
+	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionOperationsManage, "")
 	if !ok {
 		return auth, false
 	}
@@ -55,7 +55,7 @@ func operationsBody(c *gin.Context, target any) bool {
 	return true
 }
 func (s *Server) GetOperationsConfig(c *gin.Context) {
-	if _, ok := s.operationsAccess(c, false, false); !ok {
+	if _, ok := s.operationsAccess(c, false); !ok {
 		return
 	}
 	r, err := s.config.Operations.Current(c.Request.Context())
@@ -66,7 +66,7 @@ func (s *Server) GetOperationsConfig(c *gin.Context) {
 	writeJSON(c.Writer, 200, map[string]any{"current": r, "automationRules": r.Policy.AutomationRules(), "freeSessionReservationTokens": contracts.MaxFreeRecognitionSessionReservationTokens, "writesEnabled": s.config.OperationsWritesEnabled, "operations": map[string][]string{"health": platformops.Operations("health"), "journal": platformops.Operations("journal")}})
 }
 func (s *Server) GetOperationsMetrics(c *gin.Context) {
-	if _, ok := s.operationsAccess(c, false, false); !ok {
+	if _, ok := s.operationsAccess(c, false); !ok {
 		return
 	}
 	m, err := s.config.Operations.Metrics(c.Request.Context(), s.now())
@@ -80,7 +80,7 @@ func (s *Server) GetOperationsMetrics(c *gin.Context) {
 	}{m, s.config.Billing.Snapshot(s.now())})
 }
 func (s *Server) ListOperationsHistory(c *gin.Context, params adminhttpapi.ListOperationsHistoryParams) {
-	if _, ok := s.operationsAccess(c, false, false); !ok {
+	if _, ok := s.operationsAccess(c, false); !ok {
 		return
 	}
 	cursor := ""
@@ -95,7 +95,7 @@ func (s *Server) ListOperationsHistory(c *gin.Context, params adminhttpapi.ListO
 	writeJSON(c.Writer, 200, h)
 }
 func (s *Server) CreateOperationsDraft(c *gin.Context, _ adminhttpapi.CreateOperationsDraftParams) {
-	auth, ok := s.operationsAccess(c, true, false)
+	auth, ok := s.operationsAccess(c, true)
 	if !ok {
 		return
 	}
@@ -158,7 +158,7 @@ func (s *Server) verifyOperationsClaim(token, actor string, p platformops.Public
 	return json.Unmarshal(raw, &claim) == nil && s.now().Unix() < claim.ExpiresAt && claim.Actor == actor && claim.Publication == p && claim.PolicyDigest == operationsDigest(policy)
 }
 func (s *Server) GetOperationsRevision(c *gin.Context, revision string) {
-	auth, ok := s.operationsAccess(c, false, false)
+	auth, ok := s.operationsAccess(c, false)
 	if !ok {
 		return
 	}
@@ -181,7 +181,7 @@ func (s *Server) GetOperationsRevision(c *gin.Context, revision string) {
 	writeJSON(c.Writer, 200, map[string]any{"revision": r, "before": current.Policy, "after": r.Policy, "canPublish": canPublish, "previewToken": token, "expiresAt": expires})
 }
 func (s *Server) PublishOperationsConfig(c *gin.Context, _ adminhttpapi.PublishOperationsConfigParams) {
-	auth, ok := s.operationsAccess(c, true, true)
+	auth, ok := s.operationsAccess(c, true)
 	if !ok {
 		return
 	}

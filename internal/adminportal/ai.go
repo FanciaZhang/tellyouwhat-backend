@@ -36,7 +36,7 @@ type AIConfig struct {
 }
 
 func (s *Server) aiAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
-	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "health", write, write)
+	auth, ok := s.auth.RequirePermission(c.Writer, c.Request, adminauth.PermissionAIConfigManage, "health")
 	if !ok {
 		return auth, false
 	}
@@ -202,7 +202,7 @@ func (s *Server) PublishHealthAIConfig(c *gin.Context, _ adminhttpapi.PublishHea
 }
 
 func (s *Server) createAIDraft(c *gin.Context) {
-	auth, ok := s.aiPreviewAccess(c)
+	auth, ok := s.aiAccess(c, true)
 	if !ok {
 		return
 	}

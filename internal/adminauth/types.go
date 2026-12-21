@@ -190,13 +190,12 @@ type CeremonyState struct {
 }
 
 type Session struct {
-	UserID            string    `json:"userID"`
-	SessionVersion    uint64    `json:"sessionVersion"`
-	CSRFToken         string    `json:"csrfToken"`
-	CreatedAt         time.Time `json:"createdAt"`
-	LastSeenAt        time.Time `json:"lastSeenAt"`
-	ExpiresAt         time.Time `json:"expiresAt"`
-	ReauthenticatedAt time.Time `json:"reauthenticatedAt"`
+	UserID         string    `json:"userID"`
+	SessionVersion uint64    `json:"sessionVersion"`
+	CSRFToken      string    `json:"csrfToken"`
+	CreatedAt      time.Time `json:"createdAt"`
+	LastSeenAt     time.Time `json:"lastSeenAt"`
+	ExpiresAt      time.Time `json:"expiresAt"`
 }
 
 type Authenticated struct {

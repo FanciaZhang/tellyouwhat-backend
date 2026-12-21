@@ -58,14 +58,10 @@ func TestDeliveryHTTPNamedWorkflowAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour), ReauthenticatedAt: now}
-	put := func() {
-		t.Helper()
-		if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := sessions.PutSession(ctx, adminauth.TokenHash(token), session, time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	put()
 	apple := &deliveryOffers{active: true}
 	server := &Server{auth: auth, now: func() time.Time { return now }, offers: map[string]OfferManager{"health": apple, "journal": apple}, config: Config{Apps: []AdminApp{{ID: "health", DisplayName: "Health"}, {ID: "journal", DisplayName: "Journal"}}, Delivery: store, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
@@ -122,11 +118,7 @@ func TestDeliveryHTTPNamedWorkflowAndIsolation(t *testing.T) {
 	check(command(deliveryCommand{Action: "sync"}), 200)
 	check(call("POST", "/api/v1/apps/health/offers/other/code-pools/pool-1/delivery", deliveryCommand{Action: "sync"}, true, true), 404)
 	check(call("GET", "/api/v1/apps/health/offers/other/code-pools/pool-1/delivery", nil, true, false), 404)
-	session.ReauthenticatedAt = time.Time{}
-	put()
-	check(command(deliveryCommand{Action: "import"}), 401)
-	session.ReauthenticatedAt = now
-	put()
+	check(call("POST", base, deliveryCommand{Action: "import"}, false, true), 401)
 	check(command(deliveryCommand{Action: "import"}), 200)
 	in := deliveryCommand{Action: "request", RequestKey: "request-fixture-1", Recipient: offerdelivery.Recipient{Name: "测试领取人", Contact: "fixture@example.test", Channel: "朋友"}}
 	r := command(in)
@@ -148,11 +140,7 @@ func TestDeliveryHTTPNamedWorkflowAndIsolation(t *testing.T) {
 	check(command(deliveryCommand{Action: "confirm_inventory", ExpectedCount: 2}), 200)
 	check(command(in), 200)
 	check(command(in), 409)
-	session.ReauthenticatedAt = time.Time{}
-	put()
-	check(command(deliveryCommand{Action: "reveal", RequestID: recipient.ID}), 401)
-	session.ReauthenticatedAt = now
-	put()
+	check(call("POST", base, deliveryCommand{Action: "reveal", RequestID: recipient.ID}, true, false), 403)
 	r = command(deliveryCommand{Action: "reveal", RequestID: recipient.ID})
 	check(r, 200)
 	if r.Header().Get("Cache-Control") != "no-store" {

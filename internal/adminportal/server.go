@@ -158,7 +158,7 @@ func limitAdminRequestBody() gin.HandlerFunc {
 
 func (server *Server) ListAdminApps(context *gin.Context) {
 	writer, request := context.Writer, context.Request
-	authenticated, ok := server.auth.RequireAuthenticated(writer, request, false, false)
+	authenticated, ok := server.auth.RequireAuthenticated(writer, request)
 	if !ok {
 		return
 	}
@@ -204,7 +204,7 @@ func (server *Server) ListCodePools(context *gin.Context, rawAppID adminhttpapi.
 	if !ok {
 		return
 	}
-	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferRead, appID, false, false); !ok {
+	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferRead, appID); !ok {
 		return
 	}
 	offerID := cleanID(rawOfferID)
@@ -238,7 +238,7 @@ func (server *Server) DownloadOneTimeCodes(context *gin.Context, rawAppID adminh
 	if !ok {
 		return
 	}
-	authenticated, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferCodeDownload, appID, true, true)
+	authenticated, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferCodeDownload, appID)
 	if !ok {
 		return
 	}
@@ -297,7 +297,7 @@ func (server *Server) GetOfferMetrics(context *gin.Context, rawAppID adminhttpap
 	if !ok {
 		return
 	}
-	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionMetricsRead, appID, false, false); !ok {
+	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionMetricsRead, appID); !ok {
 		return
 	}
 	metrics, err := server.metrics.OfferMetrics(request.Context(), appID)
@@ -354,7 +354,7 @@ func (server *Server) ListOffers(context *gin.Context, rawAppID adminhttpapi.App
 	if !ok {
 		return
 	}
-	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferRead, appID, false, false); !ok {
+	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferRead, appID); !ok {
 		return
 	}
 	offers, err := manager.ListOffers(request.Context())
@@ -396,7 +396,7 @@ func (server *Server) PreviewOffer(context *gin.Context, rawAppID adminhttpapi.A
 	if !ok {
 		return
 	}
-	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferManage, appID, true, false); !ok {
+	if _, ok := server.auth.RequirePermission(writer, request, adminauth.PermissionOfferManage, appID); !ok {
 		return
 	}
 	draft, ok := decodeOfferDraft(writer, request)
@@ -671,7 +671,7 @@ func (server *Server) recordMutationFailure(
 
 func (server *Server) requireWrite(writer http.ResponseWriter, request *http.Request, appID string) (adminauth.Authenticated, bool) {
 	authenticated, ok := server.auth.RequirePermission(
-		writer, request, adminauth.PermissionOfferManage, appID, true, true)
+		writer, request, adminauth.PermissionOfferManage, appID)
 	if !ok {
 		return adminauth.Authenticated{}, false
 	}
