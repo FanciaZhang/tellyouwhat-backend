@@ -145,7 +145,8 @@ func (in Input) manuscript() provider.AudioManuscript {
 // render request. A verb can still be negated, or refer to a silent setting.
 // Never infer a physical button, click or notification from a screen event.
 var (
-	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
+	negatedSound = regexp.MustCompile(`(没(有)?|未(曾)?|不曾|并不|不会)(再|能|真|真的|人|谁|传来|发出|任何|听见|听到|一声|一下|一点|什么){0,3}(响|震|振|嗡|敲|叮|撞|碰|摔|铃|声|动静)`)
+	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是|担心|生怕|想象|打算)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
 	screenEvent  = regexp.MustCompile(`静音|截图|转发|消息|屏幕|通知|触控|侧键|按键|手机`)
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
 )
@@ -156,10 +157,21 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	if !found || !quoted || anchor == "" || !bounded(excerpt, 40) || !strings.Contains(spoken, anchor) {
 		return false
 	}
-	if unrealized.MatchString(before+prefix) || unrealized.MatchString(anchor) {
+	// The model may quote "没响" or even just "手机", not just the verb.
+	// Inspect the clause around the action, never a preceding independent event.
+	left := before + prefix
+	right := original[len(left):]
+	if edge := strings.LastIndexAny(left, "，。！？；,;!?\n"); edge >= 0 {
+		left = left[edge:]
+	}
+	if edge := strings.IndexAny(right, "，。！？；,;!?\n"); edge >= 0 {
+		right = right[:edge]
+	}
+	if unrealized.MatchString(left) || unrealized.MatchString(anchor) || negatedSound.MatchString(left+right) {
 		return false
 	}
-	return audibleEvent.MatchString(excerpt) || !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
+	// "把手机声音调成静音" describes a setting, not an audible action.
+	return audibleEvent.MatchString(strings.ReplaceAll(excerpt, "声音", "")) || !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
 }
 
 func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
