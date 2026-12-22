@@ -67,6 +67,31 @@ class EvidenceTests(unittest.TestCase):
                 'ci_evidence.api', return_value=json.dumps({'jobs':jobs})), patch('ci_evidence.receipt',return_value=record):
             self.assertEqual(select_evidence(repo, candidate, 'runner', [run], 19)['full'], '17')
 
+    def test_retry_rechecks_code_but_keeps_original_test_images(self):
+        # Retesting the branch can update TEST. Retrying its promotion must leave TEST in place.
+        base, candidate = 'a' * 40, 'b' * 40
+        common = dict(GITHUB_REF='refs/heads/main', GITHUB_REPOSITORY='owner/repo',
+                      GITHUB_RUN_ID='24', GITHUB_RUN_ATTEMPT='2', ImageOS='ubuntu', ImageVersion='new')
+        for event, mode, head, expected_reuse in [
+            ('workflow_dispatch', 'test', base, 'false'),
+            ('push', '', candidate, 'true'),
+            ('workflow_dispatch', 'public', candidate, 'true'),
+        ]:
+            with self.subTest(event=event, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, 'outputs')
+                env = dict(common, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event,
+                           DEPLOYMENT=mode, CANDIDATE_SHA=candidate if mode == 'test' else '')
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['ci_evidence.py', 'plan']), patch(
+                        'ci_evidence.git', return_value=head.encode()), patch(
+                        'ci_evidence.selected_commit', return_value=candidate), patch(
+                        'ci_evidence.tested_build', return_value='17') as original, patch(
+                        'ci_evidence.api', side_effect=AssertionError('retry must run fresh checks')):
+                    main()
+                original.assert_called_once_with('owner/repo', candidate, '24')
+                values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+                self.assertEqual(values, dict(source=candidate, reuse_test=expected_reuse, runner='ubuntu:new',
+                                              full='', swift='', images='17'))
+
     def test_dirty_verified_workspace_cannot_issue_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'receipt.json'
