@@ -65,7 +65,9 @@ def prepare_directory(environment):
 def prepare(runtime, config, environment='production'):
     path = configured_root(config, environment)
     if path is not None:
-        runtime.execute('recording-storage-prepare', ['sudo', '-n', 'python3', str(Path(__file__).resolve()), environment])
+        # sudo resets the caller's bytecode policy. Keep the release directory
+        # removable by the deployment owner even when reusing a tested image.
+        runtime.execute('recording-storage-prepare', ['sudo', '-n', 'python3', '-B', str(Path(__file__).resolve()), environment])
 
 
 def compose_overlay(root, config, environment='production'):

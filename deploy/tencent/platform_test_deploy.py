@@ -430,7 +430,7 @@ def main():
     if args.activate:
         activate(runtime, args.source, args.update_from)
         return
-    command = [sys.executable, str(Path(__file__).resolve()), '--backend-dir', str(runtime.root), '--source', args.source, '--activate']
+    command = [sys.executable, '-B', str(Path(__file__).resolve()), '--backend-dir', str(runtime.root), '--source', args.source, '--activate']
     if args.update_from:
         command += ['--update-from', args.update_from]
     result = development_deploy(runtime, 'platform-test', [str(folder)], [PROJECT + '-' + s + ':' + args.source for s in image_services(folder)],

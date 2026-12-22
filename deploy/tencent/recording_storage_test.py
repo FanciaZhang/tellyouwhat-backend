@@ -50,7 +50,7 @@ class RecordingStorageTests(unittest.TestCase):
         runtime = Mock()
         recording.prepare(runtime, self.config)
         command = runtime.execute.call_args.args[1]
-        self.assertEqual(command[:3], ['sudo', '-n', 'python3'])
+        self.assertEqual(command[:4], ['sudo', '-n', 'python3', '-B'])
         self.assertEqual(command[-1], 'production')
         self.assertNotIn(str(self.path), command)  # privileged entry accepts only the environment
 
