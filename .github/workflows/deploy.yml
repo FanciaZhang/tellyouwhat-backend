@@ -78,6 +78,8 @@ jobs:
           JOURNAL_TTS_MONTHLY_CHARACTERS: ${{ vars.JOURNAL_TTS_MONTHLY_CHARACTERS }}
           ARK_SERVICE_CREDENTIALS: ${{ secrets.ARK_MANAGEMENT_CREDENTIALS_JSON }}
           JOURNAL_TTS_API_KEY: ${{ secrets.JOURNAL_TTS_API_KEY }}
+          JOURNAL_AUDIO_STORY_API_KEY: ${{ secrets.JOURNAL_AUDIO_STORY_API_KEY }}
+          JOURNAL_AUDIO_STORY_NANOS_PER_SECOND: ${{ vars.JOURNAL_AUDIO_STORY_NANOS_PER_SECOND }}
         run: |
           install -d -m 700 "$RUNNER_TEMP/tellyouwhat-secrets"
           printf '%s\n' "$PRODUCTION_ENV_FILE" > "$RUNNER_TEMP/.env.production"

@@ -58,6 +58,7 @@ Secrets:
 - `HEALTH_APP_STORE_CONNECT_PRIVATE_KEY`
 - `JOURNAL_APP_STORE_CONNECT_PRIVATE_KEY`
 - `JOURNAL_TTS_API_KEY`：正式语音服务的 API Key，仅供 Journal 朗读凭据文件使用，不复用开发环境凭据。
+- `JOURNAL_AUDIO_STORY_API_KEY` 只授权正式手记项目的 Seed Audio 1.5，配套设置 production 变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。详见[有声手记生产配置](../../docs/journal-audio-stories.md#生产环境)。
 
 四个 Apple Secret 必须保存完整 PEM/P8 内容。工作流在临时 Runner 生成权限为 600 的文件，经 SSH 上传到 `/opt/tellyouwhat/backend`。服务器的密钥目录权限为 750、密钥文件权限为 640，所属组为容器的非 root GID `65532`；部署用户需要执行 `sudo -n chgrp 65532` 的权限。环境文件保持 600。任何真实密钥都不能提交到 Git、写入镜像或输出到日志。
 

@@ -1,5 +1,10 @@
 name: ${COMPOSE_PROJECT_NAME:-tellyouwhat-backend}
 
+# Only the gateway synthesizes audio. Override the shared env_file for other roles.
+x-no-journal-audio: &no-journal-audio
+  JOURNAL_AUDIO_STORY_API_KEY: ""
+  JOURNAL_AUDIO_STORY_NANOS_PER_SECOND: ""
+
 x-app: &app
   restart: unless-stopped
   env_file:
@@ -93,6 +98,7 @@ services:
         SERVICE: worker
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     environment:
+      <<: *no-journal-audio
       DATABASE_DSN: "${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST:-mysql}:${MYSQL_PORT:-3306})/${MYSQL_DATABASE}?charset=utf8mb4&collation=utf8mb4_0900_ai_ci"
       REDIS_URL: "redis://:${REDIS_PASSWORD}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}/0"
       PORT: "8081"
@@ -115,6 +121,7 @@ services:
         SERVICE: admin
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     environment:
+      <<: *no-journal-audio
       DATABASE_DSN: "${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST:-mysql}:${MYSQL_PORT:-3306})/${MYSQL_DATABASE}?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=true"
       REDIS_URL: "redis://:${REDIS_PASSWORD}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}/0"
       PLATFORM_OPERATIONS_WRITES_ENABLED: ${PLATFORM_OPERATIONS_WRITES_ENABLED:-false}
@@ -148,6 +155,7 @@ services:
     profiles:
       - operations
     environment:
+      <<: *no-journal-audio
       DATABASE_DSN: "${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST:-mysql}:${MYSQL_PORT:-3306})/${MYSQL_DATABASE}?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=true"
       ADMIN_ORIGIN: "https://${ADMIN_DOMAIN}"
     mem_limit: 64m
@@ -164,6 +172,7 @@ services:
     profiles:
       - operations
     environment:
+      <<: *no-journal-audio
       DATABASE_DSN: "${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST:-mysql}:${MYSQL_PORT:-3306})/${MYSQL_DATABASE}?charset=utf8mb4&collation=utf8mb4_0900_ai_ci"
     mem_limit: 128m
 
@@ -179,6 +188,7 @@ services:
     profiles:
       - operations
     environment:
+      <<: *no-journal-audio
       DATABASE_DSN: "${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST:-mysql}:${MYSQL_PORT:-3306})/${MYSQL_DATABASE}?charset=utf8mb4&collation=utf8mb4_0900_ai_ci"
     mem_limit: 128m
 

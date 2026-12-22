@@ -8,6 +8,12 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 2. 在网关私有配置中提供同一项目的 `JOURNAL_AUDIO_STORY_API_KEY` 和按服务合同配置的 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。后者仅用于内部额度预留和实际时长结算。两者都未设置时只有有声手记服务不可用。测试环境只能用 journal-development 的独立音频凭据。不要把密钥写进 App、源码、客户端请求或日志。
 3. 本版复用四个 HTTP 操作和原有加密队列。客户端、网关、授权说明与中英文政策应配套交付。更新后须重新取得统一同意。不能把原有同意当成对新内容的授权。
 
+### 生产环境
+
+在 GitHub 的 `production` 环境设置 Secret `JOURNAL_AUDIO_STORY_API_KEY` 和变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。使用方舟 `journal` 项目独立密钥，仅授权 Doubao Seed Audio 1.5，取消默认全选和自定义接入点。无视频参考的每分钟 1 元折算为每秒 `16666667` 纳元。合同单价变化时更新变量并重新发布。
+
+发布时两项一起覆盖候选版本的私有环境文件，保留其他设置。单独提供一项或费率无效会中止发布。只有生产网关接收实际值，其他服务和运维容器将这两项置空。不要修改活动版本的环境文件。
+
 ### 共享测试环境
 
 由发布运维账号将测试项目的专用 Key 和每秒计价写入主机 `/opt/tellyouwhat/backend/.platform-test/journal-audio.env`（0600）。仅包含上面两项，禁止放进公共 `runtime.env`。Key 仅授权 Seed Audio 1.5。当前仅用文字和声音参考，[按输出时长计费](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)，按每分钟 1 元折算，预留取整到 16,666,667 纳元/秒。以实际合同为准。
