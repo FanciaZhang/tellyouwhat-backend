@@ -104,9 +104,6 @@ func (s *Server) CreateJournalAudioStory(ctx context.Context, r api.CreateJourna
 	if r.Body.Weights != nil {
 		in.Weights = *r.Body.Weights
 	}
-	if r.Body.PreviewVoiceID != nil {
-		in.PreviewVoiceID = *r.Body.PreviewVoiceID
-	}
 	if sc := r.Body.Script; sc != nil {
 		in.Script = &story.Script{VoiceID: sc.VoiceID, Delivery: sc.Delivery}
 		for _, line := range sc.Segments {

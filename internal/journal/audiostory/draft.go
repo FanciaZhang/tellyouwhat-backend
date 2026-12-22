@@ -12,12 +12,11 @@ import (
 // Each stage has its own immutable encrypted queue item and idempotency key.
 // Only the writer receives the user's original words. Timing weights carry no text.
 type Input struct {
-	Stage          string                    `json:"stage"`
-	Phrases        []string                  `json:"phrases,omitempty"`
-	Paragraphs     []provider.AudioParagraph `json:"paragraphs,omitempty"`
-	Script         *Script                   `json:"script,omitempty"`
-	Weights        []int                     `json:"weights,omitempty"`
-	PreviewVoiceID string                    `json:"previewVoiceID,omitempty"`
+	Stage      string                    `json:"stage"`
+	Phrases    []string                  `json:"phrases,omitempty"`
+	Paragraphs []provider.AudioParagraph `json:"paragraphs,omitempty"`
+	Script     *Script                   `json:"script,omitempty"`
+	Weights    []int                     `json:"weights,omitempty"`
 }
 
 type Script struct {
@@ -51,7 +50,7 @@ func knownVoice(id string) bool {
 func (in Input) Validate() error {
 	switch in.Stage {
 	case "script":
-		if in.Script != nil || in.Weights != nil || in.PreviewVoiceID != "" {
+		if in.Script != nil || in.Weights != nil {
 			return ErrInvalid
 		}
 		if err := provider.CheckAudioText(in.Phrases); err != nil {
@@ -71,15 +70,11 @@ func (in Input) Validate() error {
 			return ErrInvalid
 		}
 	case "audio":
-		if in.Phrases != nil || in.Paragraphs != nil || in.PreviewVoiceID != "" || in.Script == nil {
+		if in.Phrases != nil || in.Paragraphs != nil || in.Script == nil {
 			return ErrInvalid
 		}
 		if err := in.Script.validate(in.Weights, true); err != nil {
 			return err
-		}
-	case "preview":
-		if !knownVoice(in.PreviewVoiceID) || in.Phrases != nil || in.Paragraphs != nil || in.Script != nil || in.Weights != nil {
-			return ErrInvalid
 		}
 	default:
 		return ErrInvalid

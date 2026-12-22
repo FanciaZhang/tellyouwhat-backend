@@ -12,7 +12,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/journal/provider"
 )
 
-func TestIndependentWriterRenderAndPreview(t *testing.T) {
+func TestIndependentWriterAndRender(t *testing.T) {
 	script, err := (Engine{Writer: fakeWriter{}}).Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { return nil })
 	if err != nil || script.Script == nil || len(script.Audio) != 0 || len(script.Cues) != 0 || script.Script.Segments[1].Text != "叫的车掉了个头，朝豪车开过去。" {
 		t.Fatal("first stage must only prepare script")
@@ -26,12 +26,8 @@ func TestIndependentWriterRenderAndPreview(t *testing.T) {
 		if r.Method == "POST" {
 			calls++
 			body, _ := io.ReadAll(r.Body)
-			if calls == 1 {
-				if !bytes.Contains(body, []byte("笑着讲 [Background]")) || bytes.Contains(body, []byte("我们叫的车从对面")) || !bytes.Contains(body, []byte("speaker://"+Voices()[0].ID)) {
-					t.Fatal("ignored confirmed changes")
-				}
-			} else if !bytes.Contains(body, []byte("下午的阳光落在窗边")) || bytes.Contains(body, []byte("叫的车")) || !bytes.Contains(body, []byte("speaker://"+Voices()[2].ID)) {
-				t.Fatal("preview must use fixed sample")
+			if !bytes.Contains(body, []byte("笑着讲 [Background]")) || bytes.Contains(body, []byte("我们叫的车从对面")) || !bytes.Contains(body, []byte("speaker://"+Voices()[0].ID)) {
+				t.Fatal("ignored confirmed changes")
 			}
 			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"jsonl","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/c"},{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":22000}}`)), nil
 		}
@@ -41,22 +37,17 @@ func TestIndependentWriterRenderAndPreview(t *testing.T) {
 		case "/c":
 			return reply(200, []byte("malformed")), nil
 		}
-		if calls == 1 {
-			return reply(200, []byte(sampleSRT)), nil
-		}
-		return reply(200, []byte("00:00:00,900 --> 00:00:04,000\n下午的阳光落在窗边，我翻开了手记。")), nil
+		return reply(200, []byte(sampleSRT)), nil
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := Engine{Audio: audio} // No writer: a confirmed performance must never be rewritten.
-	for _, v := range []Input{approved, {Stage: "preview", PreviewVoiceID: Voices()[2].ID}} {
-		track, err := e.Generate(context.Background(), v, func() error { return nil })
-		if err != nil || len(track.Audio) == 0 || track.Script != nil || len(track.Cues) == 0 {
-			t.Fatalf("render stage %v", err)
-		}
+	track, err := e.Generate(context.Background(), approved, func() error { return nil })
+	if err != nil || len(track.Audio) == 0 || track.Script != nil || len(track.Cues) == 0 {
+		t.Fatalf("render stage %v", err)
 	}
-	if calls != 2 {
+	if calls != 1 {
 		t.Fatal("unexpected dispatch")
 	}
 }
@@ -79,8 +70,7 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: 1, Mood: 3}}},
 		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: len(sample), Mood: 6}}},
 		{Stage: "audio", Phrases: sample},
-		{Stage: "preview", Phrases: sample, PreviewVoiceID: v[0].ID},
-		{Stage: "preview", PreviewVoiceID: "speaker://other"},
+		{Stage: "preview"},
 		{Phrases: sample},
 	} {
 		if x.Validate() == nil {

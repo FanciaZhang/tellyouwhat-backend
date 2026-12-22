@@ -5,7 +5,7 @@ import OpenAPIRuntime
 
 @Suite("Journal API transport")
 struct JournalAPITransportTests {
-    @Test("audio stories isolate the original, confirmed recording and voice preview")
+    @Test("audio stories isolate the original and confirmed recording")
     func audioStoryRequestAndLimits() async throws {
         let id = UUID().uuidString.lowercased()
         let recorder = RequestRecorder()
@@ -28,13 +28,8 @@ struct JournalAPITransportTests {
         let recording = try #require(JSONSerialization.jsonObject(with: confirmed.body) as? [String: Any])
         #expect(Set(recording.keys) == ["requestID", "consentVersion", "stage", "script", "weights"])
         #expect(!String(decoding: confirmed.body, as: UTF8.self).contains("天亮了"))
-        _ = try await client.createJournalAudioStory(headers: .init(xTellyouwhatRequestID: id),
-            body: .json(.init(requestID: id, consentVersion: "2026-12-22.2", stage: .preview, previewVoiceID: "synthetic")))
-        let preview = try #require(await recorder.request)
-        let sample = try #require(JSONSerialization.jsonObject(with: preview.body) as? [String: Any])
-        #expect(Set(sample.keys) == ["requestID", "consentVersion", "stage", "previewVoiceID"])
-        #expect(JournalAPIBodyLimits.request(method: "POST", path: preview.path, operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 2 * 1024 * 1024)
-        #expect(JournalAPIBodyLimits.request(method: "POST", path: preview.path + "/other", operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 9)
+        #expect(JournalAPIBodyLimits.request(method: "POST", path: confirmed.path, operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 2 * 1024 * 1024)
+        #expect(JournalAPIBodyLimits.request(method: "POST", path: confirmed.path + "/other", operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 9)
         let operation = Operations.GetJournalAudioStoryResult.id
         let path = "/v1/journal/audio-stories/\(id)/result"
         #expect(JournalAPIBodyLimits.response(method: "GET", path: path, operationID: operation, status: 200) == 43 * 1024 * 1024)
