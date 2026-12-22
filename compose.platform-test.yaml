@@ -27,6 +27,8 @@ services:
     environment:
       <<: *environment
       PORT: "8080"
+      JOURNAL_AUDIO_STORY_API_KEY: "${PLATFORM_TEST_JOURNAL_AUDIO_STORY_API_KEY:-}"
+      JOURNAL_AUDIO_STORY_NANOS_PER_SECOND: "${PLATFORM_TEST_JOURNAL_AUDIO_STORY_NANOS_PER_SECOND:-}"
       TRUSTED_CLIENT_IP_HEADER: X-Real-IP
       GOMEMLIMIT: "180MiB"
       JOURNAL_RECORDING_ROOT: /opt/tellyouwhat/journal-recordings/development

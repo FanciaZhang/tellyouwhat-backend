@@ -8,6 +8,12 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 2. 在网关私有配置中提供同一项目的 `JOURNAL_AUDIO_STORY_API_KEY` 和按服务合同配置的 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。后者仅用于内部额度预留和实际时长结算。两者都未设置时只有有声手记服务不可用。测试环境只能用 journal-development 的独立音频凭据。不要把密钥写进 App、源码、客户端请求或日志。
 3. 本版复用四个 HTTP 操作和原有加密队列。客户端、网关、授权说明与中英文政策应配套交付。更新后须重新取得统一同意。不能把原有同意当成对新内容的授权。
 
+### 共享测试环境
+
+由发布运维账号将测试项目的专用 Key 和每秒计价写入主机 `/opt/tellyouwhat/backend/.platform-test/journal-audio.env`（0600）。仅包含上面两项，禁止放进公共 `runtime.env`。Key 仅授权 Seed Audio 1.5。当前仅用文字和声音参考，[按输出时长计费](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)，按每分钟 1 元折算，预留取整到 16,666,667 纳元/秒。以实际合同为准。
+
+下一次受管发布将其纳入测试版本的私有 `compose.env` 和摘要，只有测试网关接收这两项。发布会核对来源、实际容器和旧版配置。不要原地修改已登记的发布文件，已配置后的缺失或更换会中止晋升。生产独立配置，不继承测试凭据。
+
 ## 编剧、合成与试听
 
 `POST /v1/journal/audio-stories` 的请求头和正文使用同一 UUID。同一阶段重连应通过原编号查询，不能用旧编号提交改动后的内容。三个用途的输入互斥。

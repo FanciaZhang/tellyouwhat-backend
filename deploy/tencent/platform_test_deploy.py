@@ -159,6 +159,10 @@ def selection(runtime, source):
             or any(k.startswith('HEALTH_') and k not in HEALTH_SETTINGS for k in app)
             or any(k.startswith('TOS_') and k not in TOS_SETTINGS for k in app)):
         raise OperationError('Health test identity, media or model resources are invalid')
+    audio = journal.audio_settings(compose)
+    if audio and ('journal' not in applications(folder) or recording.digest(folder) != recording.AUDIO_COMPOSE
+                  or set(audio) != journal.AUDIO_STORY_SETTINGS):
+        raise OperationError('Journal test audio must be scoped to its gateway')
     if 'journal' in applications(folder):
         journal.validate(app)
         if app.get('JOURNAL_RECORDING_ENABLED') == 'true' and not recording.available(folder):
@@ -218,6 +222,7 @@ def verify_running(runtime, folder, source, label):
         if (running['Config']['Image'] != PROJECT + '-' + service + ':' + source or not running['State']['Running']
                 or running['State'].get('OOMKilled') or running.get('RestartCount')):
             raise OperationError('platform test process differs from the selected healthy image')
+        journal.verify_audio(running, folder, service)
         if service == 'gateway' and recording.available(folder):
             recording.verify_gateway(running)
         if service == 'admin':
@@ -294,6 +299,8 @@ def update_configuration(runtime, source, previous_source, folder, record):
         permitted |= {'JOURNAL_ALLOWED_APP_BUILDS', 'JOURNAL_RECORDING_ENABLED'} | journal.READ_ALOUD_SETTINGS
     permitted |= STOREKIT_SETTINGS
     compose_changes = {'PLATFORM_TEST_ENV_FILE', 'PLATFORM_TEST_IMAGE_TAG'}
+    if 'journal' in after_apps and not journal.audio_settings(read_environment(old / 'compose.env')):
+        compose_changes.update(journal.AUDIO_PREFIX + k for k in journal.AUDIO_STORY_SETTINGS)
     if admin.selected(folder):
         compose_changes.add('PLATFORM_TEST_ADMIN_ENV_FILE')
     for filename, allowed in [('compose.env', compose_changes),
@@ -382,7 +389,10 @@ def activate_selected(runtime, source, update_from):
         raise OperationError('wait for a stable production release')
     assert_route(stable['current'])
     if 'journal' in applications(folder):
-        journal.require_resources(runtime, read_environment(folder / 'runtime.env'))
+        app = read_environment(folder / 'runtime.env')
+        journal.require_resources(runtime, app)
+        if journal.audio_settings(read_environment(folder / 'compose.env')) != journal.approved_audio(runtime, app):
+            raise OperationError('Journal audio selection differs from approved development resources')
     if update_from:
         return update_configuration(runtime, source, update_from, folder, record)
     if ((runtime.state / 'platform-test.json').exists() or runtime.execute('platform-test-existing', [

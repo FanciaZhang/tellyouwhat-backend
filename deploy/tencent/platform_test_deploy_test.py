@@ -167,6 +167,69 @@ class PlatformTestBootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(OperationError, "archive differs"):
                 promote.stage_selection(self.runtime, stage, "b" * 40, previous)
 
+    def provision_audio(self):
+        self.enable_journal()
+        self.set_topology(mounted=True)
+        config = self.root / '.platform-test/journal-audio.env'
+        config.write_text('JOURNAL_AUDIO_STORY_API_KEY=dedicated-test-audio-secret\n'
+                          'JOURNAL_AUDIO_STORY_NANOS_PER_SECOND=16666667\n')
+        config.chmod(0o600)
+        return config
+
+    def test_audio_is_pinned_only_for_the_selected_gateway_and_not_copied_from_production(self):
+        import promote
+        settings = self.provision_audio()
+        self.prepare_update()
+        old = self.old_folder
+        # Use the real promotion path, keeping the existing rollback selection.
+        shutil.rmtree(self.folder)
+        stage = self.root / ('.incoming-' + self.source)
+        stage.mkdir()
+        shutil.copy2(old / 'source.tar', stage / 'source.tar')
+        self.previous['files'] = json.loads((old / 'selection.json').read_text())['files']
+        with patch.object(promote, 'verify_bundle'):
+            folder, _ = promote.stage_selection(self.runtime, stage, self.source, self.previous)
+            promote.stage_selection(self.runtime, stage, self.source, self.previous)
+        self.assertEqual((folder / 'runtime.env').read_bytes(), (old / 'runtime.env').read_bytes())
+        self.assertNotIn('AUDIO_STORY', (old / 'compose.env').read_text())
+        self.assertEqual(dev.journal.audio_settings(dev.read_environment(folder / 'compose.env')),
+                         dev.read_environment(settings))
+        self.assertEqual(self.update()['previous']['source'], self.old_source)
+        container = {'Config': {'Env': settings.read_text().splitlines()}}
+        for service in ('worker', 'admin'):
+            with self.assertRaises(OperationError):
+                dev.journal.verify_audio(container, folder, service)
+        with self.assertRaises(OperationError):
+            dev.journal.verify_audio({'Config': {}}, folder, 'gateway')
+        with (folder / 'compose.env').open('a') as fh:
+            fh.write('OTHER=1\n')
+        with self.assertRaisesRegex(OperationError, 'changed after selection'):
+            dev.selection(self.runtime, self.source)
+
+    def test_audio_requires_private_dedicated_test_settings_and_no_silent_changes(self):
+        settings = self.provision_audio()
+        valid = settings.read_text()
+        for invalid in (valid.splitlines()[0], valid.replace('16666667','0'),
+                        valid+'EXTRA=1\n', valid.replace('secret', 'bad$var')):
+            settings.write_text(invalid)
+            with self.assertRaises(OperationError):
+                dev.journal.stage_audio(self.runtime, self.folder)
+        settings.write_text(valid)
+        settings.chmod(0o640)
+        with self.assertRaises(OperationError):
+            dev.journal.stage_audio(self.runtime, self.folder)
+        settings.chmod(0o600)
+        with patch.dict(self.runtime.config, JOURNAL_AUDIO_STORY_API_KEY='dedicated-test-audio-secret'):
+            with self.assertRaises(OperationError):
+                dev.journal.stage_audio(self.runtime, self.folder)
+        dev.journal.stage_audio(self.runtime, self.folder)
+        settings.unlink()
+        with self.assertRaisesRegex(OperationError, 'rotation'):
+            dev.journal.stage_audio(self.runtime, self.folder)
+        self.app.update(JOURNAL_AUDIO_STORY_API_KEY='dedicated-test-audio-secret')
+        with self.assertRaises(OperationError):
+            dev.journal.validate(self.app)
+
     def test_rejects_images_from_different_source(self):
         self.runtime.execute.return_value = b'[{"Config":{"Labels":{}}}]'
         with self.assertRaisesRegex(OperationError, 'selected CI archive'):
@@ -341,6 +404,9 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                     container['Config'].update(User='65532:65532', Env=['APP_ENV=development', 'JOURNAL_RECORDING_ROOT=' + dev.recording.ROOT])
                     container['Mounts'] = [{'Type': 'bind', 'Source': dev.recording.ROOT,
                                             'Destination': dev.recording.ROOT, 'RW': True}]
+                if service == 'gateway':
+                    audio = dev.journal.audio_settings(dev.read_environment(folder / 'compose.env'))
+                    container['Config'].setdefault('Env', []).extend(k+'='+v for k,v in audio.items())
                 if dev.journal.read_aloud_selected(folder):
                     env = dict(e.split('=', 1) for e in container['Config'].get('Env', []))
                     if service == 'gateway':

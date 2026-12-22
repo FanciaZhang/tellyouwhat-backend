@@ -50,6 +50,7 @@ def stage_selection(runtime, bundle, tag, previous):
                             raise OperationError('invalid test overlay')
                         data = archive.extractfile(member).read()
                     (temp / name).write_bytes(data)
+            test.journal.stage_audio(runtime, temp)
             for path in temp.iterdir():
                 path.chmod(0o600)
             files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in temp.iterdir()}
