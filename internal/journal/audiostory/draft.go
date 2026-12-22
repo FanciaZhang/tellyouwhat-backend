@@ -152,6 +152,46 @@ var (
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
 )
 
+// Recover the literal text if the writer normalized quotation marks or
+// separators. Never match by semantic similarity or skip a word (e.g. a
+// negation). The result, including any punctuation, comes from this line.
+func literalCueQuote(source, quote string) string {
+	quote = strings.TrimSpace(quote)
+	if quote == "" || !bounded(quote, 40) {
+		return ""
+	}
+	if strings.Contains(source, quote) {
+		return quote
+	}
+	isSeparator := func(r rune) bool { return strings.ContainsRune(" \t，,、‘’“”「」『』\"", r) }
+	target := []rune(strings.Join(strings.FieldsFunc(strings.Trim(quote, "。！？!?.；;"), isSeparator), ""))
+	if len(target) == 0 {
+		return ""
+	}
+	// Keep original rune offsets so the cue shown in the editor and sent
+	// to the renderer is always a verbatim substring.
+	var letters []rune
+	var offsets []int
+	text := []rune(source)
+	for i, r := range text {
+		if !isSeparator(r) {
+			letters = append(letters, r)
+			offsets = append(offsets, i)
+		}
+	}
+	compact, needle := string(letters), string(target)
+	index := strings.Index(compact, needle)
+	if index < 0 || index != strings.LastIndex(compact, needle) {
+		return ""
+	}
+	start := utf8.RuneCountInString(compact[:index])
+	match := text[offsets[start] : offsets[start+len(target)-1]+1]
+	if len(match) > 40 {
+		return ""
+	}
+	return string(match)
+}
+
 func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	before, _, found := strings.Cut(original, excerpt)
 	prefix, _, quoted := strings.Cut(excerpt, anchor)
@@ -177,6 +217,54 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 		return true
 	}
 	return !quietGesture.MatchString(excerpt) && !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
+}
+
+// When the cue word also occurs earlier (possibly negated), extend it
+// within the verified action, keeping the same onset whenever possible.
+func cueAnchor(spoken, action, anchor string) string {
+	if strings.Count(spoken, anchor) == 1 || strings.Count(spoken, action) != 1 {
+		return anchor
+	}
+	before, after, _ := strings.Cut(action, anchor)
+	for _, r := range after {
+		anchor += string(r)
+		if strings.Count(spoken, anchor) == 1 {
+			return anchor
+		}
+	}
+	for before != "" {
+		r, size := utf8.DecodeLastRuneInString(before)
+		before = before[:len(before)-size]
+		anchor = string(r) + anchor
+		if strings.Count(spoken, anchor) == 1 {
+			break
+		}
+	}
+	return anchor
+}
+
+func (seg *Segment) addWriterSound(original string, line provider.AudioLine) {
+	if line.Sound == "" && line.AlternateSound == "" {
+		return
+	}
+	action := literalCueQuote(original, line.Action)
+	anchor := literalCueQuote(action, line.Anchor)
+	if action == "" || anchor == "" || len(symbols(anchor)) == 0 {
+		return
+	}
+	// Validate both suggestions independently. An unusable first choice
+	// shouldn't discard a valid description of the same event.
+	for _, candidate := range []string{line.Sound, line.AlternateSound} {
+		sound := clean(candidate)
+		if sound == "" || sound == seg.Sound || !groundedAction(original, seg.Text, action, anchor, sound) {
+			continue
+		}
+		if seg.Sound == "" {
+			seg.Sound, seg.Anchor = sound, cueAnchor(seg.Text, action, anchor)
+		} else {
+			seg.AlternateSound = sound
+		}
+	}
 }
 
 func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
@@ -214,15 +302,9 @@ func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
 			}
 			seg := Segment{Through: l.Through, Title: clean(scene.Title), Text: text, Direction: clean(l.Direction), Ambience: clean(scene.Ambience),
 				AlternateDirection: clean(l.AlternateDirection), AlternateAmbience: clean(scene.AlternateAmbience)}
-			// Evidence is local to the writer. Never expose the quoted source as an
-			// effect description or send it to the audio model.
-			action, anchor := strings.TrimSpace(l.Action), strings.TrimSpace(l.Anchor)
-			if clean(l.Sound) != "" && groundedAction(original, text, action, anchor, l.Sound) {
-				seg.Sound, seg.Anchor = clean(l.Sound), anchor
-				if groundedAction(original, text, action, anchor, l.AlternateSound) {
-					seg.AlternateSound = clean(l.AlternateSound)
-				}
-			}
+			// Only the verified words in the spoken text can become a cue.
+			// The source evidence is never a separate render instruction.
+			seg.addWriterSound(original, l)
 			s.Segments = append(s.Segments, seg)
 			start = l.Through
 		}
