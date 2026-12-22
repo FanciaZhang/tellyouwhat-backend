@@ -44,10 +44,6 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 		script, err := draft(in.Phrases, raw)
 		return Result{Script: script}, err
 	}
-	if in.Stage == "preview" {
-		in.Script = &Script{VoiceID: in.PreviewVoiceID, Delivery: "亲切，自然，不加配乐或音效", Segments: []Segment{{Through: 1, Text: "下午的阳光落在窗边，我翻开了手记。", Direction: "轻松地讲述"}}}
-		in.Weights = []int{1}
-	}
 	parts, err := plan(*in.Script)
 	if err != nil {
 		return Result{}, err
