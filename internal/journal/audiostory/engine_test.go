@@ -25,6 +25,29 @@ func simpleScript() provider.AudioScript {
 	}}}}
 }
 
+func TestSoundBelongsToOneSpokenLine(t *testing.T) {
+	body := []string{"雨还在下。", "我推门进去。", "没有人敲窗。", "手机振了一下。"}
+	scene := provider.AudioScene{Ambience: "远处的雨声", Lines: []provider.AudioLine{
+		{Through: 1}, {Through: 2, Sound: "门轴轻响"}, {Through: 3}, {Through: 4, Sound: "一声低振"},
+	}}
+	script := provider.AudioScript{Voice: "warm_male", Delivery: "自然", Scenes: []provider.AudioScene{scene}}
+	parts, err := plan(body, script)
+	if err != nil || len(parts) != 1 {
+		t.Fatal("missing audio story")
+	}
+	_, prompt, ok := strings.Cut(parts[0].prompt, "[Timeline]")
+	if !ok || strings.Count(prompt, " [SFX] ") != 2 ||
+		!strings.Contains(prompt, "00:02 [SFX] 门轴轻响\n00:02-00:04 旁白") ||
+		!strings.Contains(prompt, "00:06 [SFX] 一声低振\n00:06-00:08 旁白") ||
+		strings.Contains(prompt, "00:04 [SFX]") || strings.Count(prompt, "[Background]") != 1 {
+		t.Fatal("atmosphere or one-shot was duplicated or displaced")
+	}
+	script.Scenes[0].Lines[0].Sound = strings.Repeat("雨", 81)
+	if _, err := plan(body, script); !errors.Is(err, ErrIncomplete) {
+		t.Fatal("unexpected oversized sound")
+	}
+}
+
 func TestScriptPreservesCoverageAndBoundaries(t *testing.T) {
 	s := simpleScript()
 	takes, err := plan(sample, s)

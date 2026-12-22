@@ -30,12 +30,12 @@ func TestAudioScriptRequest(t *testing.T) {
 			t.Error("invalid script request")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "pro", "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
-			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"warm_male","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢"}]}]}`}}}}})
+			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"warm_male","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "synthetic", ProModel: "pro"}, nil)
 	v, u, err := c.WriteAudioScript(context.Background(), phrases)
-	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || u.InputTokens != 10 || u.OutputText != "" {
+	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" {
 		t.Fatal("bad script response")
 	}
 	for _, bad := range [][]string{nil, {" "}, {strings.Repeat("声", 241)}, make([]string, AudioScriptMaxPhrases+1)} {
