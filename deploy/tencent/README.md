@@ -77,7 +77,7 @@ production Environment 可用同名变量 `JOURNAL_TTS_MONTHLY_CHARACTERS` 覆�
 ## 4. CI/CD flow
 
 Pull Request 验证准确 head。需要执行的 Go/MySQL/Redis、运维和 Swift 契约检查并行运行。
-`main` 同时构建 gateway、worker、admin、adminctl、migrate 和 maintenance 六个提交 SHA 镜像。
+由 `main` 的工作流为选定提交构建 gateway、worker、admin、adminctl、migrate 和 maintenance 六个镜像。
 相同输入已通过时复用验证证据，相同提交已有经过验证的镜像时复用构建结果。
 
 Actions 上传一份源码归档、部署工具和受保护配置。主机核对镜像来源后，先用独立测试配置和相同镜像更新测试服务。测试 HTTPS 验证通过后，生产重新核对运行容器、源码、工具包和镜像摘要，再执行兼容迁移及蓝绿切换。
@@ -88,19 +88,51 @@ Actions 上传一份源码归档、部署工具和受保护配置。主机核对
 未初始化的单机容器替换可能中断连接。候选发布失败时恢复原运行选择，已完成的发布通过新版本修复。
 [单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)说明了切流与失败恢复。自动切回保留已执行的兼容迁移。
 
-手动运行仅允许 `main` 分支，`deployment` 输入有三个值：
+手动运行从 `main` 发起。按发布范围选择 `deployment`。
 
 | 值 | 行为 | 验收结果 |
 | --- | --- | --- |
 | `none` | 测试、构建和发布镜像 | 镜像可交付 |
+| `test` | 指定任务提交，更新测试环境并检查公网 | 测试通过后停止，生产不变 |
 | `internal` | 测试公网验证后部署生产，验证生产内部服务 | 生产公网验收待完成 |
 | `public` | 先测试、再生产，两套环境均验证 HTTPS 和业务路由 | 两套公网入口通过 |
 
+### 仅发布测试环境
+
+先核对任务提交及共享测试环境现有版本。获得测试发布授权后，在任务分支执行以下命令。工作流从受信任的 `main` 运行，参数指定本仓库任务分支上的完整提交号。普通 PR 不会触发部署。
+
 ```sh
-gh workflow run backend.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f deployment=internal
+git fetch origin main
+branch=$(git branch --show-current)
+test -n "$branch" && test "$branch" != main && git merge-base --is-ancestor origin/main HEAD || exit 1
+candidate=$(git rev-parse HEAD)
+git push origin "$candidate:refs/heads/$branch" &&
+gh workflow run backend.yml --repo FanciaZhang/tellyouwhat-backend --ref main \
+  -f deployment=test -f candidate_sha="$candidate"
 ```
 
-常规发布使用 `public`。仅在手动选择 `internal` 时跳过生产公网验收，已运行的对外代理保持工作。
+候选须包含当前主线。涉及工作流、主机运维代码、测试 Compose 或构建入口变更时，先分离并审查基础设施变更，不能用任务分支脚本取得主机权限。共用主机的 SSH 凭据由 GitHub 的 `production` 环境管理。仅测试时不会生成生产配置包、安装生产密钥、切换生产服务或改定时器。
+
+核对运行摘要中的 TEST 提交号和镜像来源运行编号，再核对测试容器、测试 HTTPS 与生产活动槽位。工作流页面的触发分支指向调度代码。确认任务版本时使用 `candidate_sha`。需要继续体验时，停在此处。
+
+### 将已验证的测试版本发布到生产
+
+取得生产发布授权后，确认测试环境仍在运行已体验的提交。在干净的本地 `main` 工作树中将 `candidate` 设为该次 TEST 摘要里的完整提交号，执行以下命令。普通推送 `main` 仍会自动上线。
+
+```sh
+git fetch origin main
+test "$(git branch --show-current)" = main && test -z "$(git status --porcelain)" || exit 1
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || exit 1
+test "$(git rev-parse --verify "${candidate:?缺少已验收的提交号}^{commit}")" = "$candidate" || exit 1
+git merge --ff-only "$candidate" && test "$(git rev-parse HEAD)" = "$candidate" &&
+git push origin "$candidate:refs/heads/main"
+```
+
+流水线复用原构建，重查测试公网、当前配置、容器和六个镜像摘要。测试版本已换、验证记录缺失或摘要不符时停止。需要重测时从测试入口重新验证。若主线已分叉，合并或变基产生的新提交应先重新发布到测试并确认。完成后分别核对生产活动版本、HTTPS 和排空状态。
+
+### 生产验收
+
+常规发布使用 `public`。手动选择 `internal` 仍会更新生产，只跳过生产公网验收。
 
 内部验收通过后，部署脚本把提交 SHA 和镜像仓库前缀保存到服务器 `.env.production`。后续 `adminctl` 和 `maintenance` 使用同一版本镜像。迁移失败不会覆盖活动配置；切换后的就绪检查失败会恢复先前的镜像、环境、Compose 和密钥文件，并再次检查恢复后的服务。
 

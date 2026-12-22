@@ -24,6 +24,8 @@ Production containers that have exited for 48 hours may be retired only in stabl
 
 The same image may carry a test alias and a production digest. Only full maintenance may remove it, after checking both owners, protected selections and all containers.
 
+After the external TEST checks pass, the host records the selected commit, build run, configuration hashes and six digests in `.operations/verified-test.json`. Maintenance protects these digests, including adminctl, until a newer verified selection supersedes them. The TEST workflow removes its own upload using the run and attempt marker. Interrupted uploads remain subject to scoped maintenance.
+
 Register the verified current selection before an update. Register its replacement only after readiness succeeds under both operations and deployment locks.
 
 Run the wrapper and registration as the backend directory owner (`ubuntu`), including when calling the Python functions directly. A different effective user is rejected before the producer runs or any recovery registration is replaced. Root-owned mode-600 records prevent the scheduled operator from reading the protected selections.
