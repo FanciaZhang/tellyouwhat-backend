@@ -152,6 +152,26 @@ func TestWriterEffectsNeedAnActualAudibleActionButDoNotChangeTheWords(t *testing
 	}
 }
 
+func TestQuietGesturesDoNotSupplyEvidenceForAnImpact(t *testing.T) {
+	for _, c := range []struct {
+		words, excerpt, anchor, effect string
+		audible                        bool
+	}{
+		{"小周把她那碗里的一个也夹给了我。", "小周把她那碗里的一个也夹给了我", "夹", "筷子碰碗边一声轻响", false},
+		{"她夹给了我一个荷包蛋。", "夹给了我一个荷包蛋", "夹给", "荷包蛋落进碗里发出轻软的一声碰响", false},
+		{"他把票递给我。", "把票递给我", "递", "票根和桌面轻轻碰了一下", false},
+		{"她点点头。", "点点头", "点", "衣领摩擦的声音", false},
+		{"她微笑着朝我挥手。", "微笑着朝我挥手", "微笑", "响亮的笑声", false},
+		{"她夹菜时筷子碰到碗边，叮了一声。", "夹菜时筷子碰到碗边", "碰", "筷子碰碗边叮一声", true},
+		{"他把票递给我，旁边的门关上了。", "门关上了", "关", "门锁咔哒轻响", true},
+		{"她笑出了声。", "笑出了声", "笑", "一声短笑", true},
+	} {
+		if got := groundedAction(c.words, c.words, c.excerpt, c.anchor, c.effect); got != c.audible {
+			t.Errorf("effect for %q = %v, want %v", c.words, got, c.audible)
+		}
+	}
+}
+
 func TestADeviceInventedByTheWriterIsNotAnActionSource(t *testing.T) {
 	words := "重新确认了一遍回程车票。"
 	if groundedAction(words, words, "确认了一遍回程车票", "确认", "手指轻碰手机屏幕几下") {

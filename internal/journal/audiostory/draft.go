@@ -148,6 +148,7 @@ var (
 	negatedSound = regexp.MustCompile(`(没(有)?|未(曾)?|不曾|并不|不会)(再|能|真|真的|人|谁|传来|发出|任何|听见|听到|一声|一下|一点|什么){0,3}(响|震|振|嗡|敲|叮|撞|碰|摔|铃|声|动静)`)
 	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是|担心|生怕|想象|打算)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
 	screenEvent  = regexp.MustCompile(`静音|截图|转发|消息|屏幕|通知|触控|侧键|按键|手机`)
+	quietGesture = regexp.MustCompile(`夹(给|菜|起|了|到|过来|进)|递(给|了|来|过)|[点摇挥](了|一下|点|摇|挥)?(头|手)|微笑|对视|抿嘴笑`)
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
 )
 
@@ -170,8 +171,12 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	if unrealized.MatchString(left) || unrealized.MatchString(anchor) || negatedSound.MatchString(left+right) {
 		return false
 	}
-	// "把手机声音调成静音" describes a setting, not an audible action.
-	return audibleEvent.MatchString(strings.ReplaceAll(excerpt, "声音", "")) || !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
+	// A handoff does not imply two objects struck each other. Keep the
+	// sound when the excerpt itself says so, e.g. "夹菜时筷子碰到碗边".
+	if audibleEvent.MatchString(strings.ReplaceAll(excerpt, "声音", "")) {
+		return true
+	}
+	return !quietGesture.MatchString(excerpt) && !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
 }
 
 func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
