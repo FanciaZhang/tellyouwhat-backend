@@ -379,7 +379,7 @@ func TestSimulatorPathAllowlist(t *testing.T) {
 
 func TestVoiceIntegrationCapabilityIsExplicitAndCannotGrantPurchases(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/v1/ai/quota", "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/rating-items"} {
+	for _, path := range []string{"/v1/ai/quota", "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/rating-items", "/v1/journal/audio-stories"} {
 		method := "POST"
 		if path == "/v1/ai/quota" {
 			method = "GET"
@@ -426,5 +426,19 @@ func TestDevelopmentGrantFileStaysPrivateAndRevocable(t *testing.T) {
 	_ = os.Remove(path)
 	if grants, err := f.s.DevelopmentGrants(); err != nil || len(grants) != 0 {
 		t.Fatal("removal failed to revoke all grants", err)
+	}
+}
+
+func TestAudioStorySimulatorRoutesStayNarrow(t *testing.T) {
+	path := "/v1/journal/audio-stories/" + uuid.NewString()
+	for _, tc := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{"GET", path, true}, {"DELETE", path, true}, {"GET", path + "/result", true}, {"POST", path, false}, {"DELETE", path + "/result", false}, {"GET", path + "?owner=me", false}, {"GET", path + "/result?x", false}, {"GET", path + "/../result", false}, {"GET", "/v1/journal/audio-stories/not-an-id", false},
+	} {
+		if Allowed(tc.method, tc.path) != tc.allowed {
+			t.Error(tc)
+		}
 	}
 }

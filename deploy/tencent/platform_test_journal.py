@@ -23,9 +23,10 @@ RESOURCE_KEYS = {'JOURNAL_ARK_API_KEY': 'JOURNAL_ARK_API_KEY',
                  'JOURNAL_IMAGE_API_KEY': 'JOURNAL_IMAGE_API_KEY',
                  'JOURNAL_IMAGE_MODEL_ID': 'JOURNAL_IMAGE_MODEL_ID',
                  'JOURNAL_IMAGE_MAX_COST_NANOS': 'JOURNAL_IMAGE_MAX_COST_NANOS'}
+AUDIO_STORY_SETTINGS = {'JOURNAL_AUDIO_STORY_API_KEY', 'JOURNAL_AUDIO_STORY_NANOS_PER_SECOND'}
 READ_ALOUD_SETTINGS = {'JOURNAL_TTS_ENABLED', 'JOURNAL_TTS_API_KEY_FILE', 'JOURNAL_TTS_MONTHLY_CHARACTERS',
                        'JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS', 'JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE'}
-SETTINGS = set(FIXED) | set(RESOURCE_KEYS) | {'JOURNAL_ALLOWED_APP_BUILDS', 'JOURNAL_RECORDING_ENABLED'} | READ_ALOUD_SETTINGS
+SETTINGS = AUDIO_STORY_SETTINGS | set(FIXED) | set(RESOURCE_KEYS) | {'JOURNAL_ALLOWED_APP_BUILDS', 'JOURNAL_RECORDING_ENABLED'} | READ_ALOUD_SETTINGS
 READ_ALOUD_OVERLAY = 'compose.platform-read-aloud-test.yaml'
 READ_ALOUD_OVERLAY_SHA256 = '54097d3626c2ea8474d5bbbf856f70879a54db20110ce19e827870d590168d76'
 READ_ALOUD_FILES = {READ_ALOUD_OVERLAY: 32768}
@@ -48,6 +49,11 @@ def validate(app):
         raise OperationError('Journal test identity, inference or resource boundary is invalid')
     if not 0 < int(app['JOURNAL_IMAGE_MAX_COST_NANOS']) <= 1_000_000_000:
         raise OperationError('Journal test image price ceiling is invalid')
+    if AUDIO_STORY_SETTINGS & set(app):
+        if (not app.get('JOURNAL_AUDIO_STORY_API_KEY')
+                or not re.fullmatch(r'[1-9]\d{0,9}', app.get('JOURNAL_AUDIO_STORY_NANOS_PER_SECOND', ''))
+                or int(app['JOURNAL_AUDIO_STORY_NANOS_PER_SECOND']) > 1_000_000_000):
+            raise OperationError('Invalid Journal test audio story configuration')
     validate_read_aloud(app)
 
 
@@ -180,6 +186,10 @@ def require_resources(runtime, app):
     path = runtime.root.parent / 'journal-development/runtime.env'
     private_file(runtime, path, 32768)
     approved = read_environment(path)
+    if AUDIO_STORY_SETTINGS & set(app):
+        if (any(not approved.get(key) or app.get(key) != approved[key] for key in AUDIO_STORY_SETTINGS)
+                or app.get('JOURNAL_AUDIO_STORY_API_KEY') == runtime.config.get('JOURNAL_AUDIO_STORY_API_KEY')):
+            raise OperationError('Journal test audio must use its dedicated development resource')
     for key, source in RESOURCE_KEYS.items():
         if not approved.get(source) or app[key] != approved[source]:
             raise OperationError('Journal shared test must use its existing restricted development resources')

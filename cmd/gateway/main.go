@@ -33,6 +33,8 @@ import (
 	"github.com/tellyouwhat/backend/internal/entitlement"
 	"github.com/tellyouwhat/backend/internal/gateway"
 	"github.com/tellyouwhat/backend/internal/jobs"
+	"github.com/tellyouwhat/backend/internal/journal/audiostore"
+	"github.com/tellyouwhat/backend/internal/journal/audiostory"
 	"github.com/tellyouwhat/backend/internal/journal/illustration"
 	"github.com/tellyouwhat/backend/internal/journal/illustrationstore"
 	journalprovider "github.com/tellyouwhat/backend/internal/journal/provider"
@@ -581,6 +583,34 @@ func buildAppHandler(
 		if costController != nil {
 			budgeted := journalprovider.NewBudgetedClient(model, costController, string(app.ID), platform.AICost.JournalArk)
 			dependencies.JournalRatings = budgeted
+			if audio := appConfig.JournalAudioStory; audio != nil {
+				if storage.voiceCatalog == nil || storage.background == nil {
+					return nil, errors.New("Journal audio storage unavailable")
+				}
+				store := audiostore.Store{DB: storage.voiceCatalog.DB, Cipher: storage.payloadCipher}
+				if err := store.Ready(ctx); err != nil {
+					return nil, errors.New("Journal audio schema unavailable")
+				}
+				seed, err := audiostory.NewSeedAudio(audio.APIKey, audio.NanosPerSecond, costController, nil)
+				if err != nil {
+					return nil, err
+				}
+				service := audiostory.NewService(store, audiostory.Engine{Writer: budgeted, Audio: seed}, func(ctx context.Context, owner string) bool {
+					if simulatortest.IsKey(owner) && (simulator == nil || !simulator.AllowsVoice(owner)) {
+						return false
+					}
+					p := attestation.Principal{AppID: "journal", KeyID: owner}
+					allowed, err := entitlementChecker.HasManagedSubscription(ctx, p)
+					if err != nil || !allowed {
+						return false
+					}
+					allowed, err = privacyService.HasRequiredConsents(ctx, p, []string{privacy.ManagedAIScope, privacy.JournalReadAloudScope})
+					return err == nil && allowed && platformops.Check(ctx, storage.operations, "journal", audiostory.Operation) == nil
+				})
+				dependencies.JournalAudioStories = service
+				storage.background.Add(1)
+				go func() { defer storage.background.Done(); service.Run(ctx) }()
+			}
 			model = budgeted
 		}
 		organizer := &journalservice.Organizer{

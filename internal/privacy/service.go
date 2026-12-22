@@ -22,7 +22,7 @@ const (
 	FreeRecognitionScope               = "free_managed_recognition"
 	SensitiveHealthScope               = "sensitive_health_ai"
 	JournalIllustrationScope           = "journal_illustration"
-	JournalCloudAIDocumentVersion      = "2026-11-03"
+	JournalCloudAIDocumentVersion      = "2026-12-22"
 	JournalIllustrationDocumentVersion = JournalCloudAIDocumentVersion
 	JournalReadAloudScope              = "journal_read_aloud"
 	JournalReadAloudDocumentVersion    = JournalCloudAIDocumentVersion

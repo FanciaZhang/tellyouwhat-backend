@@ -14,6 +14,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/contracts"
 	"github.com/tellyouwhat/backend/internal/entitlement"
 	"github.com/tellyouwhat/backend/internal/jobs"
+	"github.com/tellyouwhat/backend/internal/journal/audiostory"
 	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
 	"github.com/tellyouwhat/backend/internal/journal/illustration"
 	journalprovider "github.com/tellyouwhat/backend/internal/journal/provider"
@@ -146,6 +147,7 @@ type Dependencies struct {
 	JournalRecordingStorage    *voice.RecordingJobStore
 	JournalVoiceOrganizations  *voice.OrganizationService
 	JournalIllustrations       *illustration.Service
+	JournalAudioStories        *audiostory.Service
 	Operations                 platformops.Reader
 	ExecutionPolicies          PolicyResolver
 	PromptConfig               *promptconfig.Cache
@@ -196,6 +198,7 @@ type Server struct {
 	journalRecordingStorage    *voice.RecordingJobStore
 	journalVoiceOrganizations  *voice.OrganizationService
 	journalIllustrations       *illustration.Service
+	journalAudioStories        *audiostory.Service
 	operations                 platformops.Reader
 	executionPolicies          PolicyResolver
 	promptConfig               *promptconfig.Cache
@@ -270,6 +273,7 @@ func New(dependencies Dependencies) *Server {
 		writtenStreams:            make(chan struct{}, 64),
 		readAloudCatalog:          dependencies.ReadAloudCatalog,
 		journalIllustrations:      dependencies.JournalIllustrations,
+		journalAudioStories:       dependencies.JournalAudioStories,
 		journalRecordings:         dependencies.JournalRecordings,
 		journalRecordingStorage:   dependencies.JournalRecordingStorage,
 		journalVoiceOrganizations: dependencies.JournalVoiceOrganizations,

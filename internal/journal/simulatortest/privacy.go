@@ -56,11 +56,26 @@ func (r PrivacyRepository) RecordConsents(ctx context.Context, records []privacy
 	// One row represents the all-or-nothing decision. The isolated ledger's
 	// historical scope column remains read-aloud; route grants stay independent.
 	record.Scope = privacy.JournalReadAloudScope
-	_, err = r.DB.ExecContext(ctx, `INSERT INTO journal_simulator_read_aloud_consents
+	tx, err := r.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO journal_simulator_read_aloud_consents
 		(key_id,scope,document_version,granted,recorded_at,expires_at) VALUES (?,?,?,?,?,?)
 		ON DUPLICATE KEY UPDATE granted=VALUES(granted),recorded_at=VALUES(recorded_at),expires_at=VALUES(expires_at)`,
 		record.KeyID, record.Scope, record.DocumentVersion, record.Granted, record.RecordedAt, credential.ExpiresAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if !record.Granted {
+		if _, err = tx.ExecContext(ctx, `UPDATE journal_audio_stories
+ SET state='cancelled',problem='',request_digest=NULL,ciphertext=NULL,nonce=NULL,lease_until=NULL
+ WHERE owner_key_id=? AND state!='cancelled'`, record.KeyID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r PrivacyRepository) HasGrantedConsents(ctx context.Context, key string, requirements []privacy.Consent) (bool, error) {

@@ -65,9 +65,9 @@ func TestReadAloudHTTPAdmissionChecksActualRouterBodyAuthAndConsent(t *testing.T
 		code      string
 	}{
 		{strings.Repeat("x", 8193), "", 413, "payload_too_large"},
-		{`{"requestID":"` + id + `","purpose":"journal","consentVersion":"2026-11-03"}`, "", 401, "authentication_failed"},
+		{`{"requestID":"` + id + `","purpose":"journal","consentVersion":"2026-12-22"}`, "", 401, "authentication_failed"},
 		{`{"requestID":"` + id + `","purpose":"journal","consentVersion":""}`, "key", 403, "read_aloud_consent_required"},
-		{`{"requestID":"` + id + `","purpose":"journal","consentVersion":"2026-11-03"}`, "key", 403, "managed_subscription_required"},
+		{`{"requestID":"` + id + `","purpose":"journal","consentVersion":"2026-12-22"}`, "key", 403, "managed_subscription_required"},
 	} {
 		req := httptest.NewRequest("POST", "/v1/journal/read-aloud/syntheses", strings.NewReader(test.body))
 		req.Header.Set("Content-Type", "application/json")

@@ -57,7 +57,7 @@ type Reader interface {
 
 func Operations(app string) []string {
 	if app == "journal" {
-		return []string{"journal.organize", "journal.voice", "journal.illustration", "journal.read_aloud"}
+		return []string{"journal.organize", "journal.voice", "journal.illustration", "journal.read_aloud", "journal.audio_story"}
 	}
 	if app != "health" {
 		return nil
@@ -73,6 +73,9 @@ func Operation(app, op string) string {
 	if app == "journal" {
 		if strings.HasPrefix(op, "journal.organize.") {
 			return "journal.organize"
+		}
+		if op == "journal.audio_story.script" {
+			return "journal.audio_story"
 		}
 		if strings.HasPrefix(op, "journal.voice.") {
 			return "journal.voice"

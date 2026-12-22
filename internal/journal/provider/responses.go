@@ -240,6 +240,12 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 		return Result{}, errors.New("provider response too large")
 	}
 	if resp.StatusCode/100 != 2 {
+		if version == AudioScriptVersion && resp.StatusCode == http.StatusBadRequest {
+			var rejected struct{ Error struct{ Code string } }
+			if json.Unmarshal(body, &rejected) == nil && strings.Contains(rejected.Error.Code, "SensitiveContent") {
+				return Result{}, ErrRefusal
+			}
+		}
 		return Result{}, providerStatus(resp.StatusCode)
 	}
 	var envelope struct {

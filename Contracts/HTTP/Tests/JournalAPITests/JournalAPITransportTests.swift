@@ -5,6 +5,30 @@ import OpenAPIRuntime
 
 @Suite("Journal API transport")
 struct JournalAPITransportTests {
+    @Test("audio stories send only the selected body and permit a large response only on the authenticated result route")
+    func audioStoryRequestAndLimits() async throws {
+        let id = UUID().uuidString.lowercased()
+        let recorder = RequestRecorder()
+        let client = Client(serverURL: URL(string: "https://api.journal.example")!, transport: JournalAPITransport { request in
+            await recorder.record(request)
+            return .init(statusCode: 200, headers: [.init(name: "Content-Type", value: "application/json")],
+                body: .data(Data(#"{"id":"\#(id)","state":"queued","expiresAt":"2026-12-22T00:00:00Z"}"#.utf8)))
+        })
+        _ = try await client.createJournalAudioStory(headers: .init(xTellyouwhatRequestID: id),
+            body: .json(.init(requestID: id, consentVersion: "2026-12-22", phrases: ["天亮了。", "再睡会儿。"])))
+        let request = try #require(await recorder.request)
+        #expect(request.path == "/v1/journal/audio-stories")
+        let body = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        #expect(Set(body.keys) == ["requestID", "consentVersion", "phrases"])
+        let operation = Operations.GetJournalAudioStoryResult.id
+        let path = "/v1/journal/audio-stories/\(id)/result"
+        #expect(JournalAPIBodyLimits.response(method: "GET", path: path, operationID: operation, status: 200) == 43 * 1024 * 1024)
+        for route in [path + "?owner=x", path.uppercased(), path + "/more", "/v1/journal/audio-stories/no/result"] {
+            #expect(JournalAPIBodyLimits.response(method: "GET", path: route, operationID: operation, status: 200) == JournalAPIBodyLimits.ordinaryResponse)
+        }
+        #expect(JournalAPIBodyLimits.response(method: "GET", path: path, operationID: operation, status: 403) == JournalAPIBodyLimits.ordinaryResponse)
+    }
+
     @Test("durable voice task binds the generated route, digest and bounded payload")
     func voiceOrganizationRequestAndLimits() async throws {
         let id = UUID().uuidString.lowercased()

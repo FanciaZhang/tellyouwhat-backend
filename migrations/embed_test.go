@@ -42,6 +42,7 @@ func TestEmbeddedMigrationsStartFromCleanMultiAppSchema(t *testing.T) {
 		"0085_prompt_voice_debug_samples.sql",
 		"0086_prompt_recording_inputs.sql",
 		"0087_journal_metadata_jobs.sql",
+		"0088_journal_audio_stories.sql",
 	}
 	if len(entries) != len(expected) {
 		t.Fatalf("unexpected migration order: %+v", entries)

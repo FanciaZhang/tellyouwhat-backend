@@ -28,7 +28,7 @@ func TestPublicContractsComposeOneCanonicalPlatformAPI(t *testing.T) {
 		publicPathCount int
 	}{
 		{name: "Health", sourcePath: "Contracts/HTTP/HealthAPI/app.openapi.yaml", publicPath: "Contracts/HTTP/HealthAPI/openapi.yaml", appPathCount: 9, publicPathCount: 20},
-		{name: "Journal", sourcePath: "Contracts/HTTP/JournalAPI/app.openapi.yaml", publicPath: "Contracts/HTTP/JournalAPI/openapi.yaml", appPathCount: 24, publicPathCount: 35},
+		{name: "Journal", sourcePath: "Contracts/HTTP/JournalAPI/app.openapi.yaml", publicPath: "Contracts/HTTP/JournalAPI/openapi.yaml", appPathCount: 27, publicPathCount: 38},
 	}
 	for _, app := range apps {
 		app := app

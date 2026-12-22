@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/tellyouwhat/backend/internal/journal/audiostore"
 	"github.com/tellyouwhat/backend/internal/journal/illustrationstore"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
 	"github.com/tellyouwhat/backend/internal/journal/voicestore"
@@ -43,6 +44,7 @@ func main() {
 	now := time.Now().UTC()
 	evaluationError := (prompteval.Store{DB: database}).Recover(ctx, now)
 	result, databaseError := repository.Cleanup(ctx, now)
+	audioError := (audiostore.Store{DB: database, Cipher: cipher}).Expire(ctx, now)
 	expiredImages, imageError := (illustrationstore.Store{Database: database, Cipher: cipher}).Expire(ctx, now)
 	expiredVoice, voiceError := (voicestore.Store{Database: database, Cipher: cipher}).Expire(ctx, now)
 	recordingConfig, recordingError := config.LoadJournalRecording(os.Getenv("APP_ENV"))
@@ -55,7 +57,7 @@ func main() {
 		}
 	}
 	purgedMedia, mediaError := repository.PurgeExpiredMedia(ctx, now, store)
-	if err := errors.Join(databaseError, mediaError, evaluationError, imageError, recordingError, voiceError); err != nil {
+	if err := errors.Join(databaseError, mediaError, evaluationError, imageError, audioError, recordingError, voiceError); err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("voice organization retention completed: expired=%d", expiredVoice)

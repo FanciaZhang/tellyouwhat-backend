@@ -270,7 +270,7 @@ func TestSyntheticVoiceCandidateRequiresExpiringGrantAndConsent(t *testing.T) {
 	if request("/v1/journal/voice/sessions", body, "") != 401 || request("/v1/journal/voice/sessions", body, token) != 403 {
 		t.Fatal("candidate accepted missing authorization or consent")
 	}
-	consents := `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-11-03","granted":true},{"scope":"journal_illustration","documentVersion":"2026-11-03","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-11-03","granted":true}]}`
+	consents := `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-12-22","granted":true},{"scope":"journal_illustration","documentVersion":"2026-12-22","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-12-22","granted":true}]}`
 	if request("/v1/privacy/consents", consents, token) != 200 || request("/v1/journal/voice/sessions", body, token) != 201 {
 		t.Fatal("explicit candidate grant did not authorize the consented session")
 	}

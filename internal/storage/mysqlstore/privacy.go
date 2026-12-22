@@ -69,6 +69,11 @@ func (repository *PrivacyRepository) RecordConsents(ctx context.Context, records
 	}
 	for _, record := range records {
 		if repository.appID == "journal" && record.Scope == privacy.ManagedAIScope && !record.Granted {
+			if _, err := transaction.ExecContext(ctx, `UPDATE journal_audio_stories
+ SET state='cancelled',problem='',request_digest=NULL,ciphertext=NULL,nonce=NULL,lease_until=NULL
+ WHERE owner_key_id=? AND state!='cancelled'`, record.KeyID); err != nil {
+				return err
+			}
 			_, err := transaction.ExecContext(ctx, `UPDATE journal_voice_organization_jobs
 				SET state='cancelled',revision=revision+1,has_payload=false,ciphertext=NULL,nonce=NULL,lease_until=NULL
 				WHERE owner_key_id=? AND state NOT IN ('cancelled','expired')`, record.KeyID)
