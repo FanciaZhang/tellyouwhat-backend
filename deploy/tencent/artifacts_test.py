@@ -235,7 +235,8 @@ class ArtifactRetentionTests(unittest.TestCase):
         self.assertEqual(events, [("enter", "operations", 600), ("enter", "deployment", 600),
                                   ("exit", "deployment"), ("exit", "operations")])
         register.assert_called_once_with(runtime, "platform-test", [], ["platform:test"], "revision", "run")
-        cleanup.assert_called_once_with(runtime, "platform-test")
+        cleanup.assert_not_called()
+        self.assertEqual(result["cleanup"], "scheduled")
 
     def test_platform_readiness_accepts_only_its_test_host(self):
         runtime, _ = self.deployment_runtime()

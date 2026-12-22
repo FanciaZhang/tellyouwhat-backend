@@ -73,7 +73,7 @@ func (s Store) RecordHostHealth(ctx context.Context, source io.Reader, now time.
 
 // Lifecycle checks must always arrive as a pair.
 func validateHostChecks(checks []HostCheck) error {
-	expected := map[string]bool{"health_gateway": true, "journal_gateway": true, "worker": true, "admin": true, "disk_space": true, "backup_freshness": true, "maintenance_freshness": true, "restore_freshness": true}
+	expected := map[string]bool{"health_gateway": true, "journal_gateway": true, "worker": true, "admin": true, "disk_space": true, "maintenance_freshness": true}
 	for _, check := range checks {
 		if check.Name == "deployment_state" || check.Name == "deployment_controller" {
 			expected["deployment_state"] = true

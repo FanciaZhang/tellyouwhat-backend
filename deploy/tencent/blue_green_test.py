@@ -131,6 +131,39 @@ class BlueGreenTests(unittest.TestCase):
         with patch.object(bg.time, "time", return_value=200):
             return bg.maintain(self.runtime)
 
+    def test_retry_does_not_displace_the_previous_slot_or_rerun_migrations(self):
+        self.deploy()
+        original = bg.read_state(self.runtime)
+        events = list(self.events)
+        for _ in range(2):
+            self.assertTrue(self.deploy()["unchanged"])
+            self.assertEqual(original, bg.read_state(self.runtime))
+            self.assertEqual(events, self.events)
+        self.drain()
+        self.assertTrue(self.deploy()["unchanged"])
+        source = self.bundle("new")
+        (source / "secrets" / KEY_FILES[0]).write_text("rotated")
+        self.assertEqual(bg.deploy(self.runtime, "new", "registry/app", "internal", source, 1)["deployment"], "DRAINING")
+        self.assertEqual(self.route, "blue")
+
+    def test_failed_application_probe_restores_previous_route(self):
+        source = self.bundle("new")
+        atomic_json(source / "promotion.json", {"images": self.images(self.runtime,"new","registry/app")})
+        with patch("smoke.verify", side_effect=OperationError("invalid catalog")):
+            with self.assertRaisesRegex(OperationError, "previous route restored"):
+                bg.deploy(self.runtime, "new", "registry/app", "internal", source, 1)
+        self.assertEqual(self.route, "legacy")
+        self.assertEqual(bg.read_state(self.runtime)["current"]["tag"], "old")
+
+    def test_steady_tick_never_skips_a_restart_or_draining(self):
+        self.runtime.record("deployment_health", passed=True, phase="STABLE", current_slot="blue")
+        state = {"phase":"STABLE", "current":{"slot":"blue"}}
+        with patch.object(self.runtime, "execute", return_value=b"true 2020-01-01T00:00:00Z\n"*3):
+            self.assertTrue(bg.recently_reconciled(self.runtime, state))
+            self.assertFalse(bg.recently_reconciled(self.runtime, {**state, "phase":"DRAINING"}))
+        with patch.object(self.runtime, "execute", return_value=b"true 2099-01-01T00:00:00Z\n"*3):
+            self.assertFalse(bg.recently_reconciled(self.runtime, state))
+
     def test_switch_drain_and_next_release_preserve_slot_snapshots(self):
         self.deploy()
         state = bg.read_state(self.runtime)

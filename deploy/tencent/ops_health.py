@@ -3,7 +3,6 @@
 import json
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 import shutil
 import time
 
@@ -29,25 +28,6 @@ def recent_consent_failures(runtime, slot):
                 and isinstance(event.get("status"), int) and event["status"] >= 500):
             failed.add(event.get("app_id"))
     return failed
-
-
-def backup_valid(runtime, record):
-    from ops_backup import verify_backup
-    from ops_offsite import config_path, enabled
-    filename = record["filename"]
-    if Path(filename).name != filename:
-        return False
-    manifest = verify_backup(runtime, runtime.backups / filename)
-    if manifest["sha256"] != record["sha256"]:
-        return False
-    if enabled(runtime):
-        if not config_path(runtime).is_file():
-            return False
-        remote = json.loads((runtime.state / "offsite.json").read_text())
-        return (remote.get("passed") is True and remote.get("filename") == filename
-                and remote.get("sha256") == manifest["sha256"] and remote.get("verified_objects") == 3
-                and remote.get("recovery_filename") == manifest.get("recovery_filename"))
-    return True
 
 
 def health(runtime):
@@ -82,20 +62,17 @@ def health(runtime):
     checks.append({"name": "disk_space", "passed": disk.free >= max(2 * 1024**3, disk.total * 0.15),
                    "free_megabytes": disk.free // 1024**2})
     now = time.time()
-    for name, maximum_age in [("backup", 36 * 3600), ("maintenance", 30 * 3600), ("restore", 8 * 86400)]:
-        valid, age = False, None
-        try:
-            record = json.loads((runtime.state / (name + ".json")).read_text())
-            age = int(now - record["completed_at"])
-            valid = 0 <= age <= maximum_age and record.get("passed", True) is True
-            failure = runtime.state / (name + "-failure.json")
-            if failure.exists():
-                valid = valid and json.loads(failure.read_text())["completed_at"] < record["completed_at"]
-            if name == "backup":
-                valid = valid and backup_valid(runtime, record)
-        except (OperationError, OSError, ValueError, TypeError, KeyError):
-            valid = False
-        checks.append({"name": name + "_freshness", "passed": valid, "age_seconds": age})
+    valid, age = False, None
+    try:
+        record = json.loads((runtime.state / "maintenance.json").read_text())
+        age = int(now - record["completed_at"])
+        valid = 0 <= age <= 30 * 3600 and record.get("passed", True) is True
+        failure = runtime.state / "maintenance-failure.json"
+        if failure.exists():
+            valid = valid and json.loads(failure.read_text())["completed_at"] < record["completed_at"]
+    except (OSError, ValueError, KeyError, TypeError):
+        valid = False
+    checks.append({"name": "maintenance_freshness", "passed": valid, "age_seconds": age})
     return runtime.record("health", passed=all(check["passed"] for check in checks), checks=checks)
 
 

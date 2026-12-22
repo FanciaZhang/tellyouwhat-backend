@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from ops_common import Runtime, OperationError
 from ops_health import health, report_health, recent_consent_failures
-from ops_backup import file_digest, manifest_signature
 
 
 class OperationalHealthTests(unittest.TestCase):
@@ -21,14 +20,6 @@ class OperationalHealthTests(unittest.TestCase):
             "MYSQL_DATABASE=fixture\nBACKUP_ENCRYPTION_KEY=" + "x" * 43 + "\n"
         )
         self.runtime = Runtime(self.root, self.root)
-        (self.root / "backup.enc").touch()
-        digest = file_digest(self.root / "backup.enc")
-        manifest = {"filename": "backup.enc", "sha256": digest, "created_at": int(time.time()),
-                    "database": "fixture", "table_rows": {"apps": 0}}
-        (self.root / "backup.enc.json").write_text(json.dumps({"manifest": manifest,
-                    "hmac_sha256": manifest_signature("x" * 43, manifest)}))
-        self.runtime.record("backup", filename="backup.enc", sha256=digest)
-        self.runtime.record("restore")
         self.runtime.record("maintenance")
         disk = patch("ops_health.shutil.disk_usage", return_value=SimpleNamespace(total=100 * 1024**3, free=50 * 1024**3))
         disk.start()
@@ -49,15 +40,14 @@ class OperationalHealthTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertFalse(result["checks"][1]["passed"])
 
-    def test_stale_success_and_missing_backup_are_failures(self):
+    def test_stale_maintenance_fails_without_polling_archived_backups(self):
         self.runtime.record("maintenance", completed_at=int(time.time()) - 31 * 3600)
-        (self.root / "backup.enc").unlink()
         with patch("ops_health.probe", return_value=True):
             result = health(self.runtime)
         checks = {value["name"]: value["passed"] for value in result["checks"]}
-        self.assertFalse(checks["backup_freshness"])
+        self.assertNotIn("backup_freshness", checks)
         self.assertFalse(checks["maintenance_freshness"])
-        self.assertTrue(checks["restore_freshness"])
+        self.assertNotIn("restore_freshness", checks)
 
     def test_healthy_services_and_fresh_operations_pass(self):
         with patch("ops_health.probe", return_value=True):
@@ -66,16 +56,16 @@ class OperationalHealthTests(unittest.TestCase):
         self.assertTrue(json.loads((self.runtime.state / "health.json").read_text())["passed"])
 
     def test_fresh_failure_is_not_success(self):
-        self.runtime.record("restore", passed=False)
+        self.runtime.record("maintenance", passed=False)
         with patch("ops_health.probe", return_value=True):
             result = health(self.runtime)
-        self.assertFalse(next(c for c in result["checks"] if c["name"] == "restore_freshness")["passed"])
+        self.assertFalse(next(c for c in result["checks"] if c["name"] == "maintenance_freshness")["passed"])
 
     def test_failed_latest_attempt_does_not_hide_behind_fresh_prior_success(self):
-        self.runtime.record("backup-failure", passed=False)
+        self.runtime.record("maintenance-failure", passed=False, completed_at=int(time.time())+1)
         with patch("ops_health.probe", return_value=True):
             result = health(self.runtime)
-        self.assertFalse(next(c for c in result["checks"] if c["name"] == "backup_freshness")["passed"])
+        self.assertFalse(next(c for c in result["checks"] if c["name"] == "maintenance_freshness")["passed"])
 
     def test_reports_only_sanitized_health_evidence(self):
         with patch("ops_health.probe", return_value=True):

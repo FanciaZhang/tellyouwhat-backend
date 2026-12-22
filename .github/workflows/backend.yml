@@ -275,6 +275,6 @@ jobs:
       packages: read
     uses: ./.github/workflows/deploy.yml
     with:
-      acceptance: ${{ github.event_name == 'push' && (vars.PRODUCTION_ACCEPTANCE_STAGE || 'internal') || inputs.deployment }}
+      acceptance: ${{ github.event_name == 'push' && 'public' || inputs.deployment }}
       source_run: ${{ needs.plan.outputs.images || format('{0}', github.run_id) }}
     secrets: inherit

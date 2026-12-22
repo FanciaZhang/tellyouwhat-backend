@@ -228,16 +228,16 @@ class BackupSafetyTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in originals}, originals)
         self.assertFalse((self.runtime.state / 'restore.json').exists())
 
-    def test_maintenance_prunes_backups_without_successful_new_export(self):
+    def test_maintenance_preserves_archived_backups(self):
         now = int(time.time())
         with patch("ops_backup.time.time", return_value=now - 15 * 86400):
             result = create_backup(self.runtime)
         with patch.object(self.runtime, "execute") as execute:
             operate(self.runtime, SimpleNamespace(operation="maintenance"))
-        self.assertFalse((self.runtime.backups / result["filename"]).exists())
+        self.assertTrue((self.runtime.backups / result["filename"]).exists())
         execute.assert_called_once()
         record = json.loads((self.runtime.state / "maintenance.json").read_text())
-        self.assertEqual(record["expired_backups_removed"], 1)
+        self.assertNotIn("expired_backups_removed", record)
 
     def test_test_environment_cleanup_failure_does_not_skip_other_maintenance(self):
         with patch.object(self.runtime, 'execute') as execute, patch('operations.cleanup') as cleanup, \
@@ -248,7 +248,7 @@ class BackupSafetyTests(unittest.TestCase):
         cleanup.assert_called_once()
         self.assertFalse((self.runtime.state / 'maintenance.json').exists())
 
-    def test_invalid_snapshot_does_not_skip_other_expired_snapshots_or_database_cleanup(self):
+    def test_maintenance_never_opens_or_removes_unrelated_snapshots(self):
         corrupt = create_backup(self.runtime)
         corrupt_path = self.runtime.backups / corrupt["filename"]
         now = int(time.time())
@@ -256,12 +256,11 @@ class BackupSafetyTests(unittest.TestCase):
             expired = create_backup(self.runtime)
         corrupt_path.write_bytes(corrupt_path.read_bytes() + b"invalid")
         with patch.object(self.runtime, "execute") as execute:
-            with self.assertRaisesRegex(OperationError, "retention verification failed"):
-                operate(self.runtime, SimpleNamespace(operation="maintenance"))
+            operate(self.runtime, SimpleNamespace(operation="maintenance"))
         execute.assert_called_once()
         self.assertTrue(corrupt_path.exists())
-        self.assertFalse((self.runtime.backups / expired["filename"]).exists())
-        self.assertFalse((self.runtime.state / "maintenance.json").exists())
+        self.assertTrue((self.runtime.backups / expired["filename"]).exists())
+        self.assertTrue((self.runtime.state / "maintenance.json").exists())
 
     def test_recent_backup_is_preserved_at_retention_boundary(self):
         now = int(time.time())

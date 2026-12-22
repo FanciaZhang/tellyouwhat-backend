@@ -29,18 +29,37 @@ def install_operations(source, root):
         return
     target = root / 'deploy/tencent'
     target.mkdir(mode=0o750, parents=True, exist_ok=True)
-    registered_test = (root / '.operations/platform-test.json').exists()
+    if target.is_symlink() or target.parent.is_symlink():
+        raise OperationError('unsafe operations directory')
+    changes = {}
     for script in (source / 'deploy/tencent').iterdir():
         if script.suffix not in ('.py', '.sh') or script.name.endswith('_test.py'):
             continue
         destination = target / script.name
-        # Registered test producers own their validators independently of production releases.
-        if registered_test and (script.name.startswith('platform_test_')
-                                or script.name == 'test_routes.py'):
-            continue
         if script.is_symlink() or destination.is_symlink() or not script.is_file():
             raise OperationError('operations scripts must be regular files')
-        shutil.copy2(script, destination)
+        before = destination.read_text() if destination.exists() else None
+        after = script.read_text()
+        if before != after:
+            changes[destination] = (before, after)
+    # The deployment/operations locks protect scheduled consumers. Keep a
+    # complete version in the slot and restore installed bytes on write failure.
+    written = []
+    try:
+        for path, (before, after) in changes.items():
+            written.append((path, before))
+            atomic_text(path, after)
+            if path.suffix == '.sh':
+                path.chmod(0o700)
+    except BaseException:
+        for path, original in reversed(written):
+            if original is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_text(path, original)
+                if path.suffix == '.sh':
+                    path.chmod(0o700)
+        raise
 
 
 def read_environment(path):
@@ -81,6 +100,25 @@ def atomic_text(path, text):
 
 def atomic_json(path, value):
     atomic_text(path, json.dumps(value, sort_keys=True) + "\n")
+
+
+def matching_credential(root, field, directory, source):
+    # Installer filenames are random. Reuse a private, immutable active file
+    # only when the newly supplied bytes match it, including on retries.
+    state = root / ".operations/blue-green.json"
+    if not state.is_file():
+        return None
+    config = Runtime(root).config
+    if not config.get(field):
+        return None
+    path = Path(config[field])
+    if (path.parent != directory or directory.is_symlink() or path.is_symlink()
+            or not path.is_file() or path.stat().st_uid != 65532 or path.stat().st_mode & 0o077):
+        raise OperationError("invalid active release credential")
+    result = subprocess.run(["sudo", "-n", "cmp", "-s", "--", str(source), str(path)], capture_output=True)
+    if result.returncode not in (0, 1):
+        raise OperationError("could not compare active credential")
+    return path if result.returncode == 0 else None
 
 
 def compose_command(root, environment_file):

@@ -15,7 +15,6 @@ import tempfile
 import time
 
 from ops_common import OperationError, Runtime, read_environment, compose_command, install_operations
-from ops_artifacts import cleanup
 
 
 RUNTIME_FILES = [".env.production", "compose.production.yaml", "compose.ark-management.yaml", "compose.journal-recording.yaml", "test-operations.json", "deploy/single-server/Caddyfile",
@@ -179,7 +178,12 @@ def require_automation_compatibility(current, target):
 
 def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-green", source_run="", confirmation=""):
     from operations_guard import verify as verify_operations
-    verify_operations(runtime, Path(bundle).resolve() if bundle else runtime.root)
+    verified = verify_operations(runtime, Path(bundle).resolve() if bundle else runtime.root)
+    if verified.get("source"):
+        from promote import verify_promotion
+        if verified["source"] != tag:
+            raise OperationError("production tag must match the verified test selection")
+        verify_promotion(runtime, Path(bundle), tag, registry, source_run)
     if strategy not in ("blue-green", "disruptive"):
         raise OperationError("unsupported release strategy")
     source = Path(bundle).resolve() if bundle else runtime.root
@@ -271,17 +275,15 @@ def main():
                 if not args.tag or not args.registry:
                     raise OperationError("image tag and registry are required")
                 result = deploy(runtime, args.tag, args.registry, args.acceptance, args.bundle, attempts, args.strategy, args.source_run, args.confirm_interruption)
-                try:
-                    receipt = cleanup(runtime, 'production')
-                    result["cleanup"] = {"passed": True, "completed_at": receipt["completed_at"]}
-                except (OperationError, OSError) as error:
-                    result["cleanup"] = {"passed": False, "error": str(error)}
-                    runtime.record("release_cleanup", passed=False, tag=args.tag, error=str(error))
+                current = result.get("current") or {}
+                result = {"passed": True, "source": current.get("tag"), "slot": current.get("slot"),
+                          "deployment": result.get("deployment"), "unchanged": result.get("unchanged", False),
+                          "cleanup": "scheduled"}
             else:
                 import blue_green
                 result = blue_green.adopt(runtime) if args.action == "bootstrap" else getattr(blue_green, args.action)(runtime, attempts)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result.get("cleanup", {}).get("passed", True) else 1
+        return 0
     except OperationError as error:
         from disruptive_release import ConfirmationRequired
         if isinstance(error, ConfirmationRequired):
@@ -296,7 +298,7 @@ def main():
         print(json.dumps({"passed": False, "action": args.action, "error": str(error)}))
         return 1
     finally:
-        if args.action == "deploy":
+        if args.action == "deploy" and not args.source_run:
             subprocess.run(["docker", "logout", "ghcr.io"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

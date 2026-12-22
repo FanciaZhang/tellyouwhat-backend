@@ -28,12 +28,16 @@ def bundle_fingerprint(runtime, source):
         path = source / name
         if name == ".env.production":
             config = read_environment(path)
-            for key in ["IMAGE_TAG", "IMAGE_REGISTRY_PREFIX", *[s.upper() + "_IMAGE" for s in (*bg.SERVICES, "adminctl", "migrate", "maintenance")]]:
+            for key in ["IMAGE_TAG", "IMAGE_REGISTRY_PREFIX", "TELLYOUWHAT_DEPLOYMENT_SLOT", "COMPOSE_PROJECT_NAME",
+                        "GATEWAY_HOST_PORT", "WORKER_HOST_PORT", "ADMIN_HOST_PORT", *[s.upper() + "_IMAGE" for s in (*bg.SERVICES, "adminctl", "migrate", "maintenance")]]:
                 config.pop(key, None)
-            credential = config.get("ARK_MANAGEMENT_CREDENTIAL_HOST_FILE")
-            if credential:
+            for field, directory in (("ARK_MANAGEMENT_CREDENTIAL_HOST_FILE", ".ark-management"),
+                                     ("JOURNAL_TTS_API_KEY_HOST_FILE", ".journal-read-aloud")):
+                credential = config.get(field)
+                if not credential:
+                    continue
                 path = Path(credential)
-                if path.is_symlink() or not path.resolve().is_relative_to(runtime.root / ".ark-management"):
+                if path.is_symlink() or not path.resolve().is_relative_to(runtime.root / directory):
                     raise OperationError("invalid release credential path")
                 # Install uses a fresh private filename on every upload. Bind the
                 # credential bytes, so identical re-staging remains eligible.
@@ -41,7 +45,7 @@ def bundle_fingerprint(runtime, source):
                 checksum = output.decode().split()[0]
                 if not re.fullmatch(r"[0-9a-f]{64}", checksum):
                     raise OperationError("credential fingerprint is unavailable")
-                config["ARK_MANAGEMENT_CREDENTIAL_HOST_FILE"] = "sha256:" + checksum
+                config[field] = "sha256:" + checksum
             content = json.dumps(config, sort_keys=True).encode()
         else:
             content = path.read_bytes() if path.exists() else b""
@@ -123,7 +127,8 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run, con
     bg.storage_check(runtime)
     bg.environment_update(source / ".env.production", {"IMAGE_TAG": tag, "IMAGE_REGISTRY_PREFIX": registry,
                           **{s.upper() + "_IMAGE": "" for s in (*bg.SERVICES, "adminctl", "migrate", "maintenance")}})
-    runtime.execute("slot-pull", [*compose_command(source, source / ".env.production"), "pull",
+    if not (source / "promotion.json").exists():
+        runtime.execute("slot-pull", [*compose_command(source, source / ".env.production"), "pull",
                     *bg.SERVICES, "adminctl", "migrate", "maintenance"], timeout=900)
     bg.storage_check(runtime)
     target = "green" if previous["slot"] in ("legacy", "blue") else "blue"

@@ -52,7 +52,7 @@ func MySQL(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if err = migrations.Run(ctx, db); err != nil {
+	if err = migrations.RunIsolatedTest(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	return db

@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Production operation (restore uses an isolated temporary database)
+        description: Production operation
         required: true
         default: health
         type: choice
-        options: [health, backup, restore, maintenance, providers]
+        options: [health, maintenance, providers]
 
 permissions:
   contents: read
@@ -25,6 +25,12 @@ jobs:
       group: ${{ (github.event_name == 'schedule' || inputs.operation == 'health') && 'backend-health' || 'backend-production' }}
       cancel-in-progress: false
     steps:
+      - name: Check public HTTPS from outside the host
+        if: github.event_name == 'schedule'
+        run: |
+          for host in api.health api.journal admin api-test.health api-test.journal admin-test; do
+            curl -fsS --connect-timeout 5 --max-time 12 --retry 2 "https://$host.tellyouwhat.cn/readyz" | jq -e '.status == "ready"' >/dev/null || exit 1
+          done
       - name: Configure pinned SSH connection
         env:
           SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
@@ -38,11 +44,11 @@ jobs:
         env:
           DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
-          OPERATION: ${{ github.event_name == 'schedule' && 'health' || inputs.operation }}
+          OPERATION: ${{ github.event_name == 'schedule' && 'status' || inputs.operation }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
-            health|backup|restore|maintenance|providers) ;;
+            health|status|maintenance|providers) ;;
             *) exit 2 ;;
           esac
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \

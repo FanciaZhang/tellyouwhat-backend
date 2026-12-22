@@ -80,10 +80,13 @@ def install(stage, backend_dir):
         directory = root / '.journal-read-aloud'
         if directory.is_symlink():
             raise OperationError('Journal TTS credential directory cannot be a symlink')
-        target = directory / (secrets.token_hex(16) + '.txt')
-        # Immutable credentials stay available to current and rollback configurations.
-        subprocess.run(['sudo', '-n', 'install', '-d', '-m', '0711', '-o', 'root', '-g', 'root', str(directory)], check=True, capture_output=True)
-        subprocess.run(['sudo', '-n', 'install', '-m', '0600', '-o', '65532', '-g', '65532', str(source), str(target)], check=True, capture_output=True)
+        from ops_common import matching_credential
+        target = matching_credential(root, "JOURNAL_TTS_API_KEY_HOST_FILE", directory, source)
+        if target is None:
+            target = directory / (secrets.token_hex(16) + '.txt')
+            # Immutable credentials stay available to current and rollback configurations.
+            subprocess.run(['sudo', '-n', 'install', '-d', '-m', '0711', '-o', 'root', '-g', 'root', str(directory)], check=True, capture_output=True)
+            subprocess.run(['sudo', '-n', 'install', '-m', '0600', '-o', '65532', '-g', '65532', str(source), str(target)], check=True, capture_output=True)
         lines = [line for line in environment.read_text().splitlines()
                  if not line.startswith(('JOURNAL_TTS_API_KEY_HOST_FILE=', 'JOURNAL_TTS_API_KEY_FILE='))]
         atomic_text(environment, '\n'.join([*lines, 'JOURNAL_TTS_API_KEY_HOST_FILE=' + str(target),

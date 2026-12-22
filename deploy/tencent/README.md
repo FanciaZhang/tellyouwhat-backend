@@ -41,7 +41,7 @@ https://api.journal.tellyouwhat.cn/v1/app-store/notifications
 Repository variable:
 
 - `PRODUCTION_DEPLOY_ENABLED`：设为 `true` 后，`main` push 自动发布，定时运维检查同时启用。
-- `PRODUCTION_ACCEPTANCE_STAGE`：`internal` 自动发布并验收服务器内部服务；`public` 额外验收三个公网 HTTPS 入口。备案完成前使用 `internal`，备案和首次公网验收完成后切换为 `public`。这两个变量必须设置在仓库级。
+自动发布默认验证测试和生产公网，无需设置验收阶段变量。
 
 Environment variables:
 
@@ -80,27 +80,27 @@ Pull Request 验证准确 head。需要执行的 Go/MySQL/Redis、运维和 Swif
 `main` 同时构建 gateway、worker、admin、adminctl、migrate 和 maintenance 六个提交 SHA 镜像。
 相同输入已通过时复用验证证据，相同提交已有经过验证的镜像时复用构建结果。
 
-生产发布等待检查和镜像就绪，再一次上传 Compose、Caddyfile、部署脚本和受保护配置包。
-服务器使用镜像摘要，按顺序迁移、检查候选并切流。选择 `public` 时同一作业接着验证
-已启用 App 和管理后台的公网 HTTPS。
+Actions 上传一份源码归档、部署工具和受保护配置。主机核对镜像来源后，先用独立测试配置和相同镜像更新测试服务。测试 HTTPS 验证通过后，生产重新核对运行容器、源码、工具包和镜像摘要，再执行兼容迁移及蓝绿切换。
+每套环境都验证 Health 和管理后台匿名访问被拒绝、手记音色目录及默认值有效。公网检查同时验证证书及三个域名的就绪结果。重复发布相同源码、镜像和有效配置时只核验活动版本，跳过服务重建和切流。
+生产切换过程中内部检查失败会自动切回旧服务。独立公网验收失败会标记流水线失败，须核实代理、证书和实际活动版本。
 
 初始化后默认使用蓝绿发布。容量不足时由当前版本继续服务，人工中断入口仍需确认。
 未初始化的单机容器替换可能中断连接。候选发布失败时恢复原运行选择，已完成的发布通过新版本修复。
-正常发布无需执行新的备份。定时加密备份和隔离恢复单独运行。见 [单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)。
+[单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)说明了切流与失败恢复。自动切回保留已执行的兼容迁移。
 
 手动运行仅允许 `main` 分支，`deployment` 输入有三个值：
 
 | 值 | 行为 | 验收结果 |
 | --- | --- | --- |
 | `none` | 测试、构建和发布镜像 | 镜像可交付 |
-| `internal` | 额外部署并验证内部服务 | 内部服务就绪，公网验收待完成 |
-| `public` | 部署内部服务、启动公网代理并验证本次启用的所有 HTTPS 入口 | 公网入口验收通过 |
+| `internal` | 测试公网验证后部署生产，验证生产内部服务 | 生产公网验收待完成 |
+| `public` | 先测试、再生产，两套环境均验证 HTTPS 和业务路由 | 两套公网入口通过 |
 
 ```sh
 gh workflow run backend.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f deployment=internal
 ```
 
-内部验收不依赖 DNS 或证书签发，不启动 Caddy，也不占用公网 80/443。已运行的公网代理不会因选择内部验收而关闭；该模式仍然更新同一套应用服务。
+常规发布使用 `public`。仅在手动选择 `internal` 时跳过生产公网验收，已运行的对外代理保持工作。
 
 内部验收通过后，部署脚本把提交 SHA 和镜像仓库前缀保存到服务器 `.env.production`。后续 `adminctl` 和 `maintenance` 使用同一版本镜像。迁移失败不会覆盖活动配置；切换后的就绪检查失败会恢复先前的镜像、环境、Compose 和密钥文件，并再次检查恢复后的服务。
 
@@ -162,34 +162,30 @@ docker compose --env-file /opt/tellyouwhat/backend/.env.production \
 
 ## 6. Operations
 
-发布成功后安装三个 systemd timer，均使用北京时间：每日 03:05 加密备份、每日 03:25 保留期清理、周日 04:05 隔离恢复演练，允许两分钟随机延迟。补跑由 `Persistent=true` 管理。运行记录保存在权限受限的 `.operations`；备份位于 `/var/backups/tellyouwhat`，保留 14 天。
+主机保留三个 systemd 定时器。每分钟巡检，每约 15 秒检查发布状态，每日北京时间 03:25 维护业务数据和过期产物。每日任务允许两分钟随机延迟并支持补跑。清理结果单独记录在受限目录 `.operations`，不阻塞正常切流。
 
 定时任务以后端部署目录的非 root 所有者运行。systemd 在任务启动时通过 `LoadCredential` 提供只读配置副本，并将 `TELLYOUWHAT_ENV_FILE` 指向该副本；Python 运行参数和 Compose 的容器 `env_file` 使用同一份配置。仅运行此定时服务时，原 `.env.production` 可为 `root:root 0600`。需要支持服务凭据的 systemd；当前服务器为版本 255。机制见 [systemd 服务凭据](https://systemd.io/CREDENTIALS/)。
 
 直接 SSH 运维和发布由 `PRODUCTION_USER` 执行，需要该用户读取生产配置，并能够写入镜像版本、运行文件及 `.operations`。此模式下 `.env.production` 应归部署用户所有，保持 `0600`；部署记录、`.releases` 及发布恢复快照也须由同一用户访问。环境文件和密钥不应放宽为其他用户可读。修复历史 root 部署的归属偏差时，仅调整已核实的运行配置、记录和对应快照，保留内容、现有文件权限及容器密钥组，不对整个部署目录递归修改。
 
-更新 `compose.production.yaml`、`ops_common.py` 与 `install-operations.sh` 后，重新执行 `deploy/tencent/install-operations.sh` 安装定时服务。保留服务器已有时区挂载和其他运行配置，按修复范围替换。核验应包含非 root 服务的配置读取、`docker compose config --quiet`、真实加密备份与隔离恢复演练；仅有 timer 列表不能证明任务执行成功。
+发布后 `install-operations.sh` 核对定时器并只在配置变化或缺失时安装，按需启动停用的必要定时器。旧的 backup 和 restore 定时器应为 disabled、inactive。检查最近的真实维护记录和巡检结果。
 
-数据库备份先导出全部表结构，再只导出 `RECOVERY_DATA_TABLES` 白名单中的控制面数据。白名单包含迁移记录、App 注册表、管理后台账号与审计数据，以及不含设备身份的删除完成摘要；App Attest 身份、同意、权益、交易通知、优惠核销、额度、幂等记录、媒体元数据和 AI 任务等 App 用户数据均恢复为空表。新表默认只有结构，不会因遗漏排除项而自动进入备份。备份清单用 `included_data_tables` 和 `excluded_data_tables` 记录准确范围；表清单不完整、非白名单表出现数据或任一步导出失败时均不发布备份。
-
-灾难恢复不恢复 App 用户身份、同意、权益或 AI 任务；客户端需重新注册，StoreKit 权益由 Apple 交易重新同步，尚未完成的 AI 请求需重新发起。旧备份不会被此规则改写，按原备份轮换保留，且不得用于生产恢复。隔离恢复演练除表集合和行数外，还应确认全部非白名单表为 0 行；只有带白名单清单并通过核验的新备份可进入生产恢复审批。此规则不覆盖托管数据库服务商的物理备份，也不代替保存期限及删除流程的完整核验。
+测试和生产都停用本机定时备份、COS 上传和隔离恢复演练。保留已有归档、密钥和历史记录，原有云端生命周期及托管数据库策略独立生效。不得以发布回退代替数据库恢复。
 
 后台 AI 任务在创建后 24 小时到期。读取和取消接口在到期时返回 `job_not_found`，不等待定期物理清理；到期任务的同一请求编号不能通过重复提交重新取得结果，客户端须使用新的请求编号重新发起任务。到期前的重复提交仍返回原任务，避免重复处理。此访问期限不代表备份及底层存储已经同时完成物理删除。
 
 清理任务先删除过期 TOS 对象，再删除数据库元数据；存储故障会保留记录以便重试。身份清理必须同时满足 30 天未活动、无有效权益、无待删除媒体，且仅操作所属 App 的身份。
 
-`Backend Operations` 每 15 分钟从 GitHub Runner 通过固定 SSH host key 检查服务及依赖、磁盘余量和备份/清理/恢复记录的新鲜度。失败产生失败的 Actions 运行和错误注释；收件人应在 GitHub 通知设置中启用 Actions 失败通知。公开仓库长时间无活动时 GitHub 可能暂停计划运行，服务器本地的三个 timer 不受影响。云平台主机告警可作为独立通道。
+`Backend Operations` 每 15 分钟从 GitHub Runner 检查两套环境的六个 HTTPS 入口，再通过固定 SSH host key 读取主机最近一次巡检结果。巡检过期或失败都会让工作流失败。手动 health 会重新巡检。
 
-手动检查和演练：
+手动检查示例
 
 ```sh
 gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f operation=health
-gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f operation=backup
-gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f operation=restore
 gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main -f operation=providers
 ```
 
-`restore` 校验备份的 HMAC、文件摘要、表集合和每张表的行数，导入临时 MySQL 容器的 tmpfs；该容器无网络和生产数据库挂载，结束后删除。`providers` 使用少量合成文本和图片验证 TOS 私有读写及 Health/Journal 方舟模型，不执行用户购买或修改真实权益。
+`providers` 使用少量合成文本和图片验证 TOS 私有读写及 Health/Journal 方舟模型，可能产生服务费用。
 
 托管 MySQL 与 Redis 不属于 Compose 项目，更新或清理应用容器不会删除数据库。服务器重启后 Docker 自动启动三个应用容器，systemd 恢复定时任务。依赖故障应由就绪检查报错并保留失败任务的重试状态；不要用删除数据库或清空队列处理依赖故障。
 

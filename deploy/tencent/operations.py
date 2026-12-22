@@ -6,8 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import time
 
-from ops_backup import create_backup, prune_backups, restore_drill
 from ops_artifacts import OWNERS, cleanup
 from ops_common import OperationError, Runtime
 from ops_health import health, report_health
@@ -15,20 +15,26 @@ from ops_health import health, report_health
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["health", "backup", "restore", "maintenance", "providers", "artifacts"])
+    parser.add_argument("operation", choices=["health", "status", "maintenance", "providers", "artifacts"])
     parser.add_argument("--backend-dir", default=os.getenv("TELLYOUWHAT_BACKEND_DIR", "/opt/tellyouwhat/backend"))
-    parser.add_argument("--backup-dir", default=os.getenv("TELLYOUWHAT_BACKUP_DIR"))
     parser.add_argument("--environment-file", default=os.getenv("TELLYOUWHAT_ENV_FILE"))
-    parser.add_argument("--backup", help="backup filename used only by an isolated restore drill")
     parser.add_argument("--owner", choices=OWNERS)
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        runtime = Runtime(args.backend_dir, args.backup_dir, args.environment_file)
-        if args.operation == "health":
+        runtime = Runtime(args.backend_dir, environment_file=args.environment_file)
+        if args.operation == "status":
+            result = json.loads((runtime.state / "health.json").read_text())
+            if result.get("passed") is not True or not 0 <= time.time() - result.get("completed_at", 0) <= 180:
+                raise OperationError("local health report failed or expired")
+        elif args.operation == "health":
             with runtime.lock("health"):
                 result = health(runtime)
-                report_health(runtime, result)
+                try:
+                    report_health(runtime, result)
+                except Exception:
+                    runtime.record("health", passed=False, checks=result["checks"])
+                    raise
         else:
             with runtime.lock(wait_seconds=600):
                 runtime.refresh()
@@ -51,21 +57,12 @@ def main():
 def operate(runtime, args):
     if args.operation == "artifacts":
         return cleanup(runtime, args.owner, cache=not args.owner)
-    if args.operation == "backup":
-        return create_backup(runtime)
-    if args.operation == "restore":
-        return restore_drill(runtime, args.backup)
     if args.operation == "providers":
         output = runtime.execute("providers", runtime.compose("run", "--rm", "--no-deps", "--entrypoint", "/servicecheck",
                                  "gateway", "--models"), timeout=600)
         checks = [json.loads(line) for line in output.splitlines() if line.strip()]
         return runtime.record("providers", checks=checks)
     errors = []
-    removed = 0
-    try:
-        removed = prune_backups(runtime)
-    except (OperationError, OSError) as error:
-        errors.append(str(error))
     try:
         runtime.execute("maintenance", runtime.compose("run", "--rm", "--no-deps", "maintenance"), timeout=900)
     except (OperationError, OSError) as error:
@@ -82,7 +79,7 @@ def operate(runtime, args):
         errors.append(str(error))
     if errors:
         raise OperationError("; ".join(errors))
-    return runtime.record("maintenance", expired_backups_removed=removed, platform_test=platform_test)
+    return runtime.record("maintenance", platform_test=platform_test)
 
 
 if __name__ == "__main__":

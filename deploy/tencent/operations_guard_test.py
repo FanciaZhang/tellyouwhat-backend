@@ -8,12 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ops_common import OperationError
-from operations_guard import SHARED, verify
+from operations_guard import verify_bundle, verify
+SHARED = ("operations.py", "release.py", "platform_test_deploy.py", "install-operations.sh")
 
 
 class OperationsGuardTests(unittest.TestCase):
     def test_matching_toolchain_passes_and_changed_missing_or_linked_files_are_rejected(self):
-        for fault in (None, 'installed-operator-group-write', 'old-bundle', 'old-installed', 'missing', 'symlink', 'writable', 'world-writable-installed'):
+        for fault in (None, 'old-bundle', 'missing', 'symlink', 'writable'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 base = Path(directory)
                 root, bundle, registered = (base / n for n in ('host', 'candidate', 'registered'))
@@ -30,21 +31,17 @@ class OperationsGuardTests(unittest.TestCase):
                         archive.addfile(member, io.BytesIO(data))
                         for folder in (root, bundle):
                             (folder / 'deploy/tencent' / name).write_bytes(data)
-                victim = bundle / 'deploy/tencent/ops_backup.py'
+                victim = bundle / 'deploy/tencent/operations.py'
                 if fault == 'old-bundle': victim.write_text('obsolete backup API')
-                if fault == 'old-installed': (root / 'deploy/tencent/ops_backup.py').write_text('obsolete backup API')
                 if fault == 'missing': victim.unlink()
-                if fault == 'symlink': victim.unlink(); victim.symlink_to(root / 'deploy/tencent/ops_backup.py')
+                if fault == 'symlink': victim.unlink(); victim.symlink_to(root / 'deploy/tencent/operations.py')
                 if fault == 'writable': victim.chmod(0o664)
-                if fault == 'installed-operator-group-write': (root / 'deploy/tencent/ops_backup.py').chmod(0o664)
-                if fault == 'world-writable-installed': (root / 'deploy/tencent/ops_backup.py').chmod(0o666)
                 before = {p: p.read_bytes() for p in (root / 'deploy/tencent').iterdir()}
-                with patch('operations_guard.selection', return_value=(registered, None, None)) as selected:
-                    if fault in (None, 'installed-operator-group-write'):
-                        self.assertEqual(verify(runtime, bundle)['source'], 'a' * 40)
-                    else:
-                        with self.assertRaises(OperationError): verify(runtime, bundle)
-                    selected.assert_called_once_with(runtime, 'a' * 40)
+                if fault is None:
+                    self.assertEqual(set(verify_bundle(runtime, bundle, registered)), set(SHARED))
+                else:
+                    with self.assertRaises(OperationError):
+                        verify_bundle(runtime, bundle, registered)
                 self.assertEqual({p: p.read_bytes() for p in before}, before)
 
     def test_unregistered_host_keeps_the_normal_first_install_path(self):

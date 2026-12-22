@@ -93,6 +93,18 @@ def expired_versions(versions, now):
 
 
 
+def image_owner(tags):
+    owner = next((o for o in OWNERS if tags and all(owned_image(t, o) for t in tags)), None)
+    if not owner and len(tags) == 2:
+        # A promoted release has two names for the same bytes. Only global
+        # maintenance can retire both and only for the exact service/revision.
+        prod, test = sorted(tags)
+        match = re.fullmatch(r"ghcr.io/fanciazhang/tellyouwhat-ai-((?:gateway|worker|admin|migrate|maintenance):[0-9a-f]{40})", prod)
+        if match and test == "tellyouwhat-platform-test-" + match[1]:
+            return "shared"
+    return owner
+
+
 def plan_cleanup(root, state, containers, images, owners=None, now=None):
     root = Path(root).resolve()
     owners = set(owners or OWNERS)
@@ -125,7 +137,7 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
     retired_containers = []
     if 'production' in owners and state.get('blue-green', state).get('phase') == 'STABLE':
         recovery_ids = {i['Id'] for i in images if {i['Id'], *(i.get('RepoTags') or []), *(i.get('RepoDigests') or [])} & protected_images}
-        owned_ids = {i['Id'] for i in images if i.get('RepoTags') and all(owned_image(tag, 'production') for tag in i['RepoTags'])}
+        owned_ids = {i['Id'] for i in images if image_owner(i.get('RepoTags') or []) == 'production' or (owners == set(OWNERS) and image_owner(i.get('RepoTags') or []) == 'shared')}
         for container in containers:
             labels = container.get('Config', {}).get('Labels') or {}
             status = container.get('State', {})
@@ -207,7 +219,7 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
     source_owners = {}
     for image in images:
         tags = image.get("RepoTags") or []
-        owner = next((o for o in OWNERS if tags and all(owned_image(t, o) for t in tags)), None)
+        owner = image_owner(tags)
         if owner:
             revisions = {t.rsplit(":", 1)[1] for t in tags}
             identities[image["Id"]] = (owner, revisions)
@@ -243,7 +255,7 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
         if owner == "legacy":
             eligible = owners == set(OWNERS) and timestamp(image["Created"]) <= now - GRACE_SECONDS
         else:
-            eligible = owner in owners and all((group, rev) in expired_images for rev in revisions)
+            eligible = (owner in owners or (owner == "shared" and owners == set(OWNERS))) and all((group, rev) in expired_images for rev in revisions)
         if eligible:
             selected[image_id] = {"owner": owner, "id": image_id, "tags": tags}
 
@@ -433,6 +445,8 @@ def development_deploy(runtime, owner, paths, images, source, source_run, comman
             for ref in images:
                 runtime.execute("artifacts-register-image", ["docker", "image", "inspect", ref])
             register(runtime, owner, paths, images, source, source_run)
+            if owner == "platform-test":
+                return {"passed": True, "source": source, "cleanup": "scheduled"}
             return cleanup(runtime, owner)
 
 

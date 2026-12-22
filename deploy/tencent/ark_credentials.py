@@ -52,10 +52,13 @@ def install(stage, backend_dir):
     try:
         validate_credential(source.read_bytes())
         directory = root / ".ark-management"
-        target = directory / (secrets.token_hex(16) + ".json")
-        # Versioned files are retained for release rollback. No shared /secrets mount.
-        subprocess.run(["sudo", "-n", "install", "-d", "-m", "0711", "-o", "root", "-g", "root", str(directory)], check=True, capture_output=True)
-        subprocess.run(["sudo", "-n", "install", "-m", "0600", "-o", "65532", "-g", "65532", str(source), str(target)], check=True, capture_output=True)
+        from ops_common import matching_credential
+        target = matching_credential(root, "ARK_MANAGEMENT_CREDENTIAL_HOST_FILE", directory, source)
+        if target is None:
+            target = directory / (secrets.token_hex(16) + ".json")
+            # Versioned files are retained for release rollback. No shared /secrets mount.
+            subprocess.run(["sudo", "-n", "install", "-d", "-m", "0711", "-o", "root", "-g", "root", str(directory)], check=True, capture_output=True)
+            subprocess.run(["sudo", "-n", "install", "-m", "0600", "-o", "65532", "-g", "65532", str(source), str(target)], check=True, capture_output=True)
         lines = [line for line in environment.read_text().splitlines()
                  if not line.startswith(("ARK_MANAGEMENT_CREDENTIAL_FILE=", "ARK_MANAGEMENT_CREDENTIAL_HOST_FILE="))]
         lines += ["ARK_MANAGEMENT_CREDENTIAL_HOST_FILE=" + str(target),

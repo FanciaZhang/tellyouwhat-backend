@@ -1,55 +1,55 @@
-"""Reject a production bundle that would downgrade independently registered operations."""
-
-import argparse
+"""Validate one complete operations package against the selected CI source."""
 import hashlib
 import json
 from pathlib import Path
 import tarfile
 
-from ops_common import OperationError, Runtime, require_supported_apps
+from ops_common import OperationError, require_supported_apps
 from platform_test_deploy import private_file, selection
 
+SHELL = {'deploy-production.sh', 'readiness.sh', 'install-operations.sh'}
 
-SHARED = ('operations.py', 'ops_common.py', 'ops_backup.py', 'ops_offsite.py', 'ops_cos.py')
+
+def package_files(archive):
+    scripts = {}
+    for member in archive.getmembers():
+        path = Path(member.name)
+        if path.parent != Path('deploy/tencent') or not (path.name in SHELL or
+                (path.suffix == '.py' and not path.name.endswith('_test.py'))):
+            continue
+        if not member.isfile() or not 0 < member.size <= 256 * 1024 or path.name in scripts:
+            raise OperationError('invalid operations package member')
+        scripts[path.name] = archive.extractfile(member).read()
+    if not {'operations.py', 'release.py', 'platform_test_deploy.py', 'install-operations.sh'} <= scripts.keys():
+        raise OperationError('incomplete operations package')
+    return scripts
+
+
+def verify_bundle(runtime, bundle, folder):
+    """Only candidate code is used during test. Installed files change at promotion."""
+    directory = Path(bundle) / 'deploy/tencent'
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise OperationError('invalid operations directory')
+    with tarfile.open(folder / 'source.tar') as archive:
+        files = package_files(archive)
+    if {p.name for p in directory.iterdir() if p.suffix in ('.py', '.sh')} != set(files):
+        raise OperationError('operations bundle inventory differs from selected source')
+    for name, expected in files.items():
+        path = directory / name
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != runtime.root.stat().st_uid
+                or path.stat().st_mode & 0o022 or path.read_bytes() != expected):
+            raise OperationError('operations bundle differs from selected source: ' + name)
+    return {key: hashlib.sha256(value).hexdigest() for key, value in files.items()}
 
 
 def verify(runtime, bundle):
     require_supported_apps(runtime.config)
     state = runtime.state / 'platform-test.json'
-    if not state.exists():
+    if not state.exists() and not state.is_symlink():
         return {'passed': True, 'registered_test_operations': False}
-    if state.is_symlink() or not state.is_file():
-        raise OperationError('registered operations state must be a regular file')
     current = json.loads(private_file(runtime, state, 16384))
-    folder, _, _ = selection(runtime, current.get('source', ''))
-    hashes = {}
-    with tarfile.open(folder / 'source.tar') as archive:
-        for name in SHARED:
-            member = archive.getmember('deploy/tencent/' + name)
-            if not member.isfile() or not 0 < member.size <= 131072:
-                raise OperationError('registered shared operations source is invalid')
-            expected = archive.extractfile(member).read()
-            for root in (runtime.root, Path(bundle)):
-                path = root / 'deploy/tencent' / name
-                installed = root == runtime.root
-                info = path.stat() if path.is_file() and not path.is_symlink() else None
-                if (path.is_symlink() or not path.is_file()
-                        or info.st_uid != runtime.root.stat().st_uid
-                        or info.st_mode & (0o002 if installed else 0o022)
-                        or (installed and info.st_mode & 0o020 and info.st_gid != runtime.root.stat().st_gid)
-                        or path.read_bytes() != expected):
-                    raise OperationError('shared operations differ from the registered recovery source: ' + name)
-            hashes[name] = hashlib.sha256(expected).hexdigest()
-    return {'passed': True, 'registered_test_operations': True,
-            'source': current['source'], 'shared_sha256': hashes}
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backend-dir', default='/opt/tellyouwhat/backend')
-    parser.add_argument('--bundle', required=True)
-    args = parser.parse_args()
-    try:
-        print(json.dumps(verify(Runtime(args.backend_dir), args.bundle)))
-    except (OperationError, OSError, ValueError, KeyError, tarfile.TarError):
-        raise SystemExit('Production operations selection is unsafe; no runtime files were replaced.')
+    folder, record, _ = selection(runtime, current.get('source', ''))
+    if (bundle.name != '.incoming-' + current['source'] or bundle.parent != runtime.root
+            or current.get('files') != record['files']):
+        raise OperationError('production must follow the registered test selection')
+    return {'passed': True, 'source': current['source'], 'tools': verify_bundle(runtime, bundle, folder)}

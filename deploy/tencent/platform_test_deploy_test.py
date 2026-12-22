@@ -61,7 +61,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
 
     def write_archive(self, explicit_apps=True, migration=b'x'):
         with tarfile.open(self.folder / 'source.tar', 'w') as archive:
-            for name in ('deploy/tencent/platform-test.Dockerfile', 'go.mod', 'go.sum', 'cmd/gateway/main.go',
+            for name in ('go.mod', 'go.sum', 'cmd/gateway/main.go',
                          'cmd/migrate/main.go', 'compose.platform-test.yaml', 'migrations/0001_example.sql',
                          'internal/config/platform.go'):
                 data = b'name: fixture\n' if name == 'compose.platform-test.yaml' else b'x'
@@ -147,269 +147,35 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         for p in self.folder.iterdir():
             p.chmod(0o600)
 
-    def test_test_only_operations_update_rolls_back_and_rejects_drift(self):
-        name = 'platform_test_journal.py'
-        installed = self.root / 'deploy/tencent' / name
-        original = b'# previous registered test validator\n'
-        installed.write_bytes(original)
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo('deploy/tencent/' + name)
-            entry.size = len(original)
-            archive.addfile(entry, io.BytesIO(original))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source}))
-        state.chmod(0o600)
-        with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.assertNotEqual(installed.read_bytes(), original)
-                raise RuntimeError('activation failed')
-        self.assertEqual(installed.read_bytes(), original)
-        installed.write_bytes(b'# unexpected drift\n')
-        with self.assertRaisesRegex(OperationError, 'rollback source'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('accepted changed operations')
-        self.assertEqual(installed.read_bytes(), b'# unexpected drift\n')
+    def test_promotion_clones_only_the_registered_test_inputs_and_reuses_staging(self):
+        import promote
+        self.enable_journal()
+        stage = self.root / (".incoming-" + "b" * 40)
+        stage.mkdir()
+        (stage / "source.tar").write_bytes((self.folder / 'source.tar').read_bytes())
+        (stage / "source.tar").chmod(0o600)
+        (stage / ".env.production").write_text("PRODUCTION_INPUT=do-not-copy")
+        previous = {"source": self.source, "release": str(self.folder),
+                    "files": json.loads((self.folder / "selection.json").read_text())["files"]}
+        with patch.object(promote, "verify_bundle"):
+            for _ in range(2):
+                folder, checksum = promote.stage_selection(self.runtime, stage, "b" * 40, previous)
+                self.assertEqual((folder / "runtime.env").read_bytes(), (self.folder / "runtime.env").read_bytes())
+                self.assertFalse((folder / ".env.production").exists())
+                self.assertEqual(dev.read_environment(folder / "compose.env")["PLATFORM_TEST_IMAGE_TAG"], "b" * 40)
+            (stage / "source.tar").write_bytes(b"changed")
+            with self.assertRaisesRegex(OperationError, "archive differs"):
+                promote.stage_selection(self.runtime, stage, "b" * 40, previous)
 
-    def test_new_admin_helper_is_removed_when_first_activation_fails(self):
-        for name in ('platform_test_admin.py',):
-            installed = self.root / 'deploy/tencent' / name
-            original = installed.read_bytes()
-            installed.unlink()
-            state = self.runtime.state / 'platform-test.json'
-            state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'activation failed'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    self.assertTrue(installed.is_file())
-                    raise RuntimeError('activation failed')
-            self.assertFalse(installed.exists())
-            installed.write_bytes(original)
+    def test_rejects_images_from_different_source(self):
+        self.runtime.execute.return_value = b'[{"Config":{"Labels":{}}}]'
+        with self.assertRaisesRegex(OperationError, 'selected CI archive'):
+            dev.require_images(self.runtime, self.folder, {'files':{'source.tar':'abc'}}, self.source)
 
-    def test_shared_backup_update_does_not_replace_current_production_recovery(self):
-        name = 'ops_backup.py'
-        current = (Path(__file__).parent / name).read_bytes()
-        added = b''.join(b'    "' + table + b'",\n' for table in (
-            b'journal_voice_catalog_revisions', b'journal_voice_catalog_current',
-            b'journal_voice_verifications', b'journal_voice_catalog_mutations'))
-        original = current.replace(added, b'')
-        installed = self.root / 'deploy/tencent' / name
-        installed.write_bytes(original)
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo('deploy/tencent/' + name)
-            entry.size = len(original)
-            archive.addfile(entry, io.BytesIO(original))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        with self.assertRaisesRegex(OperationError, 'outside the reviewed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('test updates must not replace the production recovery implementation')
-        self.assertEqual(installed.read_bytes(), original)
-        installed.write_bytes(original + b'# unreviewed shared operation\n')
-        with self.assertRaisesRegex(OperationError, 'outside the reviewed'):
-            with dev.test_operations_transition(self.runtime, self.source):
-                self.fail('accepted an unrelated shared backup change')
-
-    def shared_backup_fixture(self):
-        originals, targets, reviewed = {}, {}, {}
-        source = Path(dev.__file__).resolve().parent.parent
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            for name in dev.SHARED_BACKUP_UPGRADE:
-                original = ('# registered recovery member ' + name + '\n').encode()
-                current = (source / name).read_bytes()
-                (self.root / 'deploy' / name).write_bytes(original)
-                entry = tarfile.TarInfo('deploy/' + name); entry.size = len(original)
-                archive.addfile(entry, io.BytesIO(original))
-                originals[name], targets[name] = original, current
-                reviewed[name] = (hashlib.sha256(original).hexdigest(), hashlib.sha256(current).hexdigest())
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        return originals, targets, reviewed
-
-    def test_premerge_validator_is_pinned_and_rolled_back_to_installed_bytes(self):
-        _, _, reviewed = self.shared_backup_fixture()
-        name = 'deploy/tencent/platform_test_deploy.py'
-        path = self.root / name
-        baseline, installed = b'# registered validator', b'# installed validator'
-        with tarfile.open(self.folder / 'source.tar', 'a') as archive:
-            entry = tarfile.TarInfo(name)
-            entry.size = len(baseline)
-            archive.addfile(entry, io.BytesIO(baseline))
-        self.save()
-        pair = tuple(hashlib.sha256(data).hexdigest() for data in (baseline, installed))
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), patch.object(dev, 'PREMERGE_VALIDATOR', pair):
-            path.write_bytes(installed)
-            with self.assertRaisesRegex(RuntimeError, 'activation failed'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    self.assertEqual(path.read_bytes(), Path(dev.__file__).read_bytes())
-                    raise RuntimeError('activation failed')
-            self.assertEqual(path.read_bytes(), installed)
-            path.write_bytes(installed + b' drift')
-            with self.assertRaisesRegex(OperationError, 'differ from the registered'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    self.fail('unreviewed validator accepted')
-
-    def test_reviewed_shared_backup_targets_match_current_source(self):
-        self.assertIn('tencent/release.py', dev.SHARED_BACKUP_UPGRADE)
-        for name, (_, digest) in dev.SHARED_BACKUP_UPGRADE.items():
-            self.assertEqual(hashlib.sha256((Path(dev.__file__).resolve().parent.parent / name).read_bytes()).hexdigest(), digest)
-
-    def test_shared_backup_upgrade_rolls_back_every_member_and_reclaims_failed_write(self):
-        originals, targets, reviewed = self.shared_backup_fixture()
-        replace = Path.replace; failed = False
-        def interrupted(path, destination):
-            nonlocal failed
-            if Path(destination).name == 'ops_cos.py' and not failed:
-                failed = True
-                raise OSError('controlled shared member install failure')
-            return replace(path, destination)
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed):
-            with patch.object(Path, 'replace', interrupted), self.assertRaisesRegex(OSError, 'controlled shared member'):
-                with dev.test_operations_transition(self.runtime, self.source): self.fail('partial installation admitted')
-            for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-            self.assertEqual(list((self.root / 'deploy/tencent').glob('.*.transition')), [])
-            for error in (RuntimeError, KeyboardInterrupt):
-                with self.assertRaisesRegex(error, 'candidate rejected'):
-                    with dev.test_operations_transition(self.runtime, self.source):
-                        for name, data in targets.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-                        raise error('candidate rejected')
-                for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-            with dev.test_operations_transition(self.runtime, self.source): pass
-            for name, data in targets.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-
-    def test_shared_backup_upgrade_preserves_replaced_pending_input(self):
-        originals, _, reviewed = self.shared_backup_fixture()
-        replace = Path.replace
-        saved = self.root / 'pending-created-by-producer'
-        def substituted(path, destination):
-            if Path(destination).name == 'ops_backup.py':
-                path.rename(saved)
-                path.write_bytes(b'# independent pending code')
-                path.chmod(0o600)
-                raise OSError('controlled pending replacement')
-            return replace(path, destination)
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), patch.object(Path, 'replace', substituted), self.assertRaises((OperationError, FileExistsError)):
-            with dev.test_operations_transition(self.runtime, self.source): self.fail('replaced pending code accepted')
-        pending = self.root / 'deploy/tencent/.ops_backup.py.transition'
-        self.assertEqual(pending.read_bytes(), b'# independent pending code')
-        self.assertTrue(saved.is_file())
-        for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-
-    def test_shared_backup_upgrade_rejects_drift_and_unregistered_baseline(self):
-        originals, _, reviewed = self.shared_backup_fixture()
-        for name, original in originals.items():
-            path = self.root / 'deploy' / name; path.write_bytes(original + b'# unreviewed drift')
-            with self.subTest(name=name), patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), self.assertRaises(OperationError):
-                with dev.test_operations_transition(self.runtime, self.source): self.fail('unreviewed member installed')
-            self.assertEqual(path.read_bytes(), original + b'# unreviewed drift')
-            path.write_bytes(original)
-        wrong = dict(reviewed); name = next(iter(wrong)); wrong[name] = ('0' * 64, wrong[name][1])
-        (self.root / 'deploy' / name).write_bytes((Path(dev.__file__).resolve().parent.parent / name).read_bytes())
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', wrong), self.assertRaisesRegex(OperationError, 'baseline'):
-            with dev.test_operations_transition(self.runtime, self.source): self.fail('unregistered rollback accepted')
-        for other, data in originals.items():
-            if other != name: self.assertEqual((self.root / 'deploy' / other).read_bytes(), data)
-
-    def test_shared_upgrade_uses_the_target_bytes_that_passed_digest_validation(self):
-        _, targets, reviewed = self.shared_backup_fixture()
-        name = next(iter(targets)); source = Path(dev.__file__).resolve().parent.parent / name
-        read = Path.read_bytes; seen = 0
-        def changed_after_check(path):
-            nonlocal seen
-            if path == source:
-                seen += 1
-                if seen > 1: return b'# target changed after digest validation'
-            return read(path)
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), patch.object(Path, 'read_bytes', changed_after_check):
-            with dev.test_operations_transition(self.runtime, self.source):
-                for member, data in targets.items(): self.assertEqual((self.root / 'deploy' / member).read_bytes(), data)
-
-    def test_shared_upgrade_preserves_installed_drift_after_selection(self):
-        _, _, reviewed = self.shared_backup_fixture()
-        name = next(iter(reviewed)); installed = self.root / 'deploy' / name
-        selection = dev.selection
-        def changed_after_check(*args):
-            result = selection(*args)
-            installed.write_bytes(b'# independent installed code changed after selection')
-            return result
-        with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), patch.object(dev, 'selection', side_effect=changed_after_check), self.assertRaisesRegex(OperationError, 'baseline'):
-            with dev.test_operations_transition(self.runtime, self.source): self.fail('post-selection drift replaced')
-        self.assertEqual(installed.read_bytes(), b'# independent installed code changed after selection')
-
-    def test_killed_shared_upgrade_resumes_exact_members_and_can_restore_registered_baseline(self):
-        originals, targets, reviewed = self.shared_backup_fixture()
-        code = r"""
-import json,os,signal,sys
-from pathlib import Path
-from types import SimpleNamespace
-import platform_test_deploy as dev
-root,revision,pairs,stop=sys.argv[1:]
-dev.SHARED_BACKUP_UPGRADE=json.loads(pairs)
-r=SimpleNamespace(root=Path(root),state=Path(root)/'.operations')
-original=Path.replace;count=0
-def replace(path,destination):
-    global count
-    result=original(path,destination)
-    if 'tencent/' + Path(destination).name in dev.SHARED_BACKUP_UPGRADE:
-        count+=1
-        if count==int(stop):os.kill(os.getpid(),signal.SIGKILL)
-    return result
-Path.replace=replace
-with dev.test_operations_transition(r,revision):pass
-"""
-        for count in range(1, len(reviewed)):
-            for name, data in originals.items(): (self.root / 'deploy' / name).write_bytes(data)
-            result = subprocess.run([sys.executable, '-c', code, str(self.root), self.source, json.dumps(reviewed), str(count)], capture_output=True, timeout=15)
-            self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
-            self.assertEqual(sum((self.root / 'deploy' / name).read_bytes() == data for name, data in targets.items()), count)
-            with patch.object(dev, 'SHARED_BACKUP_UPGRADE', reviewed), self.assertRaisesRegex(RuntimeError, 'candidate rejected'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    for name, data in targets.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-                    raise RuntimeError('candidate rejected')
-            for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-            self.assertEqual(list((self.root / 'deploy/tencent').glob('.*.transition')), [])
-
-    @unittest.skipUnless(os.environ.get('PLATFORM_TEST_REGISTERED_SOURCE_TAR'), 'explicit authenticated running-source fixture required')
-    def test_shared_backup_upgrade_matches_registered_running_source_bytes(self):
-        originals = {}
-        source = Path(dev.__file__).resolve().parent.parent
-        with tarfile.open(os.environ['PLATFORM_TEST_REGISTERED_SOURCE_TAR']) as registered, tarfile.open(self.folder / 'source.tar', 'a') as selected:
-            for name, (digest, _) in dev.SHARED_BACKUP_UPGRADE.items():
-                member = registered.getmember('deploy/' + name)
-                self.assertTrue(member.isfile()); self.assertLessEqual(member.size, 131072)
-                data = registered.extractfile(member).read()
-                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
-                originals[name] = data
-                (self.root / 'deploy' / name).write_bytes(data)
-                entry = tarfile.TarInfo('deploy/' + name); entry.size = len(data)
-                selected.addfile(entry, io.BytesIO(data))
-        self.save()
-        state = self.runtime.state / 'platform-test.json'
-        state.write_text(json.dumps({'source': self.source})); state.chmod(0o600)
-        sentinel = self.root / 'preserved-business-input'; sentinel.write_bytes(b'preserved synthetic business data')
-        for resumed in (False, True):
-            if resumed:
-                name = next(iter(originals)); (self.root / 'deploy' / name).write_bytes((source / name).read_bytes())
-            with self.assertRaisesRegex(RuntimeError, 'candidate rejected'):
-                with dev.test_operations_transition(self.runtime, self.source):
-                    for name in originals: self.assertEqual((self.root / 'deploy' / name).read_bytes(), (source / name).read_bytes())
-                    with patch.object(dev.recording, 'available', return_value=True):
-                        dev.require_installed_operations(self.runtime, self.folder)
-                    raise RuntimeError('candidate rejected')
-            for name, data in originals.items(): self.assertEqual((self.root / 'deploy' / name).read_bytes(), data)
-        with dev.test_operations_transition(self.runtime, self.source): pass
-        for name in originals: self.assertEqual((self.root / 'deploy' / name).read_bytes(), (source / name).read_bytes())
-        self.assertEqual(sentinel.read_bytes(), b'preserved synthetic business data')
-        self.assertEqual(list((self.root / 'deploy/tencent').glob('.*.transition')), [])
-
-    def test_required_operations_include_cos_and_database_recovery_dependencies(self):
-        for name in ('tencent/ops_cos.py', 'tencent/ops_backup.py'):
-            path = self.root / 'deploy' / name; original = path.read_bytes()
-            path.write_bytes(original + b'\n# unreviewed dependency')
-            with self.subTest(name=name), patch.object(dev.recording, 'available', return_value=True), self.assertRaises(OperationError):
-                dev.require_installed_operations(self.runtime, self.folder)
-            path.write_bytes(original)
+    def image(self):
+        return json.dumps([{'Config': {'Labels': {
+            'org.opencontainers.image.revision': self.source,
+            'cn.tellyouwhat.source-tar-sha256': hashlib.sha256((self.folder/'source.tar').read_bytes()).hexdigest()}}}]).encode()
 
     def test_storekit_configuration_is_sandbox_only_and_app_specific(self):
         app = {'PLATFORM_APPS': 'health,journal',
@@ -494,6 +260,7 @@ with dev.test_operations_transition(r,revision):pass
                 self.app[key] = old
 
     def execute(self, label, command, **kwargs):
+        if label == "platform-test-image-check": return self.image()
         if label == 'platform-test-schema':
             return b'1\t0001_example.sql\n2\n0\n'
         if label.endswith('-worker-status'):
@@ -556,6 +323,7 @@ with dev.test_operations_transition(r,revision):pass
         self.save()
         self.runtime.backups = self.root / 'backups'
         def execute(label, command, **kwargs):
+            if label == "platform-test-image-check": return self.image()
             if label in ('platform-test-update-running-admin', 'platform-test-update-check-admin', 'platform-test-rollback-check-admin'):
                 folder = self.folder if label.startswith('platform-test-update-check') else self.old_folder
                 return json.dumps([self.admin_container(folder)]).encode()
@@ -637,8 +405,8 @@ with dev.test_operations_transition(r,revision):pass
         start = next(c for c in commands if 'up' in c)
         self.assertEqual(start[-2:], ['gateway', 'worker'])
         self.assertFalse(any('down' in c or '--volumes' in c or 'run' in c for c in commands))
-        builds = [c for c in commands if 'build' in c]
-        self.assertEqual({c[c.index('--target') + 1] for c in builds}, {'gateway', 'worker', 'migrate'})
+        self.assertFalse(any('build' in c for c in commands))
+        self.assertEqual(sum('inspect' in c and 'image' in c for c in commands), 3)
 
     def test_health_bootstrap_also_checks_worker_and_rejects_shared_credentials(self):
         self.enable_health()
@@ -657,6 +425,7 @@ with dev.test_operations_transition(r,revision):pass
         self.enable_health()
         calls = []
         def execute(label, command, **kwargs):
+            if label == "platform-test-image-check": return self.image()
             calls.append(label)
             if label.endswith('-worker-status'):
                 return b'{"httpEnabled":false,"backgroundEnabled":false}'
@@ -1213,8 +982,7 @@ with dev.test_operations_transition(r,revision):pass
         self.assertEqual(dev.image_services(self.folder), ('gateway', 'worker', 'migrate', 'maintenance'))
         labels = [c.args[0] for c in self.runtime.execute.call_args_list]
         self.assertLess(labels.index('recording-storage-prepare'), labels.index('platform-test-update-start'))
-        builds = [c.args[1] for c in self.runtime.execute.call_args_list if c.args[0].startswith('platform-test-build-')]
-        self.assertEqual({c[c.index('--target') + 1] for c in builds}, {'gateway', 'worker', 'migrate', 'maintenance'})
+        self.assertEqual(labels.count('platform-test-image-check'), 4)
         self.assertFalse(any('down' in c.args[1] or '--volumes' in c.args[1] for c in self.runtime.execute.call_args_list))
 
     def test_recordings_enable_only_after_mounted_journal_baseline(self):
@@ -1264,14 +1032,14 @@ with dev.test_operations_transition(r,revision):pass
         with self.assertRaisesRegex(OperationError, 'Health test identity, media'):
             dev.selection(self.runtime, self.source)
 
-    def test_admission_requires_matched_scheduled_backup_and_maintenance_before_any_mutation(self):
+    def test_standalone_admission_requires_matched_maintenance_before_any_mutation(self):
         self.enable_journal()
         scripts = self.root / 'deploy/tencent'
         for name in ('operations.py', 'platform_test_artifacts.py', 'platform_test_maintenance.py', 'platform_test_journal.py'):
             path = scripts / name
             expected = path.read_bytes()
             path.write_bytes(b'old operations version')
-            error = 'reviewed recovery-helper transition' if name == 'operations.py' else 'matched scheduled operations'
+            error = 'matched scheduled operations'
             with self.subTest(name=name), self.assertRaisesRegex(OperationError, error):
                 self.activate()
             path.write_bytes(expected)
@@ -1285,25 +1053,6 @@ with dev.test_operations_transition(r,revision):pass
             self.activate()
 
 
-
-
-class SourceBoundBuildCacheTests(unittest.TestCase):
-    def test_cache_cleanup_is_source_scoped_and_runs_after_failed_build(self):
-        runtime=Mock()
-        runtime.execute.side_effect=lambda label,*args,**kw: (_ for _ in ()).throw(OperationError('compile failure')) if label=='platform-test-build-gateway' else b''
-        with tempfile.TemporaryDirectory() as directory:
-            folder=Path(directory);(folder/'source.tar').write_bytes(b'fixture archive')
-            with patch.object(dev,'image_services',return_value=('gateway',)):
-                with self.assertRaisesRegex(OperationError,'compile failure'):
-                    dev.build_images(runtime,folder,{'files':{'source.tar':'fixture-hash'}},'a'*40)
-        build=next(c.args[1] for c in runtime.execute.call_args_list if c.args[0]=='platform-test-build-gateway')
-        self.assertIn('--force-rm',build)
-        self.assertIn('PLATFORM_TEST_BUILD_SOURCE='+'a'*40,build)
-        self.assertEqual(runtime.execute.call_args_list[-1].args[1],['docker','image','prune','--force','--filter','label=cn.tellyouwhat.platform-test-build-source='+'a'*40])
-        dockerfile=(Path(__file__).resolve().parents[2]/'deploy/tencent/platform-test.Dockerfile').read_text()
-        build_stage,runtime_stage=dockerfile.split('FROM scratch',1)
-        self.assertIn('LABEL cn.tellyouwhat.platform-test-build-source=',build_stage)
-        self.assertNotIn('platform-test-build-source',runtime_stage)
 
 
 if __name__ == '__main__':

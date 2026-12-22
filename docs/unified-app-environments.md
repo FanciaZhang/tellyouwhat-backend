@@ -31,11 +31,13 @@
 
 健康媒体 IAM 策略已准备在 [health-development-media-only.json](../config/iam/health-development-media-only.json)，仅允许 `health-ai-test/ai-temp/health/*` 的上传、读取和删除对象；已创建并绑定，实测本前缀可读写删除，其他前缀与正式桶拒绝。推理策略在 `health-development-inference-only.json`，仅包含三个测试端点；名称和配置不作为权限验收证据。
 
-生产发布使用 `release.py deploy`；测试和 OTA 使用已登记的产物所有者入口，由 ubuntu 执行，锁定准确源码、镜像与匹配配置。不得通过 root wrapper、移动镜像标签或独立迁移替代既有流程。只保留恢复所需的当前/上一版，不要求未上线 App 继续运行旧协议。见 [产物与备份责任](host-artifact-lifecycle.md)。
+生产发布使用 `release.py deploy`；测试和 OTA 使用已登记的产物所有者入口，由 ubuntu 执行，锁定准确源码、镜像与匹配配置。不得通过 root wrapper、移动镜像标签或独立迁移替代既有流程。只保留恢复所需的当前/上一版，不要求未上线 App 继续运行旧协议。见 [产物与发布责任](host-artifact-lifecycle.md)。
 
 测试路由由 `test_routes.py` 管理。更新时核对正式 slot 和 OTA 日志保护，分别确认 DNS、证书和公网可用性。
 
-## 备份
+## 历史备份验证记录
+
+当前已停用本机定时备份、异地传输和恢复演练。下列验证记录仅说明旧归档的范围。
 
 统一运维任务和私有 COS 传输复用现有设施，测试数据库使用独立 SELECT 账号、备份目录和 SQL 解密密钥，App 不持有运维备份凭据。内层密钥保存在受限配置和独立 Mac 留存位置，不进入同一恢复包。
 

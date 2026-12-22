@@ -75,21 +75,6 @@ jobs:
           python3 deploy/tencent/platform_configuration.py "$RUNNER_TEMP/.env.production"
           python3 deploy/tencent/ark_credentials.py materialize --output "$RUNNER_TEMP/ark-management.json"
           python3 deploy/tencent/read_aloud_credentials.py materialize --output "$RUNNER_TEMP/journal-tts-api-key.txt"
-      - name: Select public verification targets
-        id: public_targets
-        run: |
-          python3 - <<'PYTARGETS'
-          import json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, 'deploy/tencent')
-          from ops_common import read_environment, require_supported_apps
-          from release import public_targets
-          config = read_environment(Path(os.environ['RUNNER_TEMP']) / '.env.production')
-          require_supported_apps(config)
-          targets = public_targets(config)
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('targets=' + json.dumps(targets, separators=(',', ':')) + '\n')
-          PYTARGETS
       - name: Configure SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
@@ -111,6 +96,7 @@ jobs:
           bundle=$(mktemp -d "$RUNNER_TEMP/tellyouwhat-release.XXXXXX")
           trap 'rm -rf -- "$bundle"' EXIT
           mkdir -p "$bundle/secrets" "$bundle/deploy/single-server" "$bundle/deploy/tencent"
+          git archive "$GITHUB_SHA" > "$bundle/source.tar"
           cp compose.production.yaml compose.ark-management.yaml compose.journal-recording.yaml "$bundle/"
           cp deploy/single-server/Caddyfile deploy/single-server/Caddyfile.external "$bundle/deploy/single-server/"
           cp deploy/tencent/{deploy-production.sh,readiness.sh,install-operations.sh} "$bundle/deploy/tencent/"
@@ -124,7 +110,7 @@ jobs:
           done
           remote_stage="/opt/tellyouwhat/backend/.incoming-${GITHUB_SHA}"
           tar -C "$bundle" -czf - . | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "umask 077; test ! -L '$remote_stage' && install -d -m 700 '$remote_stage' && tar --no-same-owner --no-same-permissions -xzf - -C '$remote_stage'"
+            "set -eu; umask 077; test ! -L '$remote_stage'; if test -d '$remote_stage'; then mv -T '$remote_stage' '$remote_stage-retired-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT'; fi; mkdir '$remote_stage'; tar --no-same-owner --no-same-permissions -xzf - -C '$remote_stage'"
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$remote_stage" <<'REMOTE'
           set -euo pipefail
           stage="$1"
@@ -136,24 +122,40 @@ jobs:
           chmod 755 "$stage/deploy/tencent/"*.sh
           sudo -n chgrp 65532 "$backend_dir/secrets" "$stage/secrets" "$stage/secrets/"*.p8
           sudo -n chmod 2750 "$backend_dir/secrets"
-          python3 "$stage/deploy/tencent/operations_guard.py" --backend-dir "$backend_dir" --bundle "$stage"
-          python3 "$stage/deploy/tencent/ark_credentials.py" install --stage "$stage" --backend-dir "$backend_dir"
-          python3 "$stage/deploy/tencent/read_aloud_credentials.py" install --stage "$stage" --backend-dir "$backend_dir"
           REMOTE
-      - name: Deploy and verify internal services
+      - name: Promote verified CI images to platform test
         env:
           DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          set -euo pipefail
+          remote_stage="/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "set -eu; umask 077; export DOCKER_CONFIG=\$(mktemp -d); trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT; docker login ghcr.io -u '${{ github.actor }}' --password-stdin; python3 -B '$remote_stage/deploy/tencent/promote.py' --source '$GITHUB_SHA' --source-run '$SOURCE_RUN'"
+      - name: Verify test HTTPS and business routes before production
+        run: python3 -B deploy/tencent/smoke.py test
+      - name: Deploy and verify internal services
+        id: production
+        env:
+          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
+          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
           DEPLOYMENT_MODE: ${{ inputs.acceptance }}
           RELEASE_STRATEGY: ${{ inputs.strategy }}
           SOURCE_RUN: ${{ inputs.source_run }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
-          printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
-          remote_stage="/opt/tellyouwhat/backend/.incoming-${GITHUB_SHA}"
+          remote_stage="/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA"
+          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$remote_stage" <<'REMOTE'
+          set -euo pipefail
+          stage="$1"
+          backend_dir=/opt/tellyouwhat/backend
+          python3 -B "$stage/deploy/tencent/ark_credentials.py" install --stage "$stage" --backend-dir "$backend_dir"
+          python3 -B "$stage/deploy/tencent/read_aloud_credentials.py" install --stage "$stage" --backend-dir "$backend_dir"
+          REMOTE
           set +e
-          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" python3 "$remote_stage/deploy/tencent/release.py" deploy --tag "$GITHUB_SHA" --registry "$IMAGE_PREFIX" --acceptance "$DEPLOYMENT_MODE" --bundle "$remote_stage" --strategy "$RELEASE_STRATEGY" --source-run "$SOURCE_RUN" --confirm-interruption "${CONFIRMATION:-none}"
+          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" python3 -B "$remote_stage/deploy/tencent/release.py" deploy --tag "$GITHUB_SHA" --registry "$IMAGE_PREFIX" --acceptance "$DEPLOYMENT_MODE" --bundle "$remote_stage" --strategy "$RELEASE_STRATEGY" --source-run "$SOURCE_RUN" --confirm-interruption "${CONFIRMATION:-none}"
           status=$?
           set -e
           if [ "$status" -eq 75 ]; then
@@ -168,27 +170,22 @@ jobs:
           fi
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           printf 'Internal services verified for %s. Requested stage: %s.\n' "$GITHUB_SHA" "$DEPLOYMENT_MODE" >> "$GITHUB_STEP_SUMMARY"
-      - name: Enable scheduled operations
+      - name: Reconcile managed timers only on drift
         env:
           DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
         run: |
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash /opt/tellyouwhat/backend/deploy/tencent/install-operations.sh
-      - name: Verify all public runtimes
-        if: inputs.acceptance == 'public'
-        env:
-          PUBLIC_TARGETS: ${{ steps.public_targets.outputs.targets }}
-        run: |
-          bash deploy/tencent/verify-public.sh "$PUBLIC_TARGETS"
-          printf 'Public HTTPS verified for %s across all selected Apps and admin.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - name: Clean temporary Journal TTS credential
+      - name: Verify production HTTPS and business routes
+        if: always() && steps.production.outcome == 'success' && inputs.acceptance == 'public'
+        run: python3 -B deploy/tencent/smoke.py production
+      - name: Remove disposable credential inputs
         if: always()
         env:
           DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
           DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
         run: |
-          rm -f "$RUNNER_TEMP/journal-tts-api-key.txt"
+          rm -f "$RUNNER_TEMP/journal-tts-api-key.txt" "$RUNNER_TEMP/ark-management.json" "$RUNNER_TEMP/.env.production" "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8
           if [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] && test -n "$DEPLOY_HOST" && test -n "$DEPLOY_USER" && test -f ~/.ssh/tellyouwhat-production; then
-            ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" "rm -f '/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA/journal-tts-api-key.txt'"
+            ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" "stage='/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA'; if test -d \"\$stage\" && test ! -L \"\$stage\"; then rm -f -- \"\$stage\"/{journal-tts-api-key.txt,ark-management.json}; fi"
           fi
-

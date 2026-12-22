@@ -7,7 +7,7 @@ from ops_common import install_operations, OperationError
 
 
 class OperationsOwnershipTests(unittest.TestCase):
-    def test_production_updates_shared_tools_and_preserves_registered_test_tools(self):
+    def test_production_installs_the_verified_toolset_together(self):
         with tempfile.TemporaryDirectory() as directory:
             root, stage = Path(directory) / 'host', Path(directory) / 'candidate'
             installed, source = root / 'deploy/tencent', stage / 'deploy/tencent'
@@ -22,8 +22,8 @@ class OperationsOwnershipTests(unittest.TestCase):
             install_operations(stage, root)
             self.assertEqual((installed / 'ops_backup.py').read_text(), 'candidate ops_backup.py')
             for name in ('platform_test_deploy.py', 'test_routes.py'):
-                self.assertEqual((installed / name).read_text(), 'installed ' + name)
-            self.assertFalse((installed / 'platform_test_future.py').exists())
+                self.assertEqual((installed / name).read_text(), 'candidate ' + name)
+            self.assertTrue((installed / 'platform_test_future.py').exists())
             install_operations(root, root)
 
     def test_first_install_bootstraps_tools_but_never_follows_a_symlink(self):

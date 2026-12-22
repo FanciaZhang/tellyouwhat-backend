@@ -83,7 +83,7 @@ def validate_read_aloud_overlay(folder, archive):
 
 def prepare_read_aloud(runtime, folder):
     if read_aloud_selected(folder):
-        runtime.execute('journal-read-aloud-private-prepare', ['sudo', '-n', 'python3', str(Path(__file__).resolve()),
+        runtime.execute('journal-read-aloud-private-prepare', ['sudo', '-n', 'python3', '-B', str(Path(__file__).resolve()),
                                                              str(folder / 'runtime.env')])
 
 

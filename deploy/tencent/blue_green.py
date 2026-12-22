@@ -332,6 +332,7 @@ def prepare(runtime, source, slot, tag, registry):
     from release import copy_runtime
     path = runtime.root / ".slots" / slot / (tag + "-" + str(time.time_ns()))
     copy_runtime(source, path)
+    install_operations(source, path)
     path.chmod(0o700)
     # Docker bind mounts retain directory/file ownership needed by UID 65532.
     runtime.execute("slot-secrets", ["sudo", "-n", "chgrp", "-R", "65532", str(path / "secrets")])
@@ -339,6 +340,8 @@ def prepare(runtime, source, slot, tag, registry):
     for key in (path / "secrets").iterdir():
         key.chmod(0o640)
     images = image_metadata(runtime, tag, registry)
+    if (source / "promotion.json").exists() and images != json.loads((source / "promotion.json").read_text())["images"]:
+        raise OperationError("release digests changed after test")
     ports = PORTS[slot]
     values = {"COMPOSE_PROJECT_NAME": "tellyouwhat-" + slot, "TELLYOUWHAT_DEPLOYMENT_SLOT": slot,
               "GATEWAY_HOST_PORT": str(ports[0]), "WORKER_HOST_PORT": str(ports[1]), "ADMIN_HOST_PORT": str(ports[2]),
@@ -410,6 +413,23 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
     from disruptive_release import capacity_check, clear_offer
     from release import validate
     state = read_state(runtime)
+    # A failed installation/verification retry must not cycle the active
+    # slot, lose the previous version or repeat a completed migration.
+    if (state["phase"] in ("DRAINING", "STABLE") and state["current"]["tag"] == tag and bundle):
+        from disruptive_release import bundle_fingerprint
+        source = Path(bundle).resolve()
+        current = state["current"]
+        if source != runtime.root / (".incoming-" + tag):
+            raise OperationError("invalid release staging path")
+        if (current.get("images") == image_metadata(runtime, tag, registry)
+                and bundle_fingerprint(runtime, source) == bundle_fingerprint(runtime, slot_path(runtime, current))):
+            assert_route(current)
+            require_ready(runtime, current, attempts)
+            if not all(v["httpEnabled"] and v["backgroundEnabled"] for v in statuses(runtime, current).values()):
+                raise OperationError("active slot is not serving")
+            install_operations(source, runtime.root)
+            shutil.rmtree(source)
+            return {"passed": True, "unchanged": True, "deployment": state["phase"], "current": current}
     if state["phase"] != "STABLE":
         raise OperationError("previous release is draining or requires recovery")
     previous = state["current"]
@@ -434,8 +454,9 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
     # Strip slot settings from the protected bundle; only the host assigns them.
     environment_update(source / ".env.production", {"IMAGE_TAG": tag, "IMAGE_REGISTRY_PREFIX": registry,
                        **{s.upper() + "_IMAGE": "" for s in (*SERVICES, "adminctl", "migrate", "maintenance")}})
-    runtime.execute("slot-pull", [*compose_command(source, source / ".env.production"), "pull", *SERVICES, "adminctl", "migrate", "maintenance"], timeout=900)
-    capacity_check(runtime, target, source, tag, registry, acceptance, source_run, previous)
+    if not (source / "promotion.json").exists():
+        runtime.execute("slot-pull", [*compose_command(source, source / ".env.production"), "pull", *SERVICES, "adminctl", "migrate", "maintenance"], timeout=900)
+        capacity_check(runtime, target, source, tag, registry, acceptance, source_run, previous)
     candidate = prepare(runtime, source, target, tag, registry)
     write_state(runtime, state, phase="PREPARING", candidate=candidate)
     try:
@@ -449,6 +470,10 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
         candidate["healthy"] = True
         write_state(runtime, state, phase="READY")
         activate(runtime, state, candidate, attempts)
+        if (source / "promotion.json").exists():
+            from smoke import verify
+            verify("production", PORTS[target])
+        install_operations(slot_path(runtime, candidate), runtime.root)
     except Exception as error:
         write_state(runtime, state, phase="RECOVERY_REQUIRED", recovery_target=previous, candidate=candidate)
         try:
@@ -456,8 +481,6 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, source_run=""):
         except Exception:
             raise OperationError("release failed; explicit recovery is required") from error
         raise OperationError("release failed; previous route restored and candidate retained for draining") from error
-    # Keep code and release data separate; live slots retain immutable app files.
-    install_operations(source, runtime.root)
     shutil.rmtree(source)
     return {"passed": True, "deployment": "DRAINING", "current": state["current"]}
 
@@ -483,6 +506,28 @@ def recover(runtime, attempts):
     return {"passed": True, "deployment": "DRAINING", "current": target}
 
 
+def recently_reconciled(runtime, state):
+    # Keep the fast tick during drainage and after a container restart. In
+    # steady state, avoid repeating every compose exec for unchanged processes.
+    if state["phase"] != "STABLE":
+        return False
+    current = state["current"]
+    try:
+        record = json.loads((runtime.state / "deployment_health.json").read_text())
+        if (not record["passed"] or record["phase"] != "STABLE" or record["current_slot"] != current["slot"]
+                or not 0 <= time.time() - record["completed_at"] < 40):
+            return False
+        names = ["tellyouwhat-" + current["slot"] + "-" + role + "-1" for role in SERVICES]
+        starts = runtime.execute("slot-uptime", ["docker", "inspect", "--format",
+            "{{.State.Running}} {{.State.StartedAt}}", *names], timeout=5).decode().splitlines()
+        from datetime import datetime
+        return len(starts) == len(names) and all(line.startswith("true ") and
+            datetime.fromisoformat(line[5:].replace("Z", "+00:00")).timestamp() < record["completed_at"]
+            for line in starts)
+    except (OperationError, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def maintain(runtime, attempts=1):
     state = read_state(runtime)
     if not state:
@@ -494,6 +539,8 @@ def maintain(runtime, attempts=1):
         return {"passed": True, "deployment": "legacy"}
     if state["phase"] not in ("STABLE", "DRAINING"):
         raise OperationError("interrupted release requires recovery")
+    if recently_reconciled(runtime, state):
+        return {"passed": True, "deployment": "STABLE", "unchanged": True}
     current = state["current"]
     assert_route(current)
     require_ready(runtime, current, attempts)
