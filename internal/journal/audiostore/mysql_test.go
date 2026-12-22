@@ -19,9 +19,9 @@ import (
 	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
-type generate func(context.Context, []string, func() error) (story.Result, error)
+type generate func(context.Context, story.Input, func() error) (story.Result, error)
 
-func (g generate) Generate(ctx context.Context, in []string, check func() error) (story.Result, error) {
+func (g generate) Generate(ctx context.Context, in story.Input, check func() error) (story.Result, error) {
 	return g(ctx, in, check)
 }
 
@@ -73,9 +73,9 @@ func TestConcurrentEnqueueAndClaimProtectDelivery(t *testing.T) {
 	ctx := t.Context()
 	id := uuid.NewString()
 	var calls atomic.Int32
-	generator := generate(func(ctx context.Context, p []string, check func() error) (story.Result, error) {
+	generator := generate(func(ctx context.Context, p story.Input, check func() error) (story.Result, error) {
 		calls.Add(1)
-		if len(p) != 2 || p[1] != text[1] || check() != nil {
+		if len(p.Phrases) != 2 || p.Phrases[1] != text[1] || check() != nil {
 			t.Error("wrong dispatch")
 		}
 		noPayload(t, s, id)
@@ -85,7 +85,7 @@ func TestConcurrentEnqueueAndClaimProtectDelivery(t *testing.T) {
 	var g sync.WaitGroup
 	for range 8 {
 		g.Go(func() {
-			if j, e := service.Create(ctx, owner, id, text, now); e != nil || j.State != "queued" {
+			if j, e := service.Create(ctx, owner, id, story.Input{Stage: "script", Phrases: text}, now); e != nil || j.State != "queued" {
 				t.Error(j, e)
 			}
 		})
@@ -95,10 +95,10 @@ func TestConcurrentEnqueueAndClaimProtectDelivery(t *testing.T) {
 	if err := s.DB.QueryRow(`SELECT ciphertext FROM journal_audio_stories WHERE request_id=?`, id).Scan(&data); err != nil || len(data) == 0 || bytes.Contains(data, []byte(text[0])) {
 		t.Fatal("plaintext request", err)
 	}
-	if _, err := service.Create(ctx, owner, id, []string{"不同正文。"}, now); !errors.Is(err, story.ErrConflict) {
+	if _, err := service.Create(ctx, owner, id, story.Input{Stage: "script", Phrases: []string{"不同正文。"}}, now); !errors.Is(err, story.ErrConflict) {
 		t.Fatal(err)
 	}
-	if _, err := service.Create(ctx, owner, uuid.NewString(), text, now.Add(-time.Second)); !errors.Is(err, privacy.ErrInvalidConsent) {
+	if _, err := service.Create(ctx, owner, uuid.NewString(), story.Input{Stage: "script", Phrases: text}, now.Add(-time.Second)); !errors.Is(err, privacy.ErrInvalidConsent) {
 		t.Fatal("accepted an older submission", err)
 	}
 	for range 5 {
@@ -138,11 +138,11 @@ func TestConcurrentEnqueueAndClaimProtectDelivery(t *testing.T) {
 func TestCancellationReceiptLateResultExpiredLeaseAndDeletion(t *testing.T) {
 	s, consent, now := fixture(t)
 	ctx := t.Context()
-	gen := generate(func(context.Context, []string, func() error) (story.Result, error) { return recording, nil })
+	gen := generate(func(context.Context, story.Input, func() error) (story.Result, error) { return recording, nil })
 	service := story.NewService(s, gen, func(context.Context, string) bool { return true })
 	create := func(id string) story.Job {
 		t.Helper()
-		j, e := service.Create(ctx, owner, id, text, now)
+		j, e := service.Create(ctx, owner, id, story.Input{Stage: "script", Phrases: text}, now)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -156,7 +156,7 @@ func TestCancellationReceiptLateResultExpiredLeaseAndDeletion(t *testing.T) {
 		id := uuid.NewString()
 		create(id)
 		j, p, err := s.Claim(ctx, now)
-		if err != nil || len(p) != 2 {
+		if err != nil || len(p.Phrases) != 2 {
 			t.Fatal(err)
 		}
 		switch reason {
@@ -195,7 +195,7 @@ func TestCancellationReceiptLateResultExpiredLeaseAndDeletion(t *testing.T) {
 func TestWorkerStopsOnCancelAndRestrictedContentIsTerminal(t *testing.T) {
 	s, _, now := fixture(t)
 	started := make(chan struct{})
-	gen := generate(func(ctx context.Context, _ []string, _ func() error) (story.Result, error) {
+	gen := generate(func(ctx context.Context, _ story.Input, _ func() error) (story.Result, error) {
 		close(started)
 		select {
 		case <-ctx.Done():
@@ -208,7 +208,7 @@ func TestWorkerStopsOnCancelAndRestrictedContentIsTerminal(t *testing.T) {
 	id := uuid.NewString()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := service.Create(ctx, owner, id, text, now); err != nil {
+	if _, err := service.Create(ctx, owner, id, story.Input{Stage: "script", Phrases: text}, now); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -227,11 +227,11 @@ func TestWorkerStopsOnCancelAndRestrictedContentIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	noPayload(t, s, id)
-	service.Generator = generate(func(context.Context, []string, func() error) (story.Result, error) {
+	service.Generator = generate(func(context.Context, story.Input, func() error) (story.Result, error) {
 		return story.Result{}, story.ErrRestricted
 	})
 	id = uuid.NewString()
-	if _, err := service.Create(ctx, owner, id, text, now); err != nil {
+	if _, err := service.Create(ctx, owner, id, story.Input{Stage: "script", Phrases: text}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.ProcessNext(ctx); err != nil {

@@ -5,7 +5,7 @@ import OpenAPIRuntime
 
 @Suite("Journal API transport")
 struct JournalAPITransportTests {
-    @Test("audio stories send only the selected body and permit a large response only on the authenticated result route")
+    @Test("audio stories isolate the original, confirmed recording and voice preview")
     func audioStoryRequestAndLimits() async throws {
         let id = UUID().uuidString.lowercased()
         let recorder = RequestRecorder()
@@ -15,11 +15,26 @@ struct JournalAPITransportTests {
                 body: .data(Data(#"{"id":"\#(id)","state":"queued","expiresAt":"2026-12-22T00:00:00Z"}"#.utf8)))
         })
         _ = try await client.createJournalAudioStory(headers: .init(xTellyouwhatRequestID: id),
-            body: .json(.init(requestID: id, consentVersion: "2026-12-22", phrases: ["天亮了。", "再睡会儿。"])))
+            body: .json(.init(requestID: id, consentVersion: "2026-12-22.2", stage: .script, phrases: ["天亮了。", "再睡会儿。"], paragraphs: [.init(through: 2, mood: 4)])))
         let request = try #require(await recorder.request)
         #expect(request.path == "/v1/journal/audio-stories")
         let body = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
-        #expect(Set(body.keys) == ["requestID", "consentVersion", "phrases"])
+        #expect(Set(body.keys) == ["requestID", "consentVersion", "stage", "phrases", "paragraphs"])
+        let segment = Components.Schemas.AudioStorySegment(through: 2, title: "清晨", text: "再睡会儿。", direction: "轻声", ambience: "", sound: "", anchor: "")
+        _ = try await client.createJournalAudioStory(headers: .init(xTellyouwhatRequestID: id),
+            body: .json(.init(requestID: id, consentVersion: "2026-12-22.2", stage: .audio,
+                              script: .init(voiceID: "synthetic", delivery: "平静", segments: [segment]), weights: [4, 5])))
+        let confirmed = try #require(await recorder.request)
+        let recording = try #require(JSONSerialization.jsonObject(with: confirmed.body) as? [String: Any])
+        #expect(Set(recording.keys) == ["requestID", "consentVersion", "stage", "script", "weights"])
+        #expect(!String(decoding: confirmed.body, as: UTF8.self).contains("天亮了"))
+        _ = try await client.createJournalAudioStory(headers: .init(xTellyouwhatRequestID: id),
+            body: .json(.init(requestID: id, consentVersion: "2026-12-22.2", stage: .preview, previewVoiceID: "synthetic")))
+        let preview = try #require(await recorder.request)
+        let sample = try #require(JSONSerialization.jsonObject(with: preview.body) as? [String: Any])
+        #expect(Set(sample.keys) == ["requestID", "consentVersion", "stage", "previewVoiceID"])
+        #expect(JournalAPIBodyLimits.request(method: "POST", path: preview.path, operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 2 * 1024 * 1024)
+        #expect(JournalAPIBodyLimits.request(method: "POST", path: preview.path + "/other", operationID: Operations.CreateJournalAudioStory.id, fallback: 9) == 9)
         let operation = Operations.GetJournalAudioStoryResult.id
         let path = "/v1/journal/audio-stories/\(id)/result"
         #expect(JournalAPIBodyLimits.response(method: "GET", path: path, operationID: operation, status: 200) == 43 * 1024 * 1024)

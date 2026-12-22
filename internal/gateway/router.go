@@ -228,7 +228,7 @@ func requestBodyLimit(method, path string) int64 {
 	case "POST /v1/journal/voice/organizations":
 		return 3 << 20
 	case "POST /v1/journal/audio-stories":
-		return 128 << 10
+		return 2 << 20
 	case "POST /v1/journal/illustrations":
 		return 34_000_000
 	case "POST /v1/journal/voice/sessions":

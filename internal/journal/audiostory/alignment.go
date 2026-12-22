@@ -1,6 +1,9 @@
 package audiostory
 
 import (
+	"bytes"
+	"encoding/json"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -134,11 +137,64 @@ func abs(v int) int {
 	return v
 }
 
-func align(phrases []string, part take, srt []byte, duration int) ([]Cue, error) {
-	heard, err := parseSRT(srt, duration)
+// Ark returns one character per JSON line. Times are seconds, including
+// fractional seconds. Punctuation can legitimately have zero duration.
+type subtitles struct{ jsonl, srt []byte }
+
+func parseJSONL(raw []byte, duration int) (transcript, error) {
+	var t transcript
+	if !utf8.Valid(raw) || duration < 1 {
+		return t, ErrIncomplete
+	}
+	for _, row := range bytes.Split(bytes.TrimPrefix(raw, []byte("\ufeff")), []byte("\n")) {
+		if len(bytes.TrimSpace(row)) == 0 {
+			continue
+		}
+		var x struct {
+			Char       string
+			Start, End *float64
+		}
+		if json.Unmarshal(row, &x) != nil || x.Char == "" || x.Start == nil || x.End == nil || *x.Start < 0 || *x.Start > *x.End || *x.End > float64(duration+1000)/1000 {
+			return transcript{}, ErrIncomplete
+		}
+		chars := symbols(x.Char)
+		if len(chars) == 0 {
+			continue
+		}
+		a, b := int(math.Round(*x.Start*1000)), int(math.Round(*x.End*1000))
+		if n := len(t.times); n+len(chars) > 4096 || a >= duration || b <= a || (n > 0 && a < t.times[n-1]) {
+			return transcript{}, ErrIncomplete
+		}
+		for j, c := range chars {
+			t.chars = append(t.chars, c)
+			t.times = append(t.times, a+j*(min(duration, b)-a)/len(chars))
+		}
+	}
+	if len(t.chars) == 0 {
+		return transcript{}, ErrIncomplete
+	}
+	return t, nil
+}
+
+func align(sourceWeights []int, part take, subs *subtitles, duration int) ([]Cue, error) {
+	if subs == nil {
+		return nil, ErrIncomplete
+	}
+	if len(subs.jsonl) > 0 {
+		if t, err := parseJSONL(subs.jsonl, duration); err == nil {
+			if cues, err := alignTranscript(sourceWeights, part, t); err == nil {
+				return cues, nil
+			}
+		}
+	}
+	heard, err := parseSRT(subs.srt, duration)
 	if err != nil {
 		return nil, err
 	}
+	return alignTranscript(sourceWeights, part, heard)
+}
+
+func alignTranscript(sourceWeights []int, part take, heard transcript) ([]Cue, error) {
 	var expected []rune
 	lengths := make([]int, len(part.lines))
 	for i, l := range part.lines {
@@ -174,10 +230,9 @@ func align(phrases []string, part take, srt []byte, duration int) ([]Cue, error)
 		// Rewritten lines stay inside their own source range even if several
 		// original phrases have become a single shorter spoken sentence.
 		total := 0
-		weights := make([]int, l.end-l.start)
-		for j, p := range phrases[l.start:l.end] {
-			weights[j] = max(1, len(symbols(p)))
-			total += weights[j]
+		weights := sourceWeights[l.start:l.end]
+		for _, weight := range weights {
+			total += weight
 		}
 		at := 0
 		for j, weight := range weights {

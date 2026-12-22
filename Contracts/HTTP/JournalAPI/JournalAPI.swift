@@ -38,6 +38,8 @@ public enum JournalAPIBodyLimits {
     }
 
     public static func request(method: String, path: String, operationID: String, fallback: Int) -> Int {
+        if method == "POST" && path == "/v1/journal/audio-stories"
+            && operationID == Operations.CreateJournalAudioStory.id { return 2 * 1024 * 1024 }
         if method == "POST" && path == "/v1/journal/voice/organizations"
             && operationID == Operations.CreateJournalVoiceOrganization.id { return 3 * 1024 * 1024 }
         return method == "POST" && path == "/v1/journal/illustrations"

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/contracts"
 	story "github.com/tellyouwhat/backend/internal/journal/audiostory"
+	"github.com/tellyouwhat/backend/internal/journal/provider"
 	api "github.com/tellyouwhat/backend/internal/journalhttpapi"
 	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/quota"
@@ -91,7 +92,31 @@ func (s *Server) CreateJournalAudioStory(ctx context.Context, r api.CreateJourna
 		return deny(storyFailure(err, id.String()))
 	}
 	defer release()
-	job, err := s.journalAudioStories.Create(apiRequestContext(ctx), p.KeyID, id.String(), r.Body.Phrases, started)
+	in := story.Input{Stage: string(r.Body.Stage)}
+	if r.Body.Phrases != nil {
+		in.Phrases = *r.Body.Phrases
+	}
+	if r.Body.Paragraphs != nil {
+		for _, part := range *r.Body.Paragraphs {
+			in.Paragraphs = append(in.Paragraphs, provider.AudioParagraph{Through: part.Through, Mood: part.Mood})
+		}
+	}
+	if r.Body.Weights != nil {
+		in.Weights = *r.Body.Weights
+	}
+	if r.Body.PreviewVoiceID != nil {
+		in.PreviewVoiceID = *r.Body.PreviewVoiceID
+	}
+	if sc := r.Body.Script; sc != nil {
+		in.Script = &story.Script{VoiceID: sc.VoiceID, Delivery: sc.Delivery}
+		for _, line := range sc.Segments {
+			if line.AlternateDirection != nil || line.AlternateAmbience != nil || line.AlternateSound != nil {
+				return deny(storyFailure(story.ErrInvalid, id.String()))
+			}
+			in.Script.Segments = append(in.Script.Segments, story.Segment{Through: line.Through, Title: line.Title, Text: line.Text, Direction: line.Direction, Ambience: line.Ambience, Sound: line.Sound, Anchor: line.Anchor})
+		}
+	}
+	job, err := s.journalAudioStories.Create(apiRequestContext(ctx), p.KeyID, id.String(), in, started)
 	if err != nil {
 		return deny(storyFailure(err, id.String()))
 	}
@@ -142,9 +167,23 @@ func (s *Server) GetJournalAudioStoryResult(ctx context.Context, r api.GetJourna
 	if err != nil {
 		return deny(storyFailure(err, id.String()))
 	}
-	out := api.GetJournalAudioStoryResult200JSONResponse{Audio: result.Audio, DurationMS: result.DurationMS}
-	for _, cue := range result.Cues {
-		out.Cues = append(out.Cues, api.AudioStoryCue{Phrase: cue.Phrase, StartMS: cue.StartMS})
+	var out api.GetJournalAudioStoryResult200JSONResponse
+	if sc := result.Script; sc != nil {
+		catalog := []api.AudioStoryVoice{}
+		for _, v := range story.Voices() {
+			catalog = append(catalog, api.AudioStoryVoice{Id: v.ID, Name: v.Name, Category: v.Category})
+		}
+		out.Voices = &catalog
+		out.Script = &api.AudioStoryScript{Delivery: sc.Delivery, VoiceID: sc.VoiceID}
+		for _, line := range sc.Segments {
+			out.Script.Segments = append(out.Script.Segments, api.AudioStorySegment{Through: line.Through, Title: line.Title, Text: line.Text, Direction: line.Direction, Ambience: line.Ambience, Sound: line.Sound, Anchor: line.Anchor,
+				AlternateDirection: &line.AlternateDirection, AlternateAmbience: &line.AlternateAmbience, AlternateSound: &line.AlternateSound})
+		}
+	} else {
+		out.Recording = &api.AudioStoryRecording{Audio: result.Audio, DurationMS: result.DurationMS}
+		for _, cue := range result.Cues {
+			out.Recording.Cues = append(out.Recording.Cues, api.AudioStoryCue{Phrase: cue.Phrase, StartMS: cue.StartMS})
+		}
 	}
 	return out, nil
 }

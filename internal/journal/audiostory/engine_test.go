@@ -20,37 +20,72 @@ import (
 var sample = []string{"吃完饭，", "我们在门口等车。", "我们叫的车从对面掉头，", "直奔那辆豪车去了。", "还好，停住了。", "我心想，这要撞上，半个月就白干了。", "司机倒是淡定得很。"}
 
 func simpleScript() provider.AudioScript {
-	return provider.AudioScript{Voice: "warm_male", Delivery: "轻松", Scenes: []provider.AudioScene{{Ambience: "远处有车流", Lines: []provider.AudioLine{
+	return provider.AudioScript{Voice: "刘飞", Delivery: "轻松", Scenes: []provider.AudioScene{{Ambience: "远处有车流", Lines: []provider.AudioLine{
 		{Through: 2, Direction: "说得慢些"}, {Through: 4, Rewrite: "叫的车掉了个头，朝豪车开过去。", Direction: "语速渐快"}, {Through: 7, Direction: "带着笑意"},
 	}}}}
+}
+
+func weights(phrases []string) []int {
+	var result []int
+	for _, p := range phrases {
+		result = append(result, len([]rune(p)))
+	}
+	return result
+}
+
+func planned(phrases []string, raw provider.AudioScript) ([]take, error) {
+	s, err := draft(phrases, raw)
+	if err != nil {
+		return nil, err
+	}
+	return plan(*s)
+}
+
+func confirm(s Script, phrases []string) Input {
+	s.Segments = append([]Segment(nil), s.Segments...)
+	for i := range s.Segments {
+		p := &s.Segments[i]
+		p.AlternateDirection, p.AlternateSound, p.AlternateAmbience = "", "", ""
+	}
+	return Input{Stage: "audio", Script: &s, Weights: weights(phrases)}
+}
+
+func runStory(ctx context.Context, e Engine, phrases []string, check func() error) (Result, error) {
+	d, err := e.Generate(ctx, Input{Stage: "script", Phrases: phrases}, check)
+	if err != nil {
+		return Result{}, err
+	}
+	return e.Generate(ctx, confirm(*d.Script, phrases), check)
 }
 
 func TestSoundBelongsToOneSpokenLine(t *testing.T) {
 	body := []string{"雨还在下。", "我推门进去。", "没有人敲窗。", "手机振了一下。"}
 	scene := provider.AudioScene{Ambience: "远处的雨声", Lines: []provider.AudioLine{
-		{Through: 1}, {Through: 2, Sound: "门轴轻响"}, {Through: 3}, {Through: 4, Sound: "一声低振"},
+		{Through: 1}, {Through: 2, Action: "我推门", Anchor: "推门", Sound: "门轴轻响"}, {Through: 3}, {Through: 4, Action: "手机振了一下", Anchor: "振", Sound: "一声低振"},
 	}}
-	script := provider.AudioScript{Voice: "warm_male", Delivery: "自然", Scenes: []provider.AudioScene{scene}}
-	parts, err := plan(body, script)
+	script := provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{scene}}
+	parts, err := planned(body, script)
 	if err != nil || len(parts) != 1 {
 		t.Fatal("missing audio story")
 	}
-	_, prompt, ok := strings.Cut(parts[0].prompt, "[Timeline]")
-	if !ok || strings.Count(prompt, " [SFX] ") != 2 ||
-		!strings.Contains(prompt, "00:02 [SFX] 门轴轻响\n00:02-00:04 旁白") ||
-		!strings.Contains(prompt, "00:06 [SFX] 一声低振\n00:06-00:08 旁白") ||
-		strings.Contains(prompt, "00:04 [SFX]") || strings.Count(prompt, "[Background]") != 1 {
+	prompt := parts[0].prompt
+	if strings.Count(prompt, "叠加音效") != 2 ||
+		!strings.Contains(prompt, "读到 \"推门\" 的同时响起 \"门轴轻响\"，别等句尾）台词 \"我推门进去。\"") ||
+		!strings.Contains(prompt, "读到 \"振\" 的同时响起 \"一声低振\"，别等句尾）台词 \"手机振了一下。\"") ||
+		strings.Contains(prompt, "00:") || strings.Count(prompt, "[Background]") != 1 {
 		t.Fatal("atmosphere or one-shot was duplicated or displaced")
 	}
-	script.Scenes[0].Lines[0].Sound = strings.Repeat("雨", 81)
-	if _, err := plan(body, script); !errors.Is(err, ErrIncomplete) {
+	script.Scenes[0].Lines[0].Anchor = "雨"
+	script.Scenes[0].Lines[0].Action = "雨还在下"
+	script.Scenes[0].Lines[0].Sound = strings.Repeat("雨", 161)
+	if _, err := planned(body, script); !errors.Is(err, ErrIncomplete) {
 		t.Fatal("unexpected oversized sound")
 	}
 }
 
 func TestScriptPreservesCoverageAndBoundaries(t *testing.T) {
 	s := simpleScript()
-	takes, err := plan(sample, s)
+	takes, err := planned(sample, s)
 	if err != nil || len(takes) != 1 {
 		t.Fatal(err)
 	}
@@ -60,17 +95,17 @@ func TestScriptPreservesCoverageAndBoundaries(t *testing.T) {
 	}
 	for _, n := range []int{0, 4, 6, 8} {
 		s.Scenes[0].Lines[2].Through = n
-		if _, err := plan(sample, s); !errors.Is(err, ErrIncomplete) {
+		if _, err := planned(sample, s); !errors.Is(err, ErrIncomplete) {
 			t.Fatal("accepted missing or duplicate source")
 		}
 	}
-	s = provider.AudioScript{Voice: "clear_female", Delivery: "平静"}
+	s = provider.AudioScript{Voice: "小何", Delivery: "平静"}
 	var text []string
 	for i := 1; i <= 44; i++ {
 		text = append(text, strings.Repeat("雨", 90))
 		s.Scenes = append(s.Scenes, provider.AudioScene{Ambience: "下雨", Lines: []provider.AudioLine{{Through: i, Direction: "自然"}}})
 	}
-	takes, err = plan(text, s)
+	takes, err = planned(text, s)
 	if err != nil || len(takes) < 2 {
 		t.Fatal("long story not split")
 	}
@@ -92,8 +127,8 @@ const sampleSRT = "1\r\n00:00:01,000 --> 00:00:04,000\r\n吃完饭，我们在�
 	"4\n00:00:15,000 --> 00:00:21,000\n我心想，这要撞上，半个月就白干了。司机倒是淡定得很。\n"
 
 func TestAlignmentUsesRecordedSpeechAndKeepsRewritesInTheirSource(t *testing.T) {
-	parts, _ := plan(sample, simpleScript())
-	cues, err := align(sample, parts[0], []byte(sampleSRT), 21500)
+	parts, _ := planned(sample, simpleScript())
+	cues, err := align(weights(sample), parts[0], &subtitles{srt: []byte(sampleSRT)}, 21500)
 	if err != nil || len(cues) != 7 || cues[0].StartMS != 1000 || cues[2].StartMS != 6000 || cues[3].StartMS < 6500 || cues[4].StartMS != 11500 || cues[5].StartMS != 15000 {
 		t.Fatalf("timing %v %v", cues, err)
 	}
@@ -103,7 +138,7 @@ func TestAlignmentUsesRecordedSpeechAndKeepsRewritesInTheirSource(t *testing.T) 
 		}
 	}
 	for _, bad := range []string{"", strings.ReplaceAll(sampleSRT, "淡定得很。", "淡定得。"), strings.ReplaceAll(sampleSRT, "司机倒是淡定得很。", ""), strings.ReplaceAll(sampleSRT, "还好，停住了。", "杯子摔碎了。"), strings.ReplaceAll(sampleSRT, "00:00:21", "00:00:28"), strings.ReplaceAll(sampleSRT, "00:00:06", "00:00:00")} {
-		if _, err := align(sample, parts[0], []byte(bad), 21500); !errors.Is(err, ErrIncomplete) {
+		if _, err := align(weights(sample), parts[0], &subtitles{srt: []byte(bad)}, 21500); !errors.Is(err, ErrIncomplete) {
 			t.Fatal("accepted bad subtitles")
 		}
 	}
@@ -132,8 +167,21 @@ func fakeMP3() []byte {
 
 type fakeWriter struct{}
 
-func (fakeWriter) WriteAudioScript(context.Context, []string) (provider.AudioScript, provider.Result, error) {
+func (fakeWriter) WriteAudioScript(context.Context, provider.AudioManuscript) (provider.AudioScript, provider.Result, error) {
 	return simpleScript(), provider.Result{}, nil
+}
+
+func TestSilentRemovedPassageDoesNotShiftFollowingWords(t *testing.T) {
+	s := Script{VoiceID: Voices()[0].ID, Delivery: "自然", Segments: []Segment{
+		{Through: 1, Text: "出发。"}, {Through: 2, Text: ""}, {Through: 3, Text: "到了。"},
+	}}
+	if err := s.validate([]int{3, 3, 3}, true); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := plan(s)
+	if err != nil || len(parts) != 1 || len(parts[0].lines) != 2 || parts[0].lines[1].start != 2 {
+		t.Fatal("unexpected range after removal")
+	}
 }
 
 func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
@@ -146,7 +194,7 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 				t.Fatal("authorization")
 			}
 			raw, _ := io.ReadAll(r.Body)
-			if !bytes.Contains(raw, []byte("speaker://zh_male_liufei_uranus_bigtts")) || !bytes.Contains(raw, []byte("subtitles.srt")) || !bytes.Contains(raw, []byte(AudioModel)) {
+			if !bytes.Contains(raw, []byte("speaker://zh_male_liufei_uranus_bigtts")) || !bytes.Contains(raw, []byte("subtitles.srt")) || !bytes.Contains(raw, []byte("subtitles.jsonl")) || !bytes.Contains(raw, []byte(AudioModel)) {
 				t.Fatal("wrong model contract")
 			}
 			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b","format":"srt"}]},"usage":{"duration_ms":22000}}`)), nil
@@ -164,7 +212,7 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 	}
 	engine := Engine{Writer: fakeWriter{}, Audio: audio}
 	allow := func() error { return nil }
-	r, err := engine.Generate(context.Background(), sample, allow)
+	r, err := runStory(context.Background(), engine, sample, allow)
 	if err != nil || r.DurationMS < 21000 || len(r.Cues) != 7 || posts != 1 {
 		t.Fatalf("recording %v", err)
 	}
@@ -172,7 +220,7 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 		t.Fatal("unexpected download host")
 	}
 	n := 0
-	_, err = engine.Generate(context.Background(), sample, func() error {
+	_, err = runStory(context.Background(), engine, sample, func() error {
 		n++
 		if n == 1 {
 			return nil
@@ -186,7 +234,7 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 		audio.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 			return reply(code, []byte(`{"error":{"code":"InputTextSensitiveContentDetected","message":"private"}}`)), nil
 		})
-		_, err = engine.Generate(context.Background(), sample, allow)
+		_, err = runStory(context.Background(), engine, sample, allow)
 		if err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatal("error body leaked")
 		}
@@ -194,11 +242,11 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 }
 
 func TestMergeFrameTimesAndTruncation(t *testing.T) {
-	parts, _ := plan(sample, simpleScript())
+	parts, _ := planned(sample, simpleScript())
 	var r recording
 	b := fakeMP3()
 	for range 2 {
-		if err := r.append(sample, parts[0], b, []byte(sampleSRT), false); err != nil {
+		if err := r.append(weights(sample), parts[0], b, &subtitles{srt: []byte(sampleSRT)}, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +276,7 @@ func TestLiveAudioStory(t *testing.T) {
 		t.Fatal("missing audio configuration")
 	}
 	engine := Engine{Writer: writer, Audio: audio}
-	result, err := engine.Generate(context.Background(), sample, func() error { return nil })
+	result, err := runStory(context.Background(), engine, sample, func() error { return nil })
 	if err != nil {
 		t.Fatalf("audio story failed: %v", err)
 	}

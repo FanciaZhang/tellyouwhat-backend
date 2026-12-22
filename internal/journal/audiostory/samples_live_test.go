@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tellyouwhat/backend/internal/journal/provider"
 )
@@ -25,7 +26,7 @@ var listeningSet = []struct{ name, body string }{
 	{"08-promise", "临睡前她又问我，还记不记得上次约好的暗号。我说当然记得，明明已经忘了。她揭穿我的时候，我俩把被子蒙到头顶，笑了半天。最后是她先睡着的。"},
 	{"09-boundary", "今天和男朋友说起同居。他觉得省房租挺好的，我却还想一个人住。我很喜欢他，也想保留自己的空间。这两句话我都说了，没像上次那样只说前半句。"},
 	{"10-meeting", "听证会上，有人提议把公园的开放时间推迟一小时。邻居说这样方便管理。我不赞成，五点下班的人能进去，五点上班的人呢？这只是我的看法，还没投票。"},
-	{"11-irony", "公告上写着缩短等候时间。我在窗口等了九十分钟。真是够快的。朋友以为我在夸他们。我说没有，我说的是反话。"},
+	{"11-irony", "公告上写着缩短等候时间。我在窗口等了九十分钟。真是够快的🙃。朋友以为我在夸他们。我说没有，我说的是反话。"},
 	{"12-report", "小林转给我一张截图，说新规下周就要实施。街道的答复是还在征求意见。我没看到正式文件，所以不确定。至于要不要改，我倾向赞成，老赵反对。"},
 }
 
@@ -64,24 +65,45 @@ func TestLiveListeningSet(t *testing.T) {
 				t.Fatal(err)
 			}
 			var phrases []string
-			var phrase strings.Builder
-			for _, c := range sc.body {
-				if c == '\n' {
+			var paragraphs []provider.AudioParagraph
+			for _, paragraph := range strings.Split(sc.body, "\n") {
+				if paragraph == "" {
 					continue
 				}
-				phrase.WriteRune(c)
-				if strings.ContainsRune("，。？！；", c) {
-					phrases = append(phrases, phrase.String())
-					phrase.Reset()
+				for len(paragraph) > 0 {
+					edge := strings.IndexAny(paragraph, "，。？！；")
+					n := len(paragraph)
+					if edge >= 0 {
+						_, size := utf8.DecodeRuneInString(paragraph[edge:])
+						n = edge + size
+					}
+					phrases = append(phrases, paragraph[:n])
+					paragraph = paragraph[n:]
 				}
-			}
-			if phrase.Len() > 0 {
-				phrases = append(phrases, phrase.String())
+				paragraphs = append(paragraphs, provider.AudioParagraph{Through: len(phrases)})
 			}
 			start := time.Now()
 			calls := 0
-			result, err := e.Generate(context.Background(), phrases, func() error { calls++; return nil })
-			t.Logf("elapsed=%s renders=%d duration=%d phrases=%d cues=%d", time.Since(start).Round(time.Second), calls-1, result.DurationMS, len(phrases), len(result.Cues))
+			check := func() error { calls++; return nil }
+			if sc.name == "11-irony" {
+				paragraphs[0].Mood = 2
+			}
+			in := Input{Stage: "script", Phrases: phrases, Paragraphs: paragraphs}
+			d, err := e.Generate(context.Background(), in, check)
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, _ := json.Marshal(map[string]any{"script": d.Script, "voices": Voices()})
+			if os.WriteFile(filepath.Join(target, "review.json"), review, 0600) != nil {
+				t.Fatal("write")
+			}
+			confirmed := confirm(*d.Script, phrases)
+			request, _ := json.Marshal(confirmed)
+			if os.WriteFile(filepath.Join(target, "confirmed.json"), request, 0600) != nil {
+				t.Fatal("write")
+			}
+			result, err := e.Generate(context.Background(), confirmed, check)
+			t.Logf("elapsed=%s renders=%d duration=%d phrases=%d cues=%d", time.Since(start).Round(time.Second), calls-2, result.DurationMS, len(phrases), len(result.Cues))
 			if err != nil {
 				t.Fatal(err)
 			}

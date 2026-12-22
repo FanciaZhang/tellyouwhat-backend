@@ -154,9 +154,9 @@ func TestLiveJournalIllustrationConsentGenerationAndResultWithMySQL(t *testing.T
 		}
 		return w
 	}
-	call("POST", "/v1/privacy/consents", `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-12-22","granted":true},{"scope":"journal_illustration","documentVersion":"2026-12-22","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-12-22","granted":true}]}`)
+	call("POST", "/v1/privacy/consents", `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-12-22.2","granted":true},{"scope":"journal_illustration","documentVersion":"2026-12-22.2","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-12-22.2","granted":true}]}`)
 	const id = "19be2f9e-bd92-4699-b561-e3816092114c"
-	const body = `{"requestID":"` + id + `","versionID":"` + id + `","brief":{"title":"河岸边的小狗","details":[{"kind":"subject","text":"一只小狗在傍晚的河岸散步，柔和水彩插画，不绘制文字。"}]},"consentRevision":"2026-12-22"}`
+	const body = `{"requestID":"` + id + `","versionID":"` + id + `","brief":{"title":"河岸边的小狗","details":[{"kind":"subject","text":"一只小狗在傍晚的河岸散步，柔和水彩插画，不绘制文字。"}]},"consentRevision":"2026-12-22.2"}`
 	call("POST", "/v1/journal/illustrations", body)
 	done := make(chan struct{})
 	go func() { defer close(done); service.Run(ctx) }()

@@ -23,26 +23,32 @@ type Engine struct {
 	Audio  *SeedAudio
 }
 
-// Call the authorization check again at each provider boundary. A cancellation
-// between script writing and recording must not submit the journal twice.
-func (e Engine) Generate(ctx context.Context, phrases []string, authorize func() error) (Result, error) {
-	if err := provider.CheckAudioText(phrases); err != nil {
+func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) (Result, error) {
+	if err := in.Validate(); err != nil {
 		return Result{}, err
 	}
 	if err := authorize(); err != nil {
 		return Result{}, err
 	}
-	script, _, err := e.Writer.WriteAudioScript(ctx, phrases)
-	if err != nil {
-		if errors.Is(err, provider.ErrRefusal) {
-			return Result{}, ErrRestricted
+	if in.Stage == "script" {
+		raw, _, err := e.Writer.WriteAudioScript(ctx, in.manuscript())
+		if err != nil {
+			if errors.Is(err, provider.ErrRefusal) {
+				return Result{}, ErrRestricted
+			}
+			if errors.Is(err, provider.ErrInvalidResult) {
+				return Result{}, ErrIncomplete
+			}
+			return Result{}, err
 		}
-		if errors.Is(err, provider.ErrInvalidResult) {
-			return Result{}, ErrIncomplete
-		}
-		return Result{}, err
+		script, err := draft(in.Phrases, raw)
+		return Result{Script: script}, err
 	}
-	parts, err := plan(phrases, script)
+	if in.Stage == "preview" {
+		in.Script = &Script{VoiceID: in.PreviewVoiceID, Delivery: "亲切，自然，不加配乐或音效", Segments: []Segment{{Through: 1, Text: "下午的阳光落在窗边，我翻开了手记。", Direction: "轻松地讲述"}}}
+		in.Weights = []int{1}
+	}
+	parts, err := plan(*in.Script)
 	if err != nil {
 		return Result{}, err
 	}
@@ -51,11 +57,11 @@ func (e Engine) Generate(ctx context.Context, phrases []string, authorize func()
 		if err := authorize(); err != nil {
 			return Result{}, err
 		}
-		mp3, srt, err := e.Audio.render(ctx, part, i == len(parts)-1)
+		mp3, subs, err := e.Audio.render(ctx, part, i == len(parts)-1)
 		if err != nil {
 			return Result{}, err
 		}
-		if err = track.append(phrases, part, mp3, srt, len(parts) == 1); err != nil {
+		if err = track.append(in.Weights, part, mp3, subs, len(parts) == 1); err != nil {
 			return Result{}, err
 		}
 	}
@@ -117,7 +123,7 @@ func (a *SeedAudio) download(ctx context.Context, raw string, limit int64) ([]by
 	return readBounded(resp.Body, limit)
 }
 
-func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3, srt []byte, err error) {
+func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3 []byte, subs *subtitles, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	request := map[string]any{
@@ -126,7 +132,7 @@ func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3, srt []b
 			map[string]any{"type": "audio_url", "audio_url": map[string]string{"url": "speaker://" + t.speaker}, "role": "reference_audio"},
 			map[string]string{"type": "text", "text": t.prompt},
 		},
-		"include": []string{"subtitles.srt"}, "output_format": "mp3", "audio_config": map[string]int{"sample_rate": 44100},
+		"include": []string{"subtitles.jsonl", "subtitles.srt"}, "output_format": "mp3", "audio_config": map[string]int{"sample_rate": 44100},
 		"watermark": last, // audible end rhythm belongs at the end of the complete story
 	}
 	payload, err := json.Marshal(request)
@@ -178,16 +184,36 @@ func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3, srt []b
 		}
 		return nil, nil, ErrUnavailable
 	}
-	if len(result.Content.Audios) != 1 || len(result.Content.Subtitles) != 1 || result.Content.Subtitles[0].Format != "srt" {
+	if len(result.Content.Audios) != 1 || len(result.Content.Subtitles) < 1 || len(result.Content.Subtitles) > 2 {
 		return nil, nil, ErrIncomplete
 	}
-	srt, err = a.download(ctx, result.Content.Subtitles[0].URL, 256<<10)
-	if err != nil {
-		return nil, nil, err
+	subs = &subtitles{}
+	seen := map[string]bool{}
+	var downloadErr error
+	for _, file := range result.Content.Subtitles {
+		format := strings.ToLower(file.Format)
+		if seen[format] {
+			return nil, nil, ErrIncomplete
+		}
+		seen[format] = true
+		switch format {
+		case "jsonl":
+			subs.jsonl, err = a.download(ctx, file.URL, 1<<20)
+		case "srt":
+			subs.srt, err = a.download(ctx, file.URL, 256<<10)
+		default:
+			return nil, nil, ErrIncomplete
+		}
+		if err != nil {
+			downloadErr = err
+		}
+	}
+	if len(subs.srt) == 0 && len(subs.jsonl) == 0 {
+		return nil, nil, downloadErr
 	}
 	mp3, err = a.download(ctx, result.Content.Audios[0].URL, 16<<20)
 	if err != nil {
 		return nil, nil, err
 	}
-	return mp3, srt, nil
+	return mp3, subs, nil
 }

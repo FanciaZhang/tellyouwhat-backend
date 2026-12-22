@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
-	"github.com/tellyouwhat/backend/internal/journal/provider"
 	"github.com/tellyouwhat/backend/internal/lifecycle"
 )
 
@@ -32,17 +31,17 @@ type Job struct {
 }
 
 type Store interface {
-	Enqueue(context.Context, Job, []string) (Job, error)
+	Enqueue(context.Context, Job, Input) (Job, error)
 	Get(context.Context, string, string, time.Time) (Job, error)
 	Result(context.Context, string, string, time.Time) (Result, error)
 	Cancel(context.Context, string, string, time.Time) error
-	Claim(context.Context, time.Time) (Job, []string, error)
+	Claim(context.Context, time.Time) (Job, Input, error)
 	Finish(context.Context, Job, *Result, string, time.Time) error
 	Expire(context.Context, time.Time) error
 }
 
 type Generator interface {
-	Generate(context.Context, []string, func() error) (Result, error)
+	Generate(context.Context, Input, func() error) (Result, error)
 }
 
 type claimKey struct{ owner, id string }
@@ -59,7 +58,7 @@ func NewService(store Store, generator Generator, authorize func(context.Context
 	return &Service{Store: store, Generator: generator, Authorize: authorize, Now: time.Now, wake: make(chan struct{}, 2)}
 }
 
-func (s *Service) Create(ctx context.Context, owner, id string, phrases []string, receivedAt time.Time) (Job, error) {
+func (s *Service) Create(ctx context.Context, owner, id string, input Input, receivedAt time.Time) (Job, error) {
 	if s.Generator == nil || s.Authorize == nil {
 		return Job{}, ErrUnavailable
 	}
@@ -67,14 +66,11 @@ func (s *Service) Create(ctx context.Context, owner, id string, phrases []string
 	if owner == "" || err != nil || parsed == uuid.Nil || parsed.String() != id {
 		return Job{}, ErrInvalid
 	}
-	if err = provider.CheckAudioText(phrases); err != nil {
-		if errors.Is(err, provider.ErrAudioTextTooLong) {
-			return Job{}, ErrTooLong
-		}
-		return Job{}, ErrInvalid
+	if err = input.Validate(); err != nil {
+		return Job{}, err
 	}
 	now := receivedAt.UTC().Truncate(time.Microsecond)
-	job, err := s.Store.Enqueue(ctx, Job{Owner: owner, ID: id, State: "queued", CreatedAt: now, ExpiresAt: now.Add(Lifetime)}, phrases)
+	job, err := s.Store.Enqueue(ctx, Job{Owner: owner, ID: id, State: "queued", CreatedAt: now, ExpiresAt: now.Add(Lifetime)}, input)
 	if err == nil && job.State == "queued" {
 		select {
 		case s.wake <- struct{}{}:
@@ -133,7 +129,7 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) ProcessNext(ctx context.Context) error {
-	job, phrases, err := s.Store.Claim(ctx, s.Now().UTC())
+	job, input, err := s.Store.Claim(ctx, s.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -158,7 +154,7 @@ func (s *Service) ProcessNext(ctx context.Context) error {
 		}
 		return nil
 	}
-	result, failure := s.Generator.Generate(costcontrol.WithAccess(call, job.Owner, true), phrases, check)
+	result, failure := s.Generator.Generate(costcontrol.WithAccess(call, job.Owner, true), input, check)
 	if failure == nil {
 		failure = check()
 	}

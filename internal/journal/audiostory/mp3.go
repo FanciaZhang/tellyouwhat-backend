@@ -73,7 +73,7 @@ type recording struct {
 	samples, bitrate int
 }
 
-func (r *recording) append(phrases []string, t take, raw, srt []byte, single bool) error {
+func (r *recording) append(weights []int, t take, raw []byte, subs *subtitles, single bool) error {
 	part, err := parseMP3(raw)
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (r *recording) append(phrases []string, t take, raw, srt []byte, single boo
 	if duration > 365_000 {
 		return ErrIncomplete
 	}
-	cues, err := align(phrases, t, srt, duration)
+	cues, err := align(weights, t, subs, duration)
 	if err != nil {
 		return err
 	}

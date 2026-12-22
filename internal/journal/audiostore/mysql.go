@@ -1,5 +1,5 @@
 // Package audiostore owns Journal audio jobs. Manuscripts and results have
-// disjoint encrypted lifetimes. The worker never persists the generated script.
+// disjoint encrypted lifetimes. Both stages use the same private lifecycle.
 package audiostore
 
 import (
@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/journal/audiostory"
-	"github.com/tellyouwhat/backend/internal/journal/provider"
 	"github.com/tellyouwhat/backend/internal/journal/simulatortest"
 	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
@@ -71,8 +70,8 @@ func lockConsent(ctx context.Context, tx *sql.Tx, j audiostory.Job) error {
 	return nil
 }
 
-func (s Store) Enqueue(ctx context.Context, j audiostory.Job, phrases []string) (audiostory.Job, error) {
-	raw, err := json.Marshal(phrases)
+func (s Store) Enqueue(ctx context.Context, j audiostory.Job, input audiostory.Input) (audiostory.Job, error) {
+	raw, err := json.Marshal(input)
 	if err != nil {
 		return j, err
 	}
@@ -158,26 +157,26 @@ func (s Store) Cancel(ctx context.Context, owner, id string, now time.Time) erro
 	return err
 }
 
-func (s Store) Claim(ctx context.Context, now time.Time) (audiostory.Job, []string, error) {
+func (s Store) Claim(ctx context.Context, now time.Time) (audiostory.Job, audiostory.Input, error) {
 	var j audiostory.Job
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return j, nil, err
+		return j, audiostory.Input{}, err
 	}
 	defer tx.Rollback()
 	var data, nonce []byte
 	err = tx.QueryRowContext(ctx, `SELECT owner_key_id,request_id,created_at,expires_at,ciphertext,nonce FROM journal_audio_stories
  WHERE state='queued' AND expires_at>? ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, now).Scan(&j.Owner, &j.ID, &j.CreatedAt, &j.ExpiresAt, &data, &nonce)
 	if errors.Is(err, sql.ErrNoRows) {
-		return j, nil, audiostory.ErrNotFound
+		return j, audiostory.Input{}, audiostory.ErrNotFound
 	}
 	if err != nil {
-		return j, nil, err
+		return j, audiostory.Input{}, err
 	}
-	var phrases []string
+	var input audiostory.Input
 	if len(nonce) == 12 {
 		raw, decErr := s.Cipher.Decrypt(data, nonce, binding(j.Owner, j.ID, "queued"))
-		if decErr == nil && json.Unmarshal(raw, &phrases) == nil && provider.CheckAudioText(phrases) == nil {
+		if decErr == nil && json.Unmarshal(raw, &input) == nil && input.Validate() == nil {
 			j.State = "running"
 		}
 	}
@@ -189,15 +188,15 @@ func (s Store) Claim(ctx context.Context, now time.Time) (audiostory.Job, []stri
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE journal_audio_stories SET state=?,problem=?,lease_until=?,ciphertext=NULL,nonce=NULL WHERE owner_key_id=? AND request_id=?`, j.State, j.Problem, lease, j.Owner, j.ID)
 	if err != nil {
-		return j, nil, err
+		return j, audiostory.Input{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		return j, nil, err
+		return j, audiostory.Input{}, err
 	}
 	if j.State != "running" {
-		return j, nil, audiostory.ErrIncomplete
+		return j, audiostory.Input{}, audiostory.ErrIncomplete
 	}
-	return j, phrases, nil
+	return j, input, nil
 }
 
 func (s Store) Finish(ctx context.Context, j audiostory.Job, result *audiostory.Result, problem string, now time.Time) error {

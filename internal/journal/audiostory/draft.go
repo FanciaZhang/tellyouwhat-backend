@@ -1,0 +1,217 @@
+package audiostory
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tellyouwhat/backend/internal/journal/provider"
+)
+
+// Each stage has its own immutable encrypted queue item and idempotency key.
+// Only the writer receives the user's original words. Timing weights carry no text.
+type Input struct {
+	Stage          string                    `json:"stage"`
+	Phrases        []string                  `json:"phrases,omitempty"`
+	Paragraphs     []provider.AudioParagraph `json:"paragraphs,omitempty"`
+	Script         *Script                   `json:"script,omitempty"`
+	Weights        []int                     `json:"weights,omitempty"`
+	PreviewVoiceID string                    `json:"previewVoiceID,omitempty"`
+}
+
+type Script struct {
+	VoiceID  string    `json:"voiceID"`
+	Delivery string    `json:"delivery"`
+	Segments []Segment `json:"segments"`
+}
+
+type Segment struct {
+	Through            int    `json:"through"`
+	Title              string `json:"title"`
+	Text               string `json:"text"`
+	Direction          string `json:"direction"`
+	Ambience           string `json:"ambience"`
+	Sound              string `json:"sound"`
+	Anchor             string `json:"anchor"`
+	AlternateDirection string `json:"alternateDirection,omitempty"`
+	AlternateAmbience  string `json:"alternateAmbience,omitempty"`
+	AlternateSound     string `json:"alternateSound,omitempty"`
+}
+
+func knownVoice(id string) bool {
+	for _, v := range voices {
+		if id == v.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func (in Input) Validate() error {
+	switch in.Stage {
+	case "script":
+		if in.Script != nil || in.Weights != nil || in.PreviewVoiceID != "" {
+			return ErrInvalid
+		}
+		if err := provider.CheckAudioText(in.Phrases); err != nil {
+			if errors.Is(err, provider.ErrAudioTextTooLong) {
+				return ErrTooLong
+			}
+			return ErrInvalid
+		}
+		prev := 0
+		for _, p := range in.Paragraphs {
+			if p.Through <= prev || p.Through > len(in.Phrases) || p.Mood < 0 || p.Mood > 5 {
+				return ErrInvalid
+			}
+			prev = p.Through
+		}
+		if in.Paragraphs != nil && prev != len(in.Phrases) {
+			return ErrInvalid
+		}
+	case "audio":
+		if in.Phrases != nil || in.Paragraphs != nil || in.PreviewVoiceID != "" || in.Script == nil {
+			return ErrInvalid
+		}
+		if err := in.Script.validate(in.Weights, true); err != nil {
+			return err
+		}
+	case "preview":
+		if !knownVoice(in.PreviewVoiceID) || in.Phrases != nil || in.Paragraphs != nil || in.Script != nil || in.Weights != nil {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
+	return nil
+}
+
+func bounded(s string, n int) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && utf8.RuneCountInString(s) <= n
+}
+
+func (s Script) validate(weights []int, confirmed bool) error {
+	if !knownVoice(s.VoiceID) || clean(s.Delivery) == "" || !bounded(s.Delivery, 240) || len(weights) == 0 || len(weights) > provider.AudioScriptMaxPhrases || len(s.Segments) == 0 {
+		return ErrInvalid
+	}
+	sum := 0
+	for _, w := range weights {
+		if w < 1 || w > 240 {
+			return ErrInvalid
+		}
+		sum += w
+	}
+	if sum > provider.AudioScriptMaxRunes {
+		return ErrTooLong
+	}
+	start, total := 0, 0
+	for _, part := range s.Segments {
+		if part.Through <= start || part.Through > len(weights) || !bounded(part.Title, 32) || !bounded(part.Text, 740) ||
+			!bounded(part.Direction, 180) || !bounded(part.Ambience, 240) || !bounded(part.Sound, 160) || !bounded(part.Anchor, 40) ||
+			!bounded(part.AlternateDirection, 180) || !bounded(part.AlternateAmbience, 240) || !bounded(part.AlternateSound, 160) {
+			return ErrInvalid
+		}
+		if confirmed && (part.AlternateDirection != "" || part.AlternateAmbience != "" || part.AlternateSound != "") {
+			return ErrInvalid
+		}
+		if part.Anchor != "" && (part.Sound == "" || !strings.Contains(part.Text, part.Anchor)) {
+			return ErrInvalid
+		}
+		if part.Text != "" && len(symbols(part.Text)) == 0 {
+			return ErrInvalid
+		}
+		total += utf8.RuneCountInString(part.Text)
+		start = part.Through
+	}
+	if start != len(weights) || total == 0 {
+		return ErrInvalid
+	}
+	if total > provider.AudioScriptMaxRunes*2+32 {
+		return ErrTooLong
+	}
+	return nil
+}
+
+func (in Input) manuscript() provider.AudioManuscript {
+	names := make([]string, 0, len(voices))
+	for _, v := range voices {
+		names = append(names, v.Name)
+	}
+	return provider.AudioManuscript{Phrases: in.Phrases, Paragraphs: in.Paragraphs, Narrators: names}
+}
+
+// The quoted action is an aid to verifying AI suggestions, not part of the
+// render request. A verb can still be negated, or refer to a silent setting.
+// Never infer a physical button, click or notification from a screen event.
+var (
+	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
+	screenEvent  = regexp.MustCompile(`静音|截图|转发|消息|屏幕|通知|触控|侧键|按键|手机`)
+	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
+)
+
+func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
+	before, _, found := strings.Cut(original, excerpt)
+	prefix, _, quoted := strings.Cut(excerpt, anchor)
+	if !found || !quoted || anchor == "" || !bounded(excerpt, 40) || !strings.Contains(spoken, anchor) {
+		return false
+	}
+	if unrealized.MatchString(before+prefix) || unrealized.MatchString(anchor) {
+		return false
+	}
+	return audibleEvent.MatchString(excerpt) || !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
+}
+
+func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
+	if raw.Declined {
+		return nil, ErrRestricted
+	}
+	s := &Script{Delivery: clean(raw.Delivery)}
+	for _, voice := range voices {
+		if voice.Name == raw.Voice {
+			s.VoiceID = voice.ID
+			break
+		}
+	}
+	weights := make([]int, len(phrases))
+	for i, p := range phrases {
+		weights[i] = utf8.RuneCountInString(p)
+	}
+	start := 0
+	for _, scene := range raw.Scenes {
+		if len(scene.Lines) == 0 {
+			return nil, ErrIncomplete
+		}
+		for _, l := range scene.Lines {
+			if l.Through <= start || l.Through > len(phrases) {
+				return nil, ErrIncomplete
+			}
+			original := strings.Join(phrases[start:l.Through], "")
+			text := strings.TrimSpace(l.Rewrite)
+			if text == "" {
+				text = original
+			}
+			n, originalCount := utf8.RuneCountInString(text), utf8.RuneCountInString(original)
+			if n*5 < originalCount || n > originalCount*2+32 {
+				return nil, ErrIncomplete
+			}
+			seg := Segment{Through: l.Through, Title: clean(scene.Title), Text: text, Direction: clean(l.Direction), Ambience: clean(scene.Ambience),
+				AlternateDirection: clean(l.AlternateDirection), AlternateAmbience: clean(scene.AlternateAmbience)}
+			// Evidence is local to the writer. Never expose the quoted source as an
+			// effect description or send it to the audio model.
+			action, anchor := strings.TrimSpace(l.Action), strings.TrimSpace(l.Anchor)
+			if clean(l.Sound) != "" && groundedAction(original, text, action, anchor, l.Sound) {
+				seg.Sound, seg.Anchor = clean(l.Sound), anchor
+				if groundedAction(original, text, action, anchor, l.AlternateSound) {
+					seg.AlternateSound = clean(l.AlternateSound)
+				}
+			}
+			s.Segments = append(s.Segments, seg)
+			start = l.Through
+		}
+	}
+	if err := s.validate(weights, false); err != nil {
+		return nil, ErrIncomplete
+	}
+	return s, nil
+}

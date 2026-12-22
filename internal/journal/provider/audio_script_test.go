@@ -26,15 +26,15 @@ func TestAudioScriptRequest(t *testing.T) {
 		}
 		if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer synthetic" || json.NewDecoder(r.Body).Decode(&req) != nil ||
 			req.Model != "pro" || req.Store == nil || *req.Store || req.Instructions != audioScriptInstructions || !req.Text.Format.Strict ||
-			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, "帽子") {
+			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, "帽子") || !strings.Contains(req.Input, `"mood":4`) || !strings.Contains(req.Input, "小何") {
 			t.Error("invalid script request")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "pro", "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
-			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"warm_male","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
+			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "synthetic", ProModel: "pro"}, nil)
-	v, u, err := c.WriteAudioScript(context.Background(), phrases)
+	v, u, err := c.WriteAudioScript(context.Background(), AudioManuscript{Phrases: phrases, Narrators: []string{"刘飞", "小何"}, Paragraphs: []AudioParagraph{{Through: 2, Mood: 4}}})
 	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" {
 		t.Fatal("bad script response")
 	}
@@ -57,7 +57,7 @@ func TestLiveAudioScript(t *testing.T) {
 		t.Fatal("missing isolated credentials")
 	}
 	c := New(Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key, ProModel: model}, nil)
-	script, u, err := c.WriteAudioScript(context.Background(), []string{"在车站等车，", "一辆公交从我跟前开了过去。", "好险，差点把伞落下了！"})
+	script, u, err := c.WriteAudioScript(context.Background(), AudioManuscript{Narrators: []string{"刘飞", "小何"}, Phrases: []string{"在车站等车，", "一辆公交从我跟前开了过去。", "好险，差点把伞落下了！"}})
 	if err != nil {
 		t.Fatalf("script failed: %v", err)
 	}
