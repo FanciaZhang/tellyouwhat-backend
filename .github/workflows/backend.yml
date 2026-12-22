@@ -1,4 +1,5 @@
 name: Backend CI/CD
+run-name: ${{ inputs.deployment == 'test' && format('Test backend {0}', inputs.candidate_sha) || github.event.pull_request.title || github.event.head_commit.message || 'Backend CI/CD' }}
 
 on:
   pull_request:
@@ -7,14 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       deployment:
-        description: Deployment acceptance stage
+        description: 'none = build only, test = task commit only, internal/public = main including production'
         required: true
         default: none
         type: choice
         options:
           - none
+          - test
           - internal
           - public
+      candidate_sha:
+        description: 'Only for test: full SHA of a reviewed task commit. Run this workflow from main.'
+        type: string
 
 permissions:
   contents: read
@@ -33,6 +38,8 @@ jobs:
       contents: read
       actions: read
     outputs:
+      source: ${{ steps.evidence.outputs.source }}
+      reuse_test: ${{ steps.evidence.outputs.reuse_test }}
       runner: ${{ steps.evidence.outputs.runner }}
       full: ${{ steps.evidence.outputs.full }}
       swift: ${{ steps.evidence.outputs.swift }}
@@ -47,6 +54,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DEPLOYMENT: ${{ inputs.deployment }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
 
   go:
     needs: plan
@@ -83,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.plan.outputs.source }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -116,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.plan.outputs.source }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -178,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.plan.outputs.source }}
       - run: swift test --package-path Contracts/HTTP
       - id: runner
         run: |
@@ -200,7 +209,7 @@ jobs:
         run: exit 1
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.plan.outputs.source }}
       - name: Record verified source and test inputs
         run: python3 scripts/ci_evidence.py record "$RUNNER_TEMP/verification.json"
         env:
@@ -232,6 +241,9 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
       - name: Bind image provenance to the selected source
         id: source
@@ -255,7 +267,7 @@ jobs:
           context: .
           file: Dockerfile
           push: true
-          tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ steps.source.outputs.commit }}
           build-args: SERVICE=${{ matrix.service }}
           labels: |
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
@@ -275,6 +287,8 @@ jobs:
       packages: read
     uses: ./.github/workflows/deploy.yml
     with:
+      source: ${{ needs.plan.outputs.source }}
+      reuse_test: ${{ needs.plan.outputs.reuse_test == 'true' }}
       acceptance: ${{ github.event_name == 'push' && 'public' || inputs.deployment }}
       source_run: ${{ needs.plan.outputs.images || format('{0}', github.run_id) }}
     secrets: inherit

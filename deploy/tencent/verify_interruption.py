@@ -9,7 +9,10 @@ import urllib.request
 def validate(run, jobs, repository, sha, confirmation):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or confirmation != "interrupt:" + sha:
         raise ValueError("explicit confirmation must match the full deployment SHA")
-    if (run.get("path") != ".github/workflows/backend.yml" or run.get("head_sha") != sha
+    candidate = (run.get("event") == "workflow_dispatch" and
+                 run.get("display_title") == "Test backend " + sha and
+                 run.get("conclusion") == "success")
+    if (run.get("path") != ".github/workflows/backend.yml" or not (run.get("head_sha") == sha or candidate)
             or run.get("head_branch") != "main" or run.get("event") not in ("push", "workflow_dispatch")
             or run.get("status") != "completed" or run.get("conclusion") not in ('success', 'failure')
             or run.get("repository", {}).get("full_name") != repository
@@ -18,7 +21,7 @@ def validate(run, jobs, repository, sha, confirmation):
     by_name = {job["name"]: job for job in jobs}
     for name in ["verify", *["container (" + s + ")" for s in ("gateway", "worker", "admin", "adminctl", "migrate", "maintenance")]]:
         job = by_name.get(name, {})
-        if job.get("conclusion") != "success" or job.get("head_sha") != sha:
+        if job.get("conclusion") != "success" or job.get("head_sha") != run["head_sha"]:
             raise ValueError("source verification and all six image builds must succeed for the exact SHA")
     # Reused images can come from an earlier successful run; only the host owns the current refusal.
 

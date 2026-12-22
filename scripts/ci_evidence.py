@@ -37,6 +37,59 @@ def api(path):
     return subprocess.check_output(['gh', 'api', path], stderr=subprocess.DEVNULL)
 
 
+def selected_commit(head, deployment, candidate):
+    if deployment != 'test':
+        if candidate:
+            raise SystemExit('candidate_sha is only valid for a test deployment')
+        return head
+    if (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or not re.fullmatch('[0-9a-f]{40}', candidate)):
+        raise SystemExit('Run test from main with the full reviewed candidate SHA.')
+    # Only a commit on this repository's own branches may reach the shared host.
+    # Never execute branch-supplied deployment tools with operator credentials.
+    if not git('for-each-ref', '--contains', candidate, '--format=%(refname)', 'refs/remotes/origin/').strip():
+        raise SystemExit('The candidate is not on a branch of this repository.')
+    if git('merge-base', head, candidate).decode().strip() != head:
+        raise SystemExit('Update the candidate with the current main before testing.')
+    if git('diff', '--name-only', head, candidate, '--', '.github/workflows', 'scripts/ci_evidence.py',
+           'deploy/tencent/*.py', 'deploy/tencent/*.sh', 'compose.platform*.yaml',
+           'Dockerfile', '.dockerignore', '.gitattributes'):
+        raise SystemExit('Changes to trusted deployment inputs require the normal reviewed main release.')
+    return candidate
+
+
+def test_source(run):
+    # For a manual test the Actions head is the trusted dispatcher, not the app revision.
+    if run.get('event') == 'workflow_dispatch' and run.get('head_branch') == 'main':
+        match = re.fullmatch('Test backend ([0-9a-f]{40})', run.get('display_title', ''))
+        if match:
+            return match[1]
+    return ''
+
+
+def tested_build(repo, commit, current_run):
+    # A previous candidate is identified independently of runner cache and test receipt TTL.
+    # The server must still match the active selection, receipt, labels and all six digests.
+    endpoint = f'repos/{repo}/actions/workflows/backend.yml/runs?branch=main&event=workflow_dispatch&per_page=100'
+    page = 1
+    while True:
+        runs = json.loads(api(f'{endpoint}&page={page}'))['workflow_runs']
+        for run in runs:
+            if (test_source(run) != commit or str(run['id']) == current_run
+                    or run.get('status') != 'completed'
+                    or (run.get('head_repository') or {}).get('full_name', '').lower() != repo.lower()):
+                continue
+            jobs = json.loads(api(f'repos/{repo}/actions/runs/{run["id"]}/jobs?per_page=100'))['jobs']
+            passed = {job['name'] for job in jobs if job.get('conclusion') == 'success'
+                      and job.get('head_sha') == run['head_sha']}
+            if {'verify', *(f'container ({role})' for role in SERVICES)} <= passed:
+                return str(run['id'])
+        if len(runs) < 100:
+            return ''
+        page += 1
+
+
 def receipt(repo, run):
     artifacts = json.loads(api(f'repos/{repo}/actions/runs/{run["id"]}/artifacts?per_page=100'))['artifacts']
     for artifact in sorted(artifacts, key=lambda a: a['id'], reverse=True):
@@ -56,7 +109,7 @@ def select_evidence(repo, commit, image, runs, current_run):
     result = {scope: '' for scope in (*keys, 'images')}
     blocked = set()
     for run in runs:
-        source = run.get('head_sha', '')
+        source = test_source(run) or run.get('head_sha', '')
         if (str(run['id']) == str(current_run) or not re.fullmatch('[a-f0-9]{40}', source)
                 or run.get('status') != 'completed' or (run.get('head_repository') or {}).get('full_name', '').lower() != repo.lower()
                 or run.get('event') not in ('push', 'pull_request', 'workflow_dispatch')):
@@ -67,7 +120,7 @@ def select_evidence(repo, commit, image, runs, current_run):
             expected = fingerprints(source, image)
             matching = [scope for scope in keys if scope not in blocked and not result[scope] and keys[scope] == expected[scope]]
             scopes = matching
-            trusted_main = run.get('head_branch') == 'main' and run['event'] != 'pull_request'
+            trusted_main = run.get('head_branch') == 'main' and run['event'] != 'pull_request' and not test_source(run)
             if keys['full'] != expected['full'] and not trusted_main:
                 scopes = []
             if not scopes and (result['images'] or source != commit) and not (
@@ -118,6 +171,8 @@ def main():
                                                'reused_from': {scope: os.getenv('CI_REUSED_' + scope.upper(), '') for scope in ('full', 'swift')},
                                                'keys': fingerprints(commit, planned)}, sort_keys=True) + '\n')
         return
+    deployment = os.getenv('DEPLOYMENT', '')
+    commit = selected_commit(commit, deployment, os.getenv('CANDIDATE_SHA', ''))
     base = os.getenv('PR_BASE_SHA')
     if base and (not re.fullmatch('[a-f0-9]{40}', base) or subprocess.run(
             ['git', 'merge-base', '--is-ancestor', base, commit], capture_output=True).returncode):
@@ -133,7 +188,14 @@ def main():
         result = select_evidence(repo, commit, image, runs, os.environ['GITHUB_RUN_ID'])
     except (subprocess.CalledProcessError, KeyError, OSError, ValueError):
         print('Prior verification could not be authenticated; running the checks.')
+    reuse_test = False
+    if os.getenv('GITHUB_REF') == 'refs/heads/main' and os.getenv('GITHUB_EVENT_NAME') in ('push', 'workflow_dispatch'):
+        prior = tested_build(os.environ['GITHUB_REPOSITORY'], commit, os.environ['GITHUB_RUN_ID'])
+        if prior:
+            result['images'] = prior
+            reuse_test = deployment != 'test'
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        output.write(f'source={commit}\nreuse_test={str(reuse_test).lower()}\n')
         output.write(f'runner={image}\n')
         for key, value in result.items():
             output.write(f'{key}={value}\n')

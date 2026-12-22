@@ -59,6 +59,11 @@ class ReleaseRecoveryTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(OperationError):
                 public_targets(dict(self.runtime.config, JOURNAL_API_DOMAIN=value))
 
+    def test_ci_cannot_bypass_an_absent_test_registration(self):
+        with self.assertRaisesRegex(OperationError, 'registered platform test'):
+            deploy(self.runtime, 'new', 'registry/app', 'public', self.bundle, 1, source_run='123')
+        self.assert_old_runtime()
+
     def run_deploy(self):
         with patch("release.require_disk_space"):
             return deploy(self.runtime, "new", "registry/app", "internal", self.bundle, 1)

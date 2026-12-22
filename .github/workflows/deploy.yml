@@ -3,6 +3,12 @@ name: Backend Deployment Runtime
 on:
   workflow_call:
     inputs:
+      source:
+        type: string
+        default: ''
+      reuse_test:
+        type: boolean
+        default: false
       acceptance:
         required: true
         type: string
@@ -29,27 +35,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: production
+    env:
+      SOURCE_SHA: ${{ inputs.source || github.sha }}
+      DEPLOYMENT_MODE: ${{ inputs.acceptance }}
+      SOURCE_RUN: ${{ inputs.source_run }}
     concurrency:
       group: backend-production
       cancel-in-progress: false
     steps:
       - name: Validate release selection
         env:
-          ACCEPTANCE: ${{ inputs.acceptance }}
           STRATEGY: ${{ inputs.strategy }}
-          SOURCE_RUN: ${{ inputs.source_run }}
           CONFIRMATION: ${{ inputs.confirmation }}
+          REUSE_TEST: ${{ inputs.reuse_test }}
         run: |
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          [[ "$ACCEPTANCE" == internal || "$ACCEPTANCE" == public ]]
+          case "$DEPLOYMENT_MODE" in
+            test) [[ "$STRATEGY" == blue-green && "$REUSE_TEST" == false ]] ;;
+            internal|public) test "$SOURCE_SHA" = "$GITHUB_SHA" ;;
+            *) exit 2 ;;
+          esac
           case "$STRATEGY" in
             blue-green) test -z "$CONFIRMATION" ;;
             disruptive) test "$CONFIRMATION" = "interrupt:$GITHUB_SHA" ;;
             *) exit 2 ;;
           esac
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: ${{ inputs.acceptance == 'test' && '0' || '1' }}
+          persist-credentials: false
       - name: Materialize protected deployment inputs
+        if: inputs.acceptance != 'test'
         env:
           PRODUCTION_ENV_FILE: ${{ secrets.PRODUCTION_ENV_FILE }}
           HEALTH_SUBSCRIPTION_KEY: ${{ secrets.HEALTH_APP_STORE_PRIVATE_KEY }}
@@ -77,6 +95,8 @@ jobs:
           python3 deploy/tencent/read_aloud_credentials.py materialize --output "$RUNNER_TEMP/journal-tts-api-key.txt"
       - name: Configure SSH
         env:
+          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
+          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
           SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
         run: |
@@ -84,10 +104,9 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/tellyouwhat-production
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/tellyouwhat-production
+          printf 'DEPLOY_HOST=%s\nDEPLOY_USER=%s\n' "$DEPLOY_HOST" "$DEPLOY_USER" >> "$GITHUB_ENV"
       - name: Upload deployment files
-        env:
-          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
-          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
+        id: upload
         run: |
           set -euo pipefail
           test -n "$DEPLOY_HOST"
@@ -95,22 +114,28 @@ jobs:
           umask 077
           bundle=$(mktemp -d "$RUNNER_TEMP/tellyouwhat-release.XXXXXX")
           trap 'rm -rf -- "$bundle"' EXIT
-          mkdir -p "$bundle/secrets" "$bundle/deploy/single-server" "$bundle/deploy/tencent"
-          git archive "$GITHUB_SHA" > "$bundle/source.tar"
-          cp compose.production.yaml compose.ark-management.yaml compose.journal-recording.yaml "$bundle/"
-          cp deploy/single-server/Caddyfile deploy/single-server/Caddyfile.external "$bundle/deploy/single-server/"
+          mkdir -p "$bundle/deploy/tencent"
+          git archive "$SOURCE_SHA" > "$bundle/source.tar"
           cp deploy/tencent/{deploy-production.sh,readiness.sh,install-operations.sh} "$bundle/deploy/tencent/"
           for script in deploy/tencent/*.py; do
             if [[ "$script" != *_test.py ]]; then cp "$script" "$bundle/deploy/tencent/"; fi
           done
-          cp "$RUNNER_TEMP/.env.production" "$bundle/"
-          cp "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8 "$bundle/secrets/"
-          for name in ark-management.json journal-tts-api-key.txt; do
-            if test -f "$RUNNER_TEMP/$name"; then cp "$RUNNER_TEMP/$name" "$bundle/"; fi
-          done
-          remote_stage="/opt/tellyouwhat/backend/.incoming-${GITHUB_SHA}"
+          if [[ "$DEPLOYMENT_MODE" == test ]]; then
+            printf '%s\n' "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > "$bundle/.test-owner"
+          else
+            mkdir -p "$bundle/secrets" "$bundle/deploy/single-server"
+            cp compose.production.yaml compose.ark-management.yaml compose.journal-recording.yaml "$bundle/"
+            cp deploy/single-server/Caddyfile deploy/single-server/Caddyfile.external "$bundle/deploy/single-server/"
+            cp "$RUNNER_TEMP/.env.production" "$bundle/"
+            cp "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8 "$bundle/secrets/"
+            for name in ark-management.json journal-tts-api-key.txt; do
+              if test -f "$RUNNER_TEMP/$name"; then cp "$RUNNER_TEMP/$name" "$bundle/"; fi
+            done
+          fi
+          remote_stage="/opt/tellyouwhat/backend/.incoming-$SOURCE_SHA"
           tar -C "$bundle" -czf - . | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "set -eu; umask 077; test ! -L '$remote_stage'; if test -d '$remote_stage'; then mv -T '$remote_stage' '$remote_stage-retired-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT'; fi; mkdir '$remote_stage'; tar --no-same-owner --no-same-permissions -xzf - -C '$remote_stage'"
+          if [[ "$DEPLOYMENT_MODE" == test ]]; then exit 0; fi
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$remote_stage" <<'REMOTE'
           set -euo pipefail
           stage="$1"
@@ -124,26 +149,39 @@ jobs:
           sudo -n chmod 2750 "$backend_dir/secrets"
           REMOTE
       - name: Promote verified CI images to platform test
+        if: "!inputs.reuse_test"
         env:
-          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
-          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_RUN: ${{ inputs.source_run }}
         run: |
           set -euo pipefail
-          remote_stage="/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA"
+          remote_stage="/opt/tellyouwhat/backend/.incoming-$SOURCE_SHA"
           printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "set -eu; umask 077; export DOCKER_CONFIG=\$(mktemp -d); trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT; docker login ghcr.io -u '${{ github.actor }}' --password-stdin; python3 -B '$remote_stage/deploy/tencent/promote.py' --source '$GITHUB_SHA' --source-run '$SOURCE_RUN'"
+            "set -eu; umask 077; export DOCKER_CONFIG=\$(mktemp -d); trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT; docker login ghcr.io -u '${{ github.actor }}' --password-stdin; python3 -B '$remote_stage/deploy/tencent/promote.py' --source '$SOURCE_SHA' --source-run '$SOURCE_RUN'"
       - name: Verify test HTTPS and business routes before production
         run: python3 -B deploy/tencent/smoke.py test
+      - name: Confirm or reuse the exact tested release
+        env:
+          ACTION: ${{ inputs.reuse_test && 'reuse' || 'confirm' }}
+        run: |
+          set -euo pipefail
+          remote_stage="/opt/tellyouwhat/backend/.incoming-$SOURCE_SHA"
+          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" python3 -B "$remote_stage/deploy/tencent/promote.py" --source "$SOURCE_SHA" --source-run "$SOURCE_RUN" --action "$ACTION"
+          printf 'Verified TEST %s. Image source run %s. Mode %s.\n' "$SOURCE_SHA" "$SOURCE_RUN" "$DEPLOYMENT_MODE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this test upload
+        if: always() && inputs.acceptance == 'test' && steps.upload.outcome == 'success'
+        run: |
+          ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$SOURCE_SHA" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" <<'REMOTE'
+          set -euo pipefail
+          stage="/opt/tellyouwhat/backend/.incoming-$1"
+          [[ "$1" =~ ^[a-f0-9]{40}$ && -d "$stage" && ! -L "$stage" && ! -L "$stage/.test-owner" ]]
+          test "$(cat "$stage/.test-owner")" = "$2"
+          rm -rf -- "$stage"
+          REMOTE
       - name: Deploy and verify internal services
         id: production
+        if: inputs.acceptance != 'test'
         env:
-          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
-          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
-          DEPLOYMENT_MODE: ${{ inputs.acceptance }}
           RELEASE_STRATEGY: ${{ inputs.strategy }}
-          SOURCE_RUN: ${{ inputs.source_run }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           remote_stage="/opt/tellyouwhat/backend/.incoming-$GITHUB_SHA"
@@ -171,19 +209,14 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           printf 'Internal services verified for %s. Requested stage: %s.\n' "$GITHUB_SHA" "$DEPLOYMENT_MODE" >> "$GITHUB_STEP_SUMMARY"
       - name: Reconcile managed timers only on drift
-        env:
-          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
-          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
+        if: steps.production.outcome == 'success'
         run: |
           ssh -i ~/.ssh/tellyouwhat-production -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" bash /opt/tellyouwhat/backend/deploy/tencent/install-operations.sh
       - name: Verify production HTTPS and business routes
         if: always() && steps.production.outcome == 'success' && inputs.acceptance == 'public'
         run: python3 -B deploy/tencent/smoke.py production
       - name: Remove disposable credential inputs
-        if: always()
-        env:
-          DEPLOY_HOST: ${{ vars.PRODUCTION_HOST }}
-          DEPLOY_USER: ${{ vars.PRODUCTION_USER }}
+        if: always() && inputs.acceptance != 'test'
         run: |
           rm -f "$RUNNER_TEMP/journal-tts-api-key.txt" "$RUNNER_TEMP/ark-management.json" "$RUNNER_TEMP/.env.production" "$RUNNER_TEMP"/tellyouwhat-secrets/*.p8
           if [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] && test -n "$DEPLOY_HOST" && test -n "$DEPLOY_USER" && test -f ~/.ssh/tellyouwhat-production; then

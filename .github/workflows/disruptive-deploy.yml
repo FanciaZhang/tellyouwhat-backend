@@ -51,6 +51,7 @@ jobs:
     with:
       acceptance: ${{ inputs.acceptance }}
       strategy: disruptive
+      reuse_test: true
       source_run: ${{ inputs.source_run }}
       confirmation: ${{ inputs.confirmation }}
     secrets: inherit

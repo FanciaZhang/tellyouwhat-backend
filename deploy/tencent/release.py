@@ -179,6 +179,8 @@ def require_automation_compatibility(current, target):
 def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-green", source_run="", confirmation=""):
     from operations_guard import verify as verify_operations
     verified = verify_operations(runtime, Path(bundle).resolve() if bundle else runtime.root)
+    if source_run and not verified.get("source"):
+        raise OperationError("CI production release requires a registered platform test selection")
     if verified.get("source"):
         from promote import verify_promotion
         if verified["source"] != tag:

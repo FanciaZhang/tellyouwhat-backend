@@ -48,6 +48,16 @@ class ManualEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.run, self.jobs, self.repo, self.sha, confirmation)
 
+    def test_task_images_require_the_exact_successful_main_dispatch(self):
+        self.run.update(event='workflow_dispatch', head_sha='a' * 40, conclusion='success',
+                        display_title='Test backend ' + self.sha)
+        for job in self.jobs:
+            job['head_sha'] = self.run['head_sha']
+        self.check()
+        for changes in [{'head_branch': 'task'}, {'conclusion': 'failure'}, {'display_title': 'Test backend ' + 'c'*40}]:
+            with patch.dict(self.run, changes), self.assertRaises(ValueError):
+                self.check()
+
 
 class CapacityTests(unittest.TestCase):
     def test_memory_headroom_is_required_without_counting_swap(self):

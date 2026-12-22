@@ -294,7 +294,9 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
 
 def read_state(runtime):
     state = {}
-    for name in ("blue-green", "release"):
+    # The verified test candidate also needs its non-running production tools
+    # (notably adminctl) until another candidate replaces its receipt.
+    for name in ("blue-green", "release", "verified-test"):
         path = runtime.state / (name + ".json")
         if path.exists():
             state[name] = json.loads(path.read_text())

@@ -7,7 +7,7 @@ import unittest
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
-from ops_artifacts import GRACE_SECONDS, development_deploy, plan_cleanup, register, inspect_host, cleanup
+from ops_artifacts import GRACE_SECONDS, development_deploy, plan_cleanup, register, inspect_host, cleanup, read_state
 from ops_common import OperationError
 
 
@@ -44,6 +44,18 @@ class ArtifactRetentionTests(unittest.TestCase):
         plan = plan_cleanup(self.root, self.state, containers, images, now=self.now)
         self.assertEqual([p["path"] for p in plan["files"]], [str(old)])
         self.assertEqual([i["id"] for i in plan["images"]], ["sha256:obsolete"])
+
+    def test_tested_adminctl_survives_maintenance_until_superseded(self):
+        runtime = Mock(state=self.root / '.operations')
+        runtime.state.mkdir()
+        (runtime.state / 'blue-green.json').write_text(json.dumps(self.state))
+        tag = 'ghcr.io/fanciazhang/tellyouwhat-ai-adminctl'
+        tested = self.image('tested', [tag + ':candidate'], digest=tag + '@sha256:tested')
+        receipt = runtime.state / 'verified-test.json'
+        for digest, removals in [('tested', []), ('replacement', ['sha256:tested'])]:
+            receipt.write_text(json.dumps({'images': {'adminctl': tag + '@sha256:' + digest}}))
+            plan = plan_cleanup(self.root, read_state(runtime), [], [tested], now=self.now)
+            self.assertEqual([item['id'] for item in plan['images']], removals)
 
     def test_only_expired_unreferenced_production_containers_are_retired(self):
         images = [self.image(name, digest='registry@sha256:' + name) for name in ('current', 'previous', 'obsolete', 'recent', 'unknown')]

@@ -6,11 +6,62 @@ from unittest.mock import Mock, patch
 
 import promote
 import smoke
-from ops_common import OperationError, install_operations
+from ops_common import OperationError, install_operations, atomic_json
 from ops_artifacts import image_owner
 
 
 class PromotionTests(unittest.TestCase):
+    def test_only_verified_running_candidate_can_be_reused_without_redeploying_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tag, run = 'a' * 40, '832'
+            stage = root / ('.incoming-' + tag)
+            runtime = Mock(root=root, state=root / '.operations')
+            folder = root / 'selected'
+            files = {'source.tar': 'b'*64, 'runtime.env': 'c'*64}
+            selection = {'source': tag, 'files': files, 'apps': ['health','journal'], 'release': str(folder)}
+            images = {role: ('digest-' + role, 'id-' + role) for role in promote.ROLES}
+            receipt = {'source': tag, 'files': files, 'run': run,
+                       'images': {role: pair[0] for role, pair in images.items()}}
+            atomic_json(runtime.state / 'platform-test.json', selection)
+            atomic_json(runtime.state / 'artifact-owners/platform-test.json',
+                        {'current': {'source': tag, 'paths': [str(folder)]}})
+            atomic_json(stage / 'promotion.json', receipt)
+            with self.assertRaises(OperationError):
+                promote.verify_promotion(runtime, stage, tag, promote.REGISTRY, run)
+
+            def image(_runtime, role, sha, archive, source_run, *, pull):
+                self.assertFalse(pull)
+                self.assertEqual((sha, archive, source_run), (tag, files['source.tar'], run))
+                return images[role]
+
+            def inspect(_, command):
+                self.assertEqual(command[:2], ['docker', 'inspect'])
+                return ('id-' + command[-1].split('-')[-2]).encode()
+
+            runtime.execute.side_effect = inspect
+            with patch.object(promote, 'image', side_effect=image), patch.object(
+                    promote.test, 'selection', return_value=(folder, selection, [])), patch.object(
+                    promote.test.admin, 'selected', return_value=True), patch.object(
+                    promote.test, 'ready'), patch.object(promote.test, 'verify_running'):
+                promote.transfer_receipt(runtime, stage, tag, run, confirm=True)
+                (stage / 'promotion.json').unlink()
+                promote.transfer_receipt(runtime, stage, tag, run, confirm=False)
+                self.assertEqual(promote.verify_promotion(runtime, stage, tag, promote.REGISTRY, run), receipt['images'])
+                for changes in ({'source': 'd'*40}, {'files': {**files, 'runtime.env': 'e'*64}}):
+                    atomic_json(runtime.state / 'platform-test.json', {**selection, **changes})
+                    with self.assertRaises(OperationError):
+                        promote.transfer_receipt(runtime, stage, tag, run, confirm=False)
+                atomic_json(runtime.state / 'platform-test.json', selection)
+                with self.assertRaises(OperationError):
+                    promote.transfer_receipt(runtime, stage, tag, '833', confirm=False)
+                with patch.dict(images, adminctl=('replaced', 'id-adminctl')), self.assertRaises(OperationError):
+                    promote.transfer_receipt(runtime, stage, tag, run, confirm=False)
+                runtime.execute.side_effect = None
+                runtime.execute.return_value = b'other-image'
+                with self.assertRaisesRegex(OperationError, 'container image mismatch'):
+                    promote.verify_promotion(runtime, stage, tag, promote.REGISTRY, run)
+
     def test_image_selection_requires_run_revision_archive_and_digest(self):
         runtime = Mock()
         ref = promote.REGISTRY + '-gateway@sha256:' + 'a' * 64

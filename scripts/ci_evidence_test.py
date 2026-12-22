@@ -9,10 +9,64 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import ci_evidence
 from ci_evidence import fingerprints, receipt, select_evidence, SERVICES, main
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_reviewed_branch_commit_selected_without_moving_main_or_using_branch_deploy_code(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch',
+                                                              GITHUB_REF='refs/heads/main'):
+            def git(*args):
+                return subprocess.check_output(['git', '-C', tmp, '-c', 'user.name=test', '-c',
+                                                'user.email=test@example.invalid', *args])
+            git('init', '-q', '-b', 'main')
+            git('commit', '--allow-empty', '-qm', 'base')
+            base = git('rev-parse', 'HEAD').decode().strip()
+            git('switch', '-qc', 'task')
+            git('commit', '--allow-empty', '-qm', 'change')
+            revision = git('rev-parse', 'HEAD').decode().strip()
+            with patch('ci_evidence.git', side_effect=git):
+                with self.assertRaises(SystemExit):
+                    ci_evidence.selected_commit(base, 'test', revision)
+                git('update-ref', 'refs/remotes/origin/task', revision)
+                self.assertEqual(ci_evidence.selected_commit(base, 'test', revision), revision)
+                self.assertEqual(git('rev-parse', 'main').decode().strip(), base)
+                for mode, sha in [('test', 'task'), ('test', ''), ('public', revision), ('internal', revision)]:
+                    with self.assertRaises(SystemExit):
+                        ci_evidence.selected_commit(base, mode, sha)
+                with patch.dict(os.environ, GITHUB_REF='refs/heads/task'), self.assertRaises(SystemExit):
+                    ci_evidence.selected_commit(base, 'test', revision)
+                path = Path(tmp, 'deploy/tencent/promote.py')
+                path.parent.mkdir(parents=True)
+                path.write_text('unreviewed')
+                git('add', '.')
+                git('commit', '-qm', 'changed privileged inputs')
+                git('update-ref', 'refs/remotes/origin/task', 'HEAD')
+                with self.assertRaises(SystemExit):
+                    ci_evidence.selected_commit(base, 'test', git('rev-parse', 'HEAD').decode().strip())
+
+    def test_promotion_identifies_the_original_build_across_dispatch_and_fast_forward(self):
+        candidate, base, repo = 'a'*40, 'b'*40, 'owner/repo'
+        run = dict(id=17, head_sha=base, event='workflow_dispatch', head_branch='main', status='completed',
+                   display_title='Test backend ' + candidate, head_repository={'full_name':repo})
+        jobs = [{'name':name, 'head_sha':base, 'conclusion':'success'}
+                for name in ['verify', *(f'container ({role})' for role in SERVICES)]]
+        def find(runs, checked):
+            with patch('ci_evidence.api', side_effect=[json.dumps({'workflow_runs':runs}),
+                                                        json.dumps({'jobs': checked})]):
+                return ci_evidence.tested_build(repo, candidate, '19')
+        self.assertEqual(find([run], jobs), '17')
+        self.assertFalse(find([run], jobs[:-1]))
+        for changes in [{'head_branch':'task'}, {'head_repository':{'full_name':'fork/repo'}},
+                        {'event':'pull_request'}, {'display_title':'Test backend ' + base}, {'id':19}]:
+            self.assertFalse(find([{**run, **changes}], jobs))
+        keys = dict(full='full', swift='swift')
+        record = dict(version=1, commit=candidate, image='runner', keys=keys)
+        with patch('ci_evidence.fingerprints', return_value=keys), patch('ci_evidence.subprocess.run'), patch(
+                'ci_evidence.api', return_value=json.dumps({'jobs':jobs})), patch('ci_evidence.receipt',return_value=record):
+            self.assertEqual(select_evidence(repo, candidate, 'runner', [run], 19)['full'], '17')
+
     def test_dirty_verified_workspace_cannot_issue_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'receipt.json'
