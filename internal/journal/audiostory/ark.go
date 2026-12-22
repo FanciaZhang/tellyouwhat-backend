@@ -49,11 +49,11 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 		return Result{}, err
 	}
 	var track recording
-	for i, part := range parts {
+	for _, part := range parts {
 		if err := authorize(); err != nil {
 			return Result{}, err
 		}
-		mp3, subs, err := e.Audio.render(ctx, part, i == len(parts)-1)
+		mp3, subs, err := e.Audio.render(ctx, part)
 		if err != nil {
 			return Result{}, err
 		}
@@ -119,7 +119,7 @@ func (a *SeedAudio) download(ctx context.Context, raw string, limit int64) ([]by
 	return readBounded(resp.Body, limit)
 }
 
-func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3 []byte, subs *subtitles, err error) {
+func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subtitles, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	request := map[string]any{
@@ -129,7 +129,7 @@ func (a *SeedAudio) render(ctx context.Context, t take, last bool) (mp3 []byte, 
 			map[string]string{"type": "text", "text": t.prompt},
 		},
 		"include": []string{"subtitles.jsonl", "subtitles.srt"}, "output_format": "mp3", "audio_config": map[string]int{"sample_rate": 44100},
-		"watermark": last, // audible end rhythm belongs at the end of the complete story
+		"watermark": false, // Seed Audio otherwise appends an audible rhythm when enabled.
 	}
 	payload, err := json.Marshal(request)
 	if err != nil {

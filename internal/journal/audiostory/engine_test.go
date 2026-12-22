@@ -194,6 +194,10 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 				t.Fatal("authorization")
 			}
 			raw, _ := io.ReadAll(r.Body)
+			var request map[string]any
+			if err := json.Unmarshal(raw, &request); err != nil || request["watermark"] != false {
+				t.Fatal("Seed Audio must explicitly disable the audible ending")
+			}
 			if !bytes.Contains(raw, []byte("speaker://zh_male_liufei_uranus_bigtts")) || !bytes.Contains(raw, []byte("subtitles.srt")) || !bytes.Contains(raw, []byte("subtitles.jsonl")) || !bytes.Contains(raw, []byte(AudioModel)) {
 				t.Fatal("wrong model contract")
 			}
@@ -215,6 +219,9 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 	r, err := runStory(context.Background(), engine, sample, allow)
 	if err != nil || r.DurationMS < 21000 || len(r.Cues) != 7 || posts != 1 {
 		t.Fatalf("recording %v", err)
+	}
+	if !bytes.Equal(r.Audio, fakeMP3()) {
+		t.Fatal("single-take recording was altered")
 	}
 	if _, err = audio.download(context.Background(), "https://invalid.example/audio.mp3", 300); !errors.Is(err, ErrIncomplete) {
 		t.Fatal("unexpected download host")
