@@ -61,6 +61,7 @@ type AppConfig struct {
 
 	JournalRecording       *JournalRecordingConfig
 	JournalImage           *JournalImageConfig
+	JournalAudioStory      *JournalAudioStoryConfig
 	Registry               appregistry.App
 	AttestationEnvironment attestation.Environment
 	AllowedBuilds          map[string]struct{}
@@ -75,6 +76,11 @@ type AppConfig struct {
 	AppStore               AppStoreConfig
 	ManagedAIProductIDs    []string
 	Product                ProductConfig
+}
+
+type JournalAudioStoryConfig struct {
+	APIKey         string
+	NanosPerSecond int64
 }
 
 type JournalImageConfig struct {
@@ -279,6 +285,14 @@ func loadPlatformApp(prefix string, defaults appDefaults, environment, commonTea
 		}
 	}
 	if defaults.ID == appregistry.Journal {
+		audioKey := prefixedValue(prefix, "AUDIO_STORY_API_KEY", "")
+		audioRate, rateErr := prefixedInt64Optional(prefix, "AUDIO_STORY_NANOS_PER_SECOND")
+		if rateErr != nil || audioRate < 0 || audioRate > costcontrol.NanosPerCNY || (audioKey == "") != (audioRate == 0) {
+			return AppConfig{}, errors.New("invalid Journal audio story provider configuration")
+		}
+		if audioKey != "" {
+			config.JournalAudioStory = &JournalAudioStoryConfig{APIKey: audioKey, NanosPerSecond: audioRate}
+		}
 		enabled := prefixedValue(prefix, "IMAGE_ENABLED", "false")
 		if enabled != "true" && enabled != "false" {
 			return AppConfig{}, errors.New("JOURNAL_IMAGE_ENABLED must be true or false")
@@ -352,6 +366,9 @@ func (config PlatformConfig) Validate() error {
 	for _, app := range config.Apps {
 		if app.JournalRecording != nil && app.JournalRecording.Enabled && (!app.VoiceEnabled || config.StorageMode != "mysql" || !config.AICost.Valid()) {
 			return errors.New("Journal recordings require voice configuration, persistent storage and project cost controls")
+		}
+		if app.JournalAudioStory != nil && (config.StorageMode != "mysql" || !config.AICost.Valid()) {
+			return errors.New("Journal audio stories require persistent storage and project cost controls")
 		}
 		if app.JournalImage != nil && (config.StorageMode != "mysql" || !config.AICost.Valid()) {
 			return errors.New("Journal images require persistent storage and project cost controls")

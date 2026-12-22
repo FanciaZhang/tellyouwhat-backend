@@ -5,9 +5,10 @@ import OpenAPIRuntime
 /// Namespace marker for the generated Journal managed-AI API client.
 public enum JournalAPIContract {}
 
-/// Large JSON bodies require an image or published voice-catalog operation and
+/// Large JSON bodies require a specific operation and
 /// its exact route, never merely a caller-supplied operation name.
 public enum JournalAPIBodyLimits {
+    public static let audioStoryJSON = 43 * 1024 * 1024
     public static let imageJSON = 34_000_000
     public static let ordinaryResponse = 1_048_576
     public static let voiceCatalog = 32 * 1024 * 1024
@@ -37,6 +38,8 @@ public enum JournalAPIBodyLimits {
     }
 
     public static func request(method: String, path: String, operationID: String, fallback: Int) -> Int {
+        if method == "POST" && path == "/v1/journal/audio-stories"
+            && operationID == Operations.CreateJournalAudioStory.id { return 2 * 1024 * 1024 }
         if method == "POST" && path == "/v1/journal/voice/organizations"
             && operationID == Operations.CreateJournalVoiceOrganization.id { return 3 * 1024 * 1024 }
         return method == "POST" && path == "/v1/journal/illustrations"
@@ -58,6 +61,12 @@ public enum JournalAPIBodyLimits {
            parts.count == 6, parts[0].isEmpty, parts[1] == "v1", parts[2] == "journal", parts[3] == "voice",
            parts[4] == "organizations", let id = UUID(uuidString: String(parts[5])), id.uuidString.lowercased() == parts[5] {
             return voiceOrganization
+        }
+        if status == 200, method == "GET", operationID == Operations.GetJournalAudioStoryResult.id,
+           parts.count == 6, parts[0].isEmpty, parts[1] == "v1", parts[2] == "journal",
+           parts[3] == "audio-stories", parts[5] == "result",
+           let id = UUID(uuidString: String(parts[4])), id.uuidString.lowercased() == parts[4] {
+            return audioStoryJSON
         }
         guard status == 200, method == "GET", operationID == Operations.GetJournalIllustrationResult.id,
               parts.count == 6, parts[0].isEmpty, parts[1] == "v1", parts[2] == "journal",

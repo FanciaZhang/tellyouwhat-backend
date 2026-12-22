@@ -54,7 +54,7 @@ func TestIllustrationProviderFailureReportsUnavailableWithoutRedispatch(t *testi
 			}
 			runtime.authorize = func(context.Context, string) bool { return true }
 			id := uuid.NewString()
-			_, err = runtime.create("owner", illustration.Confirmation{RequestID: id, VersionID: id, Brief: illustration.Brief{Title: "Synthetic tree", Details: []illustration.Detail{{Kind: "other", Text: "Synthetic tree"}}}, ConsentRevision: "2026-11-03"}, nil)
+			_, err = runtime.create("owner", illustration.Confirmation{RequestID: id, VersionID: id, Brief: illustration.Brief{Title: "Synthetic tree", Details: []illustration.Detail{{Kind: "other", Text: "Synthetic tree"}}}, ConsentRevision: "2026-12-22.2"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,11 +114,11 @@ func TestIllustrationHTTPConsentDurabilityIsolationAndExpiry(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	body := `{"requestID":"` + requestID + `","versionID":"` + requestID + `","brief":{"title":"Synthetic dog by the river","details":[{"kind":"other","text":"Synthetic dog by the river"}]},"consentRevision":"2026-11-03"}`
+	body := `{"requestID":"` + requestID + `","versionID":"` + requestID + `","brief":{"title":"Synthetic dog by the river","details":[{"kind":"other","text":"Synthetic dog by the river"}]},"consentRevision":"2026-12-22.2"}`
 	if w := request("POST", illustrationPrefix, body); w.Code != 403 {
 		t.Fatalf("missing consent: %d %s", w.Code, w.Body)
 	}
-	grant := `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-11-03","granted":true},{"scope":"journal_illustration","documentVersion":"2026-11-03","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-11-03","granted":true}]}`
+	grant := `{"consents":[{"scope":"managed_subscription","documentVersion":"2026-12-22.2","granted":true},{"scope":"journal_illustration","documentVersion":"2026-12-22.2","granted":true},{"scope":"journal_read_aloud","documentVersion":"2026-12-22.2","granted":true}]}`
 	if w := request("POST", "/v1/privacy/consents", grant); w.Code != 200 {
 		t.Fatalf("grant: %d %s", w.Code, w.Body)
 	}
@@ -268,7 +268,7 @@ func TestIllustrationRunningRestartAndCancellationFence(t *testing.T) {
 	runtime.authorize = func(context.Context, string) bool { return true }
 	owner := uuid.NewString()
 	id := uuid.NewString()
-	c := illustration.Confirmation{RequestID: id, VersionID: id, Brief: illustration.Brief{Title: "Synthetic tree", Details: []illustration.Detail{{Kind: "other", Text: "Synthetic tree"}}}, ConsentRevision: "2026-11-03"}
+	c := illustration.Confirmation{RequestID: id, VersionID: id, Brief: illustration.Brief{Title: "Synthetic tree", Details: []illustration.Detail{{Kind: "other", Text: "Synthetic tree"}}}, ConsentRevision: "2026-12-22.2"}
 	_, err = runtime.create(owner, c, nil)
 	if err != nil {
 		t.Fatal(err)

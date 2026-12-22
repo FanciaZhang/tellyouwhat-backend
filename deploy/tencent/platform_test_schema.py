@@ -9,7 +9,8 @@ import tarfile
 from ops_common import OperationError
 
 # Exact reviewed changes preserve existing data and the previous API. Do not infer safety from SQL keywords.
-ADDITIONS = {'migrations/0087_journal_metadata_jobs.sql': 'bc7fe4f612a555ecafd54e2e4f5aa6337e8591e4d38ca1bfb7760726c87f8495',
+ADDITIONS = {'migrations/0088_journal_audio_stories.sql': '230592ecc0a5d8f6ae36962bb973f5142e257e5cdc2d2b8202f4e2882f3f4da0',
+             'migrations/0087_journal_metadata_jobs.sql': 'bc7fe4f612a555ecafd54e2e4f5aa6337e8591e4d38ca1bfb7760726c87f8495',
              'migrations/0085_prompt_voice_debug_samples.sql': '5792d54a5ce8ef99890028cbfea44a8077dc5201957b66989972b766404d88c2',
              'migrations/0086_prompt_recording_inputs.sql': 'bcc6040a222f62c25cc5b25910d13ebc419ae78704390f79c359d54243694f30',
              'migrations/0084_journal_voice_organization_jobs.sql': '26fed8215a2ed95c813ed6f5f7a48641d8ca245ec836be13949ea7faa33a4e25',

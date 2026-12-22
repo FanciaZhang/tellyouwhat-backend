@@ -165,7 +165,7 @@ func Allowed(method, uri string) bool {
 	switch u.Path {
 	case "/v1/ai/quota":
 		return method == "GET" && u.RawQuery == ""
-	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/rating-items":
+	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/audio-stories", "/v1/journal/rating-items":
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/privacy/consents":
 		return method == "POST" && u.RawQuery == ""
@@ -173,6 +173,11 @@ func Allowed(method, uri string) bool {
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/journal/read-aloud/allowance":
 		return method == "GET" && (u.RawQuery == "" || u.RawQuery == "purpose=journal" || u.RawQuery == "purpose=preview")
+	}
+	if suffix, ok := strings.CutPrefix(u.Path, "/v1/journal/audio-stories/"); ok {
+		task, download := strings.CutSuffix(suffix, "/result")
+		id, err := uuid.Parse(task)
+		return err == nil && id.String() == task && u.RawQuery == "" && (method == "GET" || !download && method == "DELETE")
 	}
 	const metadata = "/v1/journal/metadata-jobs/"
 	if suffix, ok := strings.CutPrefix(u.Path, metadata); ok {
@@ -224,7 +229,7 @@ func (s *Service) Authenticate(ctx context.Context, proof attestation.RequestPro
 	if err != nil {
 		return attestation.Principal{}, err
 	}
-	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" || proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/rating-items" || proof.Path == "/v1/journal/metadata-jobs" || strings.HasPrefix(proof.Path, "/v1/journal/metadata-jobs/")) {
+	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" || proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/rating-items" || proof.Path == "/v1/journal/audio-stories" || strings.HasPrefix(proof.Path, "/v1/journal/audio-stories/") || proof.Path == "/v1/journal/metadata-jobs" || strings.HasPrefix(proof.Path, "/v1/journal/metadata-jobs/")) {
 		return attestation.Principal{}, attestation.ErrAuthentication
 	}
 	pk, _ := base64.StdEncoding.DecodeString(c.PublicKey)

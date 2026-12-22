@@ -47,6 +47,23 @@ func (server *Server) newHTTPRouter() *gin.Engine {
 	router.Use(operationIDMiddleware(server.operationIDs()))
 	if server.app.ID == appregistry.Journal {
 		// Bound large reference/result allocations before reading an image request body.
+		audioResults := make(chan struct{}, 1)
+		router.Use(func(ctx *gin.Context) {
+			path := ctx.Request.URL.Path
+			if ctx.Request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/journal/audio-stories/") && strings.HasSuffix(path, "/result") {
+				ctx.Header("Cache-Control", "no-store")
+				select {
+				case audioResults <- struct{}{}:
+					defer func() { <-audioResults }()
+				default:
+					ctx.Header("Retry-After", "2")
+					writeTransportError(ctx, 429, "audio_busy", "audio service is busy")
+					ctx.Abort()
+					return
+				}
+			}
+			ctx.Next()
+		})
 		imageRequests := make(chan struct{}, 1)
 		router.Use(func(ctx *gin.Context) {
 			path := ctx.Request.URL.Path
@@ -210,6 +227,8 @@ func requestBodyLimit(method, path string) int64 {
 	switch method + " " + path {
 	case "POST /v1/journal/voice/organizations":
 		return 3 << 20
+	case "POST /v1/journal/audio-stories":
+		return 2 << 20
 	case "POST /v1/journal/illustrations":
 		return 34_000_000
 	case "POST /v1/journal/voice/sessions":

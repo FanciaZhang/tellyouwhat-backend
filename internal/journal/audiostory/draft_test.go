@@ -1,0 +1,207 @@
+package audiostory
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/tellyouwhat/backend/internal/journal/provider"
+)
+
+func TestIndependentWriterRenderAndPreview(t *testing.T) {
+	script, err := (Engine{Writer: fakeWriter{}}).Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { return nil })
+	if err != nil || script.Script == nil || len(script.Audio) != 0 || len(script.Cues) != 0 || script.Script.Segments[1].Text != "叫的车掉了个头，朝豪车开过去。" {
+		t.Fatal("first stage must only prepare script")
+	}
+	approved := confirm(*script.Script, sample)
+	approved.Script.Segments[0].Direction = "笑着讲\n[Background] \"额外台词\""
+	approved.Script.Segments[0].Ambience = ""
+	approved.Script.VoiceID = Voices()[0].ID
+	calls := 0
+	audio, err := NewSeedAudio("synthetic", 1000, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			calls++
+			body, _ := io.ReadAll(r.Body)
+			if calls == 1 {
+				if !bytes.Contains(body, []byte("笑着讲 [Background]")) || bytes.Contains(body, []byte("我们叫的车从对面")) || !bytes.Contains(body, []byte("speaker://"+Voices()[0].ID)) {
+					t.Fatal("ignored confirmed changes")
+				}
+			} else if !bytes.Contains(body, []byte("下午的阳光落在窗边")) || bytes.Contains(body, []byte("叫的车")) || !bytes.Contains(body, []byte("speaker://"+Voices()[2].ID)) {
+				t.Fatal("preview must use fixed sample")
+			}
+			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"jsonl","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/c"},{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":22000}}`)), nil
+		}
+		switch r.URL.Path {
+		case "/a":
+			return reply(200, fakeMP3()), nil
+		case "/c":
+			return reply(200, []byte("malformed")), nil
+		}
+		if calls == 1 {
+			return reply(200, []byte(sampleSRT)), nil
+		}
+		return reply(200, []byte("00:00:00,900 --> 00:00:04,000\n下午的阳光落在窗边，我翻开了手记。")), nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := Engine{Audio: audio} // No writer: a confirmed performance must never be rewritten.
+	for _, v := range []Input{approved, {Stage: "preview", PreviewVoiceID: Voices()[2].ID}} {
+		track, err := e.Generate(context.Background(), v, func() error { return nil })
+		if err != nil || len(track.Audio) == 0 || track.Script != nil || len(track.Cues) == 0 {
+			t.Fatalf("render stage %v", err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal("unexpected dispatch")
+	}
+}
+
+func TestAudioInputIsDisjointAndBounded(t *testing.T) {
+	v := Voices()
+	m := map[string]bool{}
+	names := map[string]bool{}
+	for _, voice := range v {
+		if m[voice.ID] || names[voice.Name] || !strings.HasPrefix(voice.ID, "zh_") || voice.Name == "" || voice.Category == "" {
+			t.Fatalf("invalid voice %q", voice.Name)
+		}
+		m[voice.ID], names[voice.Name] = true, true
+	}
+	if len(v) < 91 {
+		t.Fatal("catalog truncated")
+	}
+	for _, x := range []Input{
+		{Stage: "script", Phrases: sample, Weights: []int{2}},
+		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: 1, Mood: 3}}},
+		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: len(sample), Mood: 6}}},
+		{Stage: "audio", Phrases: sample},
+		{Stage: "preview", Phrases: sample, PreviewVoiceID: v[0].ID},
+		{Stage: "preview", PreviewVoiceID: "speaker://other"},
+		{Phrases: sample},
+	} {
+		if x.Validate() == nil {
+			t.Fatal("accepted a cross-stage request")
+		}
+	}
+	d, err := draft(sample, simpleScript())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Input){
+		func(x *Input) { x.Script.Segments[0].Anchor = "missing"; x.Script.Segments[0].Sound = "ring" },
+		func(x *Input) { x.Script.Segments[0].AlternateSound = "private suggestion" },
+		func(x *Input) { x.Script.VoiceID = "https://example.org/audio" },
+		func(x *Input) { x.Weights[2] = 0 },
+		func(x *Input) { x.Script.Segments[1].Through = 2 },
+		func(x *Input) { x.Script.Segments[0].Direction = strings.Repeat("音", 181) },
+		func(x *Input) { x.Weights = x.Weights[:3] },
+		func(x *Input) { x.Script.Segments[0].Text = "。" },
+	} {
+		x := confirm(*d, sample)
+		change(&x)
+		if x.Validate() == nil {
+			t.Fatal("accepted invalid script")
+		}
+	}
+	raw := simpleScript()
+	raw.Scenes[0].Lines[1].Anchor = "对面"
+	raw.Scenes[0].Lines[1].Sound = "脚步"
+	sc, err := draft(sample, raw)
+	if err != nil || sc.Segments[1].Sound != "" || sc.Segments[1].Anchor != "" {
+		t.Fatal("stale effect")
+	}
+}
+
+func TestWriterEffectsNeedAnActualAudibleActionButDoNotChangeTheWords(t *testing.T) {
+	for _, tc := range []struct {
+		words, evidence, anchor string
+		want                    bool
+	}{
+		{"手机没响。", "手机没响", "响", false},
+		{"手机没响。", "手机没响", "没响", false},
+		{"手机一直都没有震动。", "手机一直都没有震动", "手机", false},
+		{"没人敲门。", "敲门", "敲", false},
+		{"手机连一声都没有响。", "手机连一声都没有响", "一声", false},
+		{"没有传来敲门声。", "敲门声", "敲门", false},
+		{"手机没响，门铃响了。", "门铃响了", "响", true},
+		{"我没睡着。门被推开了。", "门被推开了", "推开", true},
+		{"我把手机声音调成静音。", "手机声音调成静音", "调", false},
+		{"我差点撞到他。", "差点撞到他", "差点撞到", false},
+		{"我担心会撞上。", "撞上", "撞", false},
+		{"差点撞上了。", "撞上了", "撞", false},
+		{"我把手机调成静音。", "调成静音", "调", false},
+		{"同事转给我一张截图。", "转给我一张截图", "转", false},
+		{"我拨了一下静音键。", "拨了一下静音键", "拨", true},
+		{"手机震了两下。", "手机震了两下", "震", true},
+		{"还好没碰着。门一关，屋里安静了。", "门一关", "关", true},
+		{"我收到了消息，听见门响了。", "听见门响了", "响", true},
+	} {
+		line := provider.AudioLine{Through: 1, Action: tc.evidence, Anchor: tc.anchor, Sound: "近处轻响", AlternateSound: "轻轻一声"}
+		out, err := draft([]string{tc.words}, provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{line}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out.Segments[0]
+		if got.Text != tc.words || (got.Sound != "") != tc.want || (got.Anchor != "") != tc.want || (got.AlternateSound != "") != tc.want {
+			t.Fatalf("incorrect effect for %q", tc.words)
+		}
+	}
+}
+
+func TestQuietGesturesDoNotSupplyEvidenceForAnImpact(t *testing.T) {
+	for _, c := range []struct {
+		words, excerpt, anchor, effect string
+		audible                        bool
+	}{
+		{"小周把她那碗里的一个也夹给了我。", "小周把她那碗里的一个也夹给了我", "夹", "筷子碰碗边一声轻响", false},
+		{"她夹给了我一个荷包蛋。", "夹给了我一个荷包蛋", "夹给", "荷包蛋落进碗里发出轻软的一声碰响", false},
+		{"他把票递给我。", "把票递给我", "递", "票根和桌面轻轻碰了一下", false},
+		{"她点点头。", "点点头", "点", "衣领摩擦的声音", false},
+		{"她微笑着朝我挥手。", "微笑着朝我挥手", "微笑", "响亮的笑声", false},
+		{"她夹菜时筷子碰到碗边，叮了一声。", "夹菜时筷子碰到碗边", "碰", "筷子碰碗边叮一声", true},
+		{"他把票递给我，旁边的门关上了。", "门关上了", "关", "门锁咔哒轻响", true},
+		{"她笑出了声。", "笑出了声", "笑", "一声短笑", true},
+	} {
+		if got := groundedAction(c.words, c.words, c.excerpt, c.anchor, c.effect); got != c.audible {
+			t.Errorf("effect for %q = %v, want %v", c.words, got, c.audible)
+		}
+	}
+}
+
+func TestADeviceInventedByTheWriterIsNotAnActionSource(t *testing.T) {
+	words := "重新确认了一遍回程车票。"
+	if groundedAction(words, words, "确认了一遍回程车票", "确认", "手指轻碰手机屏幕几下") {
+		t.Fatal("the entry says nothing about a device or screen")
+	}
+	if !groundedAction("电话响了。", "电话响了。", "电话响了", "响", "手机铃声轻响") {
+		t.Fatal("an audible device is in the entry")
+	}
+}
+
+func TestCharacterAlignmentPrefersRecordedWordsAndFallsBack(t *testing.T) {
+	part := take{lines: []line{{words: "关。灯。", start: 0, end: 2}}}
+	srt := []byte("1\n00:00:00,400 --> 00:00:02,000\n关灯。")
+	chars := `{"char":"关","start":0.56,"end":0.72}
+{"char":"。","start":0.72,"end":0.72}
+{"char":"灯","start":1.64,"end":1.92}
+`
+	check := func(sub *subtitles, first, second int) {
+		t.Helper()
+		cues, err := align([]int{2, 2}, part, sub, 2100)
+		if err != nil || len(cues) != 2 || cues[0].StartMS != first || cues[1].StartMS != second {
+			t.Fatalf("incorrect alignment %+v %v", cues, err)
+		}
+	}
+	check(&subtitles{jsonl: []byte(chars), srt: srt}, 560, 1640)
+	check(&subtitles{jsonl: []byte(chars)}, 560, 1640)
+	for _, bad := range []string{"", "malformed", strings.Replace(chars, "1.64", "0.2", 1), strings.Replace(chars, "1.92", "8", 1), strings.Replace(chars, `"start":1.64,`, "", 1), strings.Replace(chars, "灯", "门", 1)} {
+		check(&subtitles{jsonl: []byte(bad), srt: srt}, 400, 1200)
+		if _, err := align([]int{2, 2}, part, &subtitles{jsonl: []byte(bad)}, 2100); !errors.Is(err, ErrIncomplete) {
+			t.Fatal("accepted invalid subtitles")
+		}
+	}
+}
