@@ -35,7 +35,7 @@ func weights(phrases []string) []int {
 }
 
 func planned(phrases []string, raw provider.AudioScript) ([]take, error) {
-	s, err := draft(phrases, raw)
+	s, err := draft(Input{Phrases: phrases}, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +71,8 @@ func TestSoundBelongsToOneSpokenLine(t *testing.T) {
 	}
 	prompt := parts[0].prompt
 	if strings.Count(prompt, "[Sound Effect]") != 2 ||
-		!strings.Contains(prompt, "读到 \"推门\" 的同时响起 \"门轴轻响\"，别等句尾。\n旁白（语气 \"\"）台词 \"我推门进去。\"") ||
-		!strings.Contains(prompt, "读到 \"振\" 的同时响起 \"一声低振\"，别等句尾。\n旁白（语气 \"\"）台词 \"手机振了一下。\"") ||
+		!strings.Contains(prompt, `台词 "我推门进去。"  [Sound Effect] 本行读到 "推门" 时入声 "门轴轻响"。`) ||
+		!strings.Contains(prompt, `台词 "手机振了一下。"  [Sound Effect] 本行读到 "振" 时入声 "一声低振"。`) ||
 		strings.Contains(prompt, "00:") || strings.Count(prompt, "[Background]") != 1 {
 		t.Fatal("atmosphere or one-shot was duplicated or displaced")
 	}
@@ -91,7 +91,7 @@ func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
 		{Through: 2, Action: "他笑了", Anchor: "笑", Sound: "侧后方男声低笑", AlternateSound: "短促的笑声"},
 		{Through: 3, Direction: "停半拍，疑惑地挑起尾音"},
 	}}
-	script, err := draft(body, provider.AudioScript{Voice: "小何", Delivery: "自然", Scenes: []provider.AudioScene{scene}})
+	script, err := draft(Input{Phrases: body}, provider.AudioScript{Voice: "小何", Delivery: "自然", Scenes: []provider.AudioScene{scene}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,10 +102,40 @@ func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
 	}
 	prompt := parts[0].prompt
 	if strings.Count(prompt, scene.Ambience) != 1 || strings.Count(prompt, "[Sound Effect]") != 2 ||
-		!strings.Contains(prompt, `读到 "笑" 的同时响起 "侧后方男声低笑"`) ||
+		!strings.Contains(prompt, `台词 "他笑了。"  [Sound Effect] 本行读到 "笑" 时入声 "侧后方男声低笑"`) ||
 		!strings.Contains(prompt, `语气 "停半拍，疑惑地挑起尾音"）台词 "怎么是他？"`) ||
 		strings.Contains(prompt, scene.Lines[1].AlternateSound) {
 		t.Fatal("scene, foreground reaction or narration direction was misplaced")
+	}
+}
+
+func TestSoundCanFinishInAPauseBeforeTheNextScene(t *testing.T) {
+	body := []string{"我走进了楼道。", "大门关上了。", "四周突然静了。"}
+	raw := provider.AudioScript{Voice: "小何", Delivery: "从轻快到迟疑", Scenes: []provider.AudioScene{
+		{Title: "入楼", Ambience: "街上车流呼啸", Lines: []provider.AudioLine{
+			{Through: 1, Direction: "自然连读", Action: "走进了楼道", Anchor: "走进", Sound: "脚步有了回声"},
+			{Through: 2, Direction: "句尾停一下，等门锁扣紧再接", Action: "关上了", Anchor: "关上", Sound: "门锁咔哒扣紧"},
+		}},
+		{Title: "静处", Lines: []provider.AudioLine{{Through: 3, Direction: "开口放轻"}}},
+	}}
+	parts, err := planned(body, raw)
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("cannot plan pause: %v", err)
+	}
+	prompt := parts[0].prompt
+	for _, conflict := range []string{"不为音效停顿", "别等句尾", "的同时响起"} {
+		if strings.Contains(prompt, conflict) {
+			t.Errorf("renderer overrides the directed pause with %q", conflict)
+		}
+	}
+	rest := prompt
+	for _, want := range []string{"街上车流呼啸", "自然连读", body[0], "脚步有了回声",
+		"句尾停一下，等门锁扣紧再接", body[1], "门锁咔哒扣紧", "安静，无背景声", "开口放轻", body[2]} {
+		var found bool
+		_, rest, found = strings.Cut(rest, want)
+		if !found || strings.Contains(rest, want) {
+			t.Fatalf("missing, repeated or misplaced %q", want)
+		}
 	}
 }
 

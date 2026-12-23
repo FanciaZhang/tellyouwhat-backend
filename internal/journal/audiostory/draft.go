@@ -3,6 +3,7 @@ package audiostory
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -268,10 +269,33 @@ func (seg *Segment) addWriterSound(original string, line provider.AudioLine) {
 	}
 }
 
-func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
+// The writer can leave a whole action at the end of the preceding line and
+// put its sound on the next. Move only that exact phrase, never a rewritten
+// word or a cue across a paragraph. Both lines must still pass normal checks.
+func (in Input) lineEnd(start int, line, next provider.AudioLine) int {
+	end := line.Through
+	if end-start < 2 || next.Through <= end || next.Through > len(in.Phrases) ||
+		line.Rewrite != "" || next.Rewrite != "" || line.Sound != "" || line.AlternateSound != "" ||
+		next.Sound == "" || next.Action == "" || next.Anchor == "" || len(in.Paragraphs) == 0 {
+		return end
+	}
+	if strings.TrimRight(in.Phrases[end-1], "，。！？；,;!?. ") != next.Action ||
+		slices.ContainsFunc(in.Paragraphs, func(p provider.AudioParagraph) bool { return p.Through == end }) {
+		return end
+	}
+	text := strings.Join(in.Phrases[end-1:next.Through], "")
+	if utf8.RuneCountInString(text) > 240 || strings.Count(text, next.Anchor) != 1 ||
+		!groundedAction(text, text, next.Action, next.Anchor, next.Sound) {
+		return end
+	}
+	return end - 1
+}
+
+func draft(in Input, raw provider.AudioScript) (*Script, error) {
 	if raw.Declined {
 		return nil, ErrRestricted
 	}
+	phrases := in.Phrases
 	s := &Script{Delivery: clean(raw.Delivery)}
 	for _, voice := range voices {
 		if voice.Name == raw.Voice {
@@ -288,9 +312,12 @@ func draft(phrases []string, raw provider.AudioScript) (*Script, error) {
 		if len(scene.Lines) == 0 {
 			return nil, ErrIncomplete
 		}
-		for _, l := range scene.Lines {
+		for i, l := range scene.Lines {
 			if l.Through <= start || l.Through > len(phrases) {
 				return nil, ErrIncomplete
+			}
+			if i+1 < len(scene.Lines) {
+				l.Through = in.lineEnd(start, l, scene.Lines[i+1])
 			}
 			original := strings.Join(phrases[start:l.Through], "")
 			text := strings.TrimSpace(l.Rewrite)

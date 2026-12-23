@@ -77,7 +77,7 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 			t.Fatal("accepted a cross-stage request")
 		}
 	}
-	d, err := draft(sample, simpleScript())
+	d, err := draft(Input{Phrases: sample}, simpleScript())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +100,44 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 	raw := simpleScript()
 	raw.Scenes[0].Lines[1].Anchor = "对面"
 	raw.Scenes[0].Lines[1].Sound = "脚步"
-	sc, err := draft(sample, raw)
+	sc, err := draft(Input{Phrases: sample}, raw)
 	if err != nil || sc.Segments[1].Sound != "" || sc.Segments[1].Anchor != "" {
 		t.Fatal("stale effect")
+	}
+}
+
+func TestWholeActionStaysWithItsSoundInsideOneParagraph(t *testing.T) {
+	in := Input{Phrases: []string{"我在门口等着。", "电梯门打开了，", "我走进去。"}, Paragraphs: []provider.AudioParagraph{{Through: 3}}}
+	first := provider.AudioLine{Through: 2, Direction: "平静"}
+	next := provider.AudioLine{Through: 3, Action: "电梯门打开了", Anchor: "打开", Sound: "滑门移开", Direction: "等门响完再接"}
+	raw := provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{first, next}}}}
+	s, err := draft(in, raw)
+	if err != nil || len(s.Segments) != 2 {
+		t.Fatal("missing performance")
+	}
+	a, b := s.Segments[0], s.Segments[1]
+	if a.Through != 1 || b.Through != 3 || a.Text+b.Text != strings.Join(in.Phrases, "") ||
+		a.Sound != "" || b.Sound != next.Sound || b.Anchor != next.Anchor || b.Direction != next.Direction {
+		t.Fatal("misplaced sound or altered narration")
+	}
+	for _, change := range []func(*Input, *provider.AudioLine, *provider.AudioLine){
+		func(x *Input, _, _ *provider.AudioLine) {
+			x.Paragraphs = []provider.AudioParagraph{{Through: 2}, {Through: 3}}
+		},
+		func(x *Input, _, _ *provider.AudioLine) { x.Paragraphs = nil },
+		func(_ *Input, l, _ *provider.AudioLine) { l.Sound = "等候的脚步" },
+		func(_ *Input, _, r *provider.AudioLine) { r.Rewrite = "我进了电梯。" },
+		func(_ *Input, _, r *provider.AudioLine) { r.Action = "门打开了" },
+		func(_ *Input, _, r *provider.AudioLine) { r.Through = 2 },
+		func(x *Input, _, _ *provider.AudioLine) {
+			x.Phrases = []string{"门口。", "电梯门打开了，", "我打开手机。"}
+		},
+	} {
+		x, l, r := in, first, next
+		change(&x, &l, &r)
+		if x.lineEnd(0, l, r) != 2 {
+			t.Error("moved an uncertain boundary")
+		}
 	}
 }
 
@@ -142,7 +177,7 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 		{"我收到了消息，听见门响了。", "听见门响了", "响", true},
 	} {
 		line := provider.AudioLine{Through: 1, Action: tc.evidence, Anchor: tc.anchor, Sound: "近处轻响", AlternateSound: "轻轻一声"}
-		out, err := draft([]string{tc.words}, provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{line}}}})
+		out, err := draft(Input{Phrases: []string{tc.words}}, provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{line}}}})
 		if err != nil {
 			t.Fatal(err)
 		}

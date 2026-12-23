@@ -17,6 +17,9 @@ func TestAudioScriptRequest(t *testing.T) {
 		var req struct {
 			Model, Instructions, Input string
 			Store                      *bool
+			Thinking                   struct{ Type string }
+			Reasoning                  json.RawMessage
+			MaxOutputTokens            int `json:"max_output_tokens"`
 			Text                       struct {
 				Format struct {
 					Strict bool
@@ -29,13 +32,16 @@ func TestAudioScriptRequest(t *testing.T) {
 			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, "帽子") || !strings.Contains(req.Input, `"mood":4`) || !strings.Contains(req.Input, "小何") {
 			t.Error("invalid script request")
 		}
+		if req.Thinking.Type != "disabled" || req.Reasoning != nil || req.MaxOutputTokens != audioScriptOutput {
+			t.Error("unexpected script reasoning mode or output budget")
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "pro", "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
 			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "synthetic", ProModel: "pro"}, nil)
 	v, u, err := c.WriteAudioScript(context.Background(), AudioManuscript{Phrases: phrases, Narrators: []string{"刘飞", "小何"}, Paragraphs: []AudioParagraph{{Through: 2, Mood: 4}}})
-	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" {
+	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" || u.ConfigVersion != AudioScriptVersion {
 		t.Fatal("bad script response")
 	}
 	for _, bad := range [][]string{nil, {" "}, {strings.Repeat("声", 241)}, make([]string, AudioScriptMaxPhrases+1)} {

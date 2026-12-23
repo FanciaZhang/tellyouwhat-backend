@@ -41,7 +41,7 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 			}
 			return Result{}, err
 		}
-		script, err := draft(in.Phrases, raw)
+		script, err := draft(in, raw)
 		return Result{Script: script}, err
 	}
 	parts, err := plan(*in.Script)
