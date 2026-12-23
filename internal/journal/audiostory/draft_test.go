@@ -205,6 +205,18 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 	}
 }
 
+func TestRepeatedOnsetKeepsTheWholeActionAtTheSamePosition(t *testing.T) {
+	for _, tc := range []struct{ words, action, anchor, want string }{
+		{"铃没响，铃一直在晃。", "铃一直在晃", "铃", "铃一直在晃"},
+		{"我走进门，门铃响了。", "门铃响了", "铃", "铃"},
+		{"门外又传来门铃声。", "传来门铃声", "门", "门铃"},
+	} {
+		if got := cueAnchor(tc.words, tc.action, tc.anchor); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestUnambiguousDirectionCanSupplyAnOmittedOnset(t *testing.T) {
 	for _, tc := range []struct{ words, direction, want string }{
 		{"我轻轻摸它。", "读到“摸它”时毛皮轻响，放低声音。", "摸它"},

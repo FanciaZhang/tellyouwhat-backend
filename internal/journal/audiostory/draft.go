@@ -249,6 +249,11 @@ func cueAnchor(spoken, action, anchor string) string {
 		return anchor
 	}
 	before, after, _ := strings.Cut(action, anchor)
+	// If the verified action begins at the cue, its full wording resolves
+	// ambiguity without shifting the onset or cutting a word in half.
+	if before == "" {
+		return action
+	}
 	for _, r := range after {
 		anchor += string(r)
 		if strings.Count(spoken, anchor) == 1 {
