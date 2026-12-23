@@ -58,8 +58,7 @@ func TestAudioScriptRequest(t *testing.T) {
 		var req struct {
 			Model, Instructions, Input string
 			Store                      *bool
-			Thinking                   struct{ Type string }
-			Reasoning                  struct{ Effort string }
+			Thinking, Reasoning        json.RawMessage
 			MaxOutputTokens            int `json:"max_output_tokens"`
 			Text                       struct {
 				Format struct {
@@ -80,8 +79,8 @@ func TestAudioScriptRequest(t *testing.T) {
 			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, `"lineEnds":[2]`) || !strings.Contains(req.Input, "帽子") || !strings.Contains(req.Input, `"mood":4`) || !strings.Contains(req.Input, "小何") {
 			t.Error("invalid script request")
 		}
-		if req.Thinking.Type != "enabled" || req.Reasoning.Effort != "low" || req.MaxOutputTokens != audioScriptOutput {
-			t.Error("unexpected script reasoning mode or output budget")
+		if req.Thinking != nil || req.Reasoning != nil || req.MaxOutputTokens != 32000 {
+			t.Error("script must omit thinking and reasoning and keep the 32000-token output budget")
 		}
 		schema := req.Text.Format.Schema
 		for i, key := range []string{"arcs", "beats"} {

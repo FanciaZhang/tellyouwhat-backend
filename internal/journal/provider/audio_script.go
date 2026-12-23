@@ -9,17 +9,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
-	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
 const (
 	AudioScriptOperation  = "journal.audio_story.script"
-	AudioScriptVersion    = "journal-audio-script-v11"
+	AudioScriptVersion    = "journal-audio-script-v12"
 	AudioScriptModel      = "deepseek-v4-1-flash-261214"
 	AudioScriptMaxRunes   = 6000
 	AudioScriptMaxPhrases = 650
 	audioScriptOutput     = 32000
-	audioScriptEffort     = "low"
 )
 
 // The model can only group adjacent phrases. It never calculates source offsets,
@@ -221,12 +219,12 @@ func (c *Client) WriteAudioScript(ctx context.Context, manuscript AudioManuscrip
 	if err != nil {
 		return AudioScript{}, Result{}, err
 	}
+	// Leave thinking and reasoning entirely to the script model.
 	payload := map[string]any{
+		"model": AudioScriptModel, "max_output_tokens": audioScriptOutput,
 		"store": false, "instructions": audioScriptInstructions, "input": string(input),
 		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_audio_story", "strict": true, "schema": audioScriptSchema(manuscript.Narrators)}},
 	}
-	params := promptconfig.Parameters{Model: AudioScriptModel, ReasoningEffort: audioScriptEffort, MaxOutputTokens: audioScriptOutput}
-	params.Apply(payload)
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return AudioScript{}, Result{}, err

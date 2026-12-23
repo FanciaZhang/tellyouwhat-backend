@@ -30,7 +30,7 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 | `audio` | 已确认的 `script` 与原文短句的 Unicode 标量数 `weights`。不附原文、心情和备选建议。 | `recording` 中的 MP3、实际时长和原文短句起点。 |
 | `preview` | `previewVoiceID`，使用固定合成示例，不接收手记内容。 | `recording` 中的试听样声。 |
 
-- `journal.audio_story.script` 通过方舟 Responses API 固定使用 [DeepSeek V4.1 Flash](https://console.volcengine.com/ark/region%3Acn-beijing/docs/deepseek-v4-1-flash)。编剧 v11 显式设置 `thinking.type=enabled` 和 `reasoning.effort=low`。推理与成稿共享单次 32,000 个输出 token。截断时保留实际用量并缩小当前批次重排，预算不限制整篇长度。单次请求最长等待 8 分钟，仍服从任务取消与更早的截止时间。比较思考档位时，保持原文、提示词、模型与额度一致，检查校验后的主选声音、分段、停连以及能否按时完成。默认沿用原句，必要时给出完整替代台词。受限内容无法忠实表达时返回受限状态。每个演绎段按原文顺序覆盖到 `through`（从 1 开始）。客户端用本机原文计算差异。推荐声音与试听、合成共用[中文音色目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)。更新目录需保持名称与声音编号唯一。
+- `journal.audio_story.script` 通过方舟 Responses API 固定使用 [DeepSeek V4.1 Flash](https://console.volcengine.com/ark/region%3Acn-beijing/docs/deepseek-v4-1-flash)。编剧 v12 不发送 `thinking` 和 `reasoning`，由模型决定是否思考及思考深度。推理与成稿共享单次 32,000 个输出 token。截断时保留实际用量并缩小当前批次重排，预算不限制整篇长度。单次请求最长等待 8 分钟，仍服从任务取消与更早的截止时间。默认沿用原句，必要时给出完整替代台词。受限内容无法忠实表达时返回受限状态。每个演绎段按原文顺序覆盖到 `through`（从 1 开始）。客户端用本机原文计算差异。推荐声音与试听、合成共用[中文音色目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)。更新目录需保持名称与声音编号唯一。
 - 给模型的 `phrases` 按自然气口分组，附上建议行末号 `lineEnds`。每组最多三片，遇自然段末或句末收束，合并后超过 36 个字符就另起一组，单个长片完整保留。编号仍指向原始短句，独立动作可以分行。分组不改客户端契约、字幕位置或台词。
 - 同一请求先写跨场线索 `arcs`，把人物、道具、环境的再次出现和变化串起来，再写短分场表 `beats`，分配动作、停顿、旁白和换场，最后展开 `scenes`。线索和分场表占用同一输出额度，只解析成稿给用户，不存入剧本或发送给语音模型。结构化输出按行末号、原词和音效、语气、备选的顺序排列字段。行数和效果密度由语境决定。没有新的声音时，用旁白或持续底声承接。
 - 编剧先保留明确的声音、次数和变化，再按上下文为动作补出省略的过程或前兆。比如人物走近时脚步渐重，持枪时可有上膛声，未开枪就不配枪响。下楼忘带钥匙时可听见电梯门滑开或楼道脚步，折返取到时钥匙串才响。补充的细节只写在声音描述里，台词保持原意。静态画面、单纯的担忧、否定和未遂不借音效演成事实。
