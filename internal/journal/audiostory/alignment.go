@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -180,15 +181,21 @@ func align(sourceWeights []int, part take, subs *subtitles, duration int) ([]Cue
 	if subs == nil {
 		return nil, ErrIncomplete
 	}
+	var firstErr error
 	if len(subs.jsonl) > 0 {
 		if t, err := parseJSONL(subs.jsonl, duration); err == nil {
 			if cues, err := alignTranscript(sourceWeights, part, t); err == nil {
 				return cues, nil
+			} else {
+				firstErr = err
 			}
 		}
 	}
 	heard, err := parseSRT(subs.srt, duration)
 	if err != nil {
+		if firstErr != nil {
+			return nil, firstErr
+		}
 		return nil, err
 	}
 	return alignTranscript(sourceWeights, part, heard)
@@ -201,6 +208,11 @@ func alignTranscript(sourceWeights []int, part take, heard transcript) ([]Cue, e
 		s := symbols(l.words)
 		lengths[i] = len(s)
 		expected = append(expected, s...)
+	}
+	// A long, exact prefix that ends before the requested words is a
+	// truncated take. A substitution or arbitrary mismatch is not.
+	if n := len(heard.chars); n >= 32 && n < len(expected) && slices.Equal(expected[:n], heard.chars) {
+		return nil, errMissingTail
 	}
 	positions, err := match(expected, heard)
 	if err != nil {

@@ -18,7 +18,7 @@ const (
 	maxPrompt     = 10000
 	// Leave room for diction, pauses and scene changes below the 360 s limit.
 	targetSeconds = 295
-	maxTakes      = 8
+	maxResponseMS = 2_880_000 // Wire envelope for one app batch, independent of the number of takes.
 	maxMP3        = 32 << 20
 )
 
@@ -96,7 +96,7 @@ func plan(s Script) ([]take, error) {
 			}
 			end--
 		}
-		if end == 0 || len(out) > maxTakes {
+		if end == 0 {
 			return nil, ErrTooLong
 		}
 		lines = lines[end:]

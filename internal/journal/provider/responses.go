@@ -237,21 +237,30 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 		return Result{}, err
 	}
 	if len(body) > contracts.MaxBodyBytes {
+		if version == AudioScriptVersion && resp.StatusCode/100 == 2 {
+			return Result{}, ErrAudioTextTooLong
+		}
 		return Result{}, errors.New("provider response too large")
 	}
 	if resp.StatusCode/100 != 2 {
-		if version == AudioScriptVersion && resp.StatusCode == http.StatusBadRequest {
+		if version == AudioScriptVersion {
 			var rejected struct{ Error struct{ Code string } }
-			if json.Unmarshal(body, &rejected) == nil && strings.Contains(rejected.Error.Code, "SensitiveContent") {
+			_ = json.Unmarshal(body, &rejected)
+			if strings.Contains(rejected.Error.Code, "SensitiveContent") || strings.Contains(rejected.Error.Code, "ContentFilter") {
 				return Result{}, ErrRefusal
+			}
+			if resp.StatusCode == http.StatusRequestEntityTooLarge ||
+				(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && IsLengthCode(rejected.Error.Code) {
+				return Result{}, ErrAudioTextTooLong
 			}
 		}
 		return Result{}, providerStatus(resp.StatusCode)
 	}
 	var envelope struct {
-		Status string `json:"status"`
-		Model  string `json:"model"`
-		Output []struct {
+		Status     string                  `json:"status"`
+		Incomplete struct{ Reason string } `json:"incomplete_details"`
+		Model      string                  `json:"model"`
+		Output     []struct {
 			Type    string                        `json:"type"`
 			Content []struct{ Type, Text string } `json:"content"`
 		} `json:"output"`
@@ -264,6 +273,25 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 		return Result{}, err
 	}
 	metered := Result{Model: envelope.Model, ConfigVersion: version, InputTokens: envelope.Usage.InputTokens, OutputTokens: envelope.Usage.OutputTokens}
+	if version == AudioScriptVersion && envelope.Status == "incomplete" {
+		for _, o := range envelope.Output {
+			for _, c := range o.Content {
+				if c.Type == "refusal" {
+					return metered, ErrRefusal
+				}
+			}
+		}
+		switch envelope.Incomplete.Reason {
+		case "content_filter", "safety":
+			return metered, ErrRefusal
+		case "max_output_tokens", "length", "max_tokens":
+			return metered, ErrAudioTextTooLong
+		case "":
+			if metered.OutputTokens >= audioScriptOutput {
+				return metered, ErrAudioTextTooLong
+			}
+		}
+	}
 	if envelope.Status != "" && envelope.Status != "completed" {
 		return metered, fmt.Errorf("%w: provider response status %q", ErrInvalidResult, envelope.Status)
 	}
@@ -283,6 +311,9 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version string) (R
 	}
 	metered.OutputText = text
 	if text == "" {
+		if version == AudioScriptVersion && metered.OutputTokens >= audioScriptOutput {
+			return metered, ErrAudioTextTooLong
+		}
 		if version == ratingVersion {
 			return metered, ErrInvalidResult
 		}

@@ -31,33 +31,32 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 		return Result{}, err
 	}
 	if in.Stage == "script" {
-		raw, _, err := e.Writer.WriteAudioScript(ctx, in.manuscript())
-		if err != nil {
-			if errors.Is(err, provider.ErrRefusal) {
-				return Result{}, ErrRestricted
-			}
-			if errors.Is(err, provider.ErrInvalidResult) {
-				return Result{}, ErrIncomplete
-			}
-			return Result{}, err
-		}
-		script, err := draft(in, raw)
-		return Result{Script: script}, err
+		return e.write(ctx, in, authorize)
 	}
 	parts, err := plan(*in.Script)
 	if err != nil {
 		return Result{}, err
 	}
 	var track recording
-	for _, part := range parts {
+	for len(parts) > 0 {
+		part := parts[0]
+		parts = parts[1:]
 		if err := authorize(); err != nil {
 			return Result{}, err
 		}
 		mp3, subs, err := e.Audio.render(ctx, part)
-		if err != nil {
-			return Result{}, err
+		if err == nil {
+			err = track.append(in.Weights, part, mp3, subs, track.samples == 0 && len(parts) == 0)
 		}
-		if err = track.append(in.Weights, part, mp3, subs, len(parts) == 1); err != nil {
+		if errors.Is(err, errTakeLimit) {
+			pair := splitTake(part, in.Script.Delivery, track.samples == 0, len(parts) == 0)
+			if len(pair) == 0 {
+				return Result{}, ErrIncomplete
+			}
+			parts = append(pair, parts...)
+			continue
+		}
+		if err != nil {
 			return Result{}, err
 		}
 	}
@@ -167,6 +166,9 @@ func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subti
 		return nil, nil, ErrUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		return nil, nil, errTakeLimit
+	}
 	raw, err := readBounded(resp.Body, 256<<10)
 	if err != nil || json.Unmarshal(raw, &result) != nil {
 		return nil, nil, ErrUnavailable
@@ -174,6 +176,9 @@ func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subti
 	if resp.StatusCode != http.StatusOK {
 		if strings.Contains(result.Error.Code, "SensitiveContent") || strings.Contains(result.Error.Code, "ContentFilter") {
 			return nil, nil, ErrRestricted
+		}
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && provider.IsLengthCode(result.Error.Code) {
+			return nil, nil, errTakeLimit
 		}
 		if resp.StatusCode == 429 {
 			return nil, nil, ErrBusy

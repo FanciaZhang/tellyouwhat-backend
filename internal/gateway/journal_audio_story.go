@@ -93,8 +93,13 @@ func (s *Server) CreateJournalAudioStory(ctx context.Context, r api.CreateJourna
 	}
 	defer release()
 	in := story.Input{Stage: string(r.Body.Stage)}
+	// The wire contract bounds one queued job, never the entry. Report a
+	// size-specific error so the client can resubmit just this range.
 	if r.Body.Phrases != nil {
 		in.Phrases = *r.Body.Phrases
+		if in.Stage == "script" && errors.Is(provider.CheckAudioText(in.Phrases), provider.ErrAudioTextTooLong) {
+			return deny(storyFailure(story.ErrTooLong, id.String()))
+		}
 	}
 	if r.Body.Paragraphs != nil {
 		for _, part := range *r.Body.Paragraphs {
@@ -103,6 +108,18 @@ func (s *Server) CreateJournalAudioStory(ctx context.Context, r api.CreateJourna
 	}
 	if r.Body.Weights != nil {
 		in.Weights = *r.Body.Weights
+		if in.Stage == "audio" {
+			total := 0
+			for _, w := range in.Weights {
+				if w < 1 || w > 240 {
+					return deny(storyFailure(story.ErrInvalid, id.String()))
+				}
+				total += w
+			}
+			if total > provider.AudioScriptMaxRunes || len(in.Weights) > provider.AudioScriptMaxPhrases {
+				return deny(storyFailure(story.ErrTooLong, id.String()))
+			}
+		}
 	}
 	if sc := r.Body.Script; sc != nil {
 		in.Script = &story.Script{VoiceID: sc.VoiceID, Delivery: sc.Delivery}

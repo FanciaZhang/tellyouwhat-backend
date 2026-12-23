@@ -16,7 +16,7 @@ const (
 	Lifetime = 24 * time.Hour
 	// A crashed process cannot know whether Ark accepted an in-flight generation.
 	// Fail that claim instead of re-submitting private material to a provider.
-	RunLimit = 3*time.Minute + maxTakes*8*time.Minute
+	RunLimit = 67 * time.Minute
 )
 
 var (

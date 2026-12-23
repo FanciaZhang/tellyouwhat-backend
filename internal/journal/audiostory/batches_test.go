@@ -1,0 +1,199 @@
+package audiostory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/tellyouwhat/backend/internal/journal/provider"
+)
+
+type writingFunc func(provider.AudioManuscript) (provider.AudioScript, error)
+
+func (f writingFunc) WriteAudioScript(_ context.Context, m provider.AudioManuscript) (provider.AudioScript, provider.Result, error) {
+	r, err := f(m)
+	return r, provider.Result{}, err
+}
+
+func verbatim(m provider.AudioManuscript) provider.AudioScript {
+	sc := provider.AudioScene{Title: "路上"}
+	for i := range m.Phrases {
+		sc.Lines = append(sc.Lines, provider.AudioLine{Through: i + 1, Direction: "自然"})
+	}
+	return provider.AudioScript{Voice: m.Narrators[0], Delivery: "平稳", Scenes: []provider.AudioScene{sc}}
+}
+
+func TestLongScriptPreservesPhrasesMoodsAndOnlyRecutsFailedBatch(t *testing.T) {
+	var in Input
+	in.Stage = "script"
+	for i := range 738 {
+		in.Phrases = append(in.Phrases, fmt.Sprintf("我看见第%d盏灯亮了。", i))
+	}
+	in.Paragraphs = []provider.AudioParagraph{{Through: 83, Mood: 3}, {Through: 738, Mood: 5}}
+	calls, success, checks := 0, 0, 0
+	var complete []string
+	e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		if len(m.Phrases) > batchPhrases || len([]rune(strings.Join(m.Phrases, ""))) > batchChars {
+			t.Fatal("unbounded batch")
+		}
+		if len(m.Paragraphs) != 1 || m.Paragraphs[0].Through != len(m.Phrases) || m.Paragraphs[0].Mood != map[bool]int{true: 3, false: 5}[calls == 1] {
+			t.Fatalf("incorrect context %v", m.Paragraphs)
+		}
+		if calls == 2 || calls == 3 {
+			return provider.AudioScript{}, provider.ErrAudioTextTooLong
+		}
+		success++
+		complete = append(complete, m.Phrases...)
+		r := verbatim(m)
+		if calls > 1 {
+			r.Voice = m.Narrators[1]
+		}
+		return r, nil
+	})}
+	res, err := e.Generate(t.Context(), in, func() error { checks++; return nil })
+	if err != nil || res.Script == nil || res.Script.VoiceID != voices[0].ID || success+2 != calls || checks < calls || len(res.Script.Segments) != 738 || strings.Join(in.Phrases, "") != strings.Join(complete, "") {
+		t.Fatalf("coverage %v calls %d", err, calls)
+	}
+	for i, l := range res.Script.Segments {
+		if l.Through != i+1 || l.Text != in.Phrases[i] {
+			t.Fatalf("bad offset %d", i)
+		}
+	}
+	signed := confirm(*res.Script, in.Phrases)
+	if err = signed.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	takes, err := plan(*signed.Script)
+	if err != nil || len(takes) <= 8 || takes[len(takes)-1].lines[len(takes[len(takes)-1].lines)-1].end != 738 {
+		t.Fatal("recording tail missing")
+	}
+}
+
+func TestScriptDoesNotRetryRefusalsOrUnknownOutcomes(t *testing.T) {
+	for _, failure := range []error{provider.ErrRefusal, context.Canceled, context.DeadlineExceeded, ErrBusy, provider.ErrInvalidResult} {
+		calls := 0
+		e := Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
+			calls++
+			return provider.AudioScript{}, failure
+		})}
+		r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { return nil })
+		if err == nil || calls != 1 || r.Script != nil {
+			t.Fatalf("unexpected recovery for %v", failure)
+		}
+	}
+	count := 0
+	e := Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
+		count++
+		return provider.AudioScript{}, provider.ErrAudioTextTooLong
+	})}
+	_, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error {
+		if count > 0 {
+			return context.Canceled
+		}
+		return nil
+	})
+	if count != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatal("continued after cancellation")
+	}
+	r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample[:1]}, func() error { return nil })
+	if err != nil || r.Script.Segments[0].Text != sample[0] || len(r.Audio) != 0 {
+		t.Fatal("lost final indivisible phrase")
+	}
+}
+
+func TestRecordingRecutsOnlySizeFailureAndKeepsTimeline(t *testing.T) {
+	reqs := 0
+	texts := []string{"门打开了。", "小猫跑出来了。"}
+	audio, err := NewSeedAudio("synthetic", 1, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			reqs++
+			var q struct{ Content []struct{ Text string } }
+			if json.NewDecoder(r.Body).Decode(&q) != nil || len(q.Content) != 2 {
+				t.Fatal("request")
+			}
+			if reqs == 1 {
+				return reply(413, nil), nil
+			}
+			if reqs > 3 || !strings.Contains(q.Content[1].Text, texts[reqs-2]) || strings.Contains(q.Content[1].Text, texts[3-reqs]) {
+				t.Fatal("wrong half")
+			}
+			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":21500}}`)), nil
+		}
+		if r.URL.Path == "/a" {
+			return reply(200, fakeMP3()), nil
+		}
+		return reply(200, []byte("1\n00:00:01,000 --> 00:00:05,000\n"+texts[reqs-2]+"\n")), nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Script{VoiceID: voices[0].ID, Delivery: "平稳", Segments: []Segment{{Through: 1, Text: texts[0]}, {Through: 2, Text: texts[1]}}}
+	r, err := (Engine{Audio: audio}).Generate(t.Context(), confirm(s, texts), func() error { return nil })
+	if err != nil || reqs != 3 || len(r.Audio) != 2*len(fakeMP3()) || len(r.Cues) != 2 || r.Cues[1].Phrase != 1 || r.Cues[1].StartMS <= 21000 {
+		t.Fatalf("incorrect audio timeline %v %v", err, r.Cues)
+	}
+}
+
+func TestWriterGroupingCannotBlockReviewOrRestoringVerbatim(t *testing.T) {
+	text := strings.Repeat("车站", 120)
+	in := Input{Stage: "script", Phrases: []string{text, text, text, text}}
+	calls := 0
+	e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		r := verbatim(m)
+		r.Scenes[0].Lines = []provider.AudioLine{{Through: len(m.Phrases)}}
+		return r, nil
+	})}
+	r, err := e.Generate(t.Context(), in, func() error { return nil })
+	if err != nil || calls != 3 || len(r.Script.Segments) != 2 || r.Script.Segments[1].Through != 4 ||
+		r.Script.Segments[0].Text+r.Script.Segments[1].Text != strings.Join(in.Phrases, "") {
+		t.Fatal("grouped words lost", err)
+	}
+}
+
+func TestRecutInsideOneLineKeepsAnchorOnce(t *testing.T) {
+	l := line{start: 2, end: 3, words: "我听见门铃响了才回头。", anchor: "门铃响了", sound: "叮咚"}
+	pair := splitTake(take{lines: []line{l}, speaker: "one"}, "温柔", true, true)
+	if len(pair) != 2 || pair[0].lines[0].words+pair[1].lines[0].words != l.words || strings.Count(pair[0].prompt+pair[1].prompt, l.sound) != 1 {
+		t.Fatal("cue split or duplicated")
+	}
+	l.anchor = l.words
+	pair = splitTake(take{lines: []line{l}, speaker: "one"}, "温柔", true, true)
+	if len(pair) != 2 || pair[0].lines[0].sound != l.sound || pair[1].lines[0].sound != "" {
+		t.Fatal("full line anchor blocked repartitioning")
+	}
+}
+
+func TestPartialResultsAreReplacedAndNeverPublished(t *testing.T) {
+	calls := 0
+	e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		r := verbatim(m)
+		if calls == 1 {
+			r.Scenes[0].Lines = r.Scenes[0].Lines[:2]
+			r.Scenes[0].Lines[0].Direction = "discard"
+		}
+		return r, nil
+	})}
+	r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { return nil })
+	if err != nil || calls != 3 || len(r.Script.Segments) != len(sample) || r.Script.Segments[0].Direction == "discard" {
+		t.Fatal("partial script published", err)
+	}
+	var audio recording
+	prefix := strings.Repeat("一路向前", 10)
+	part := take{lines: []line{{end: 1, words: prefix + "终于到站。"}}}
+	srt := func(text string) *subtitles {
+		return &subtitles{srt: []byte("1\n00:00:01,000 --> 00:00:15,000\n" + text + "\n")}
+	}
+	if err := audio.append([]int{45}, part, fakeMP3(), srt(prefix), true); err != errTakeLimit || audio.samples != 0 {
+		t.Fatal("truncated audio retained", err)
+	}
+	if err := audio.append([]int{45}, part, fakeMP3(), srt("无关"+prefix), true); err != ErrIncomplete {
+		t.Fatal("unrelated transcript triggered a retry", err)
+	}
+}

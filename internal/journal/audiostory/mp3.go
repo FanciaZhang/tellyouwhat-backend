@@ -80,13 +80,20 @@ func (r *recording) append(weights []int, t take, raw []byte, subs *subtitles, s
 	}
 	duration := part.samples * 1000 / 44100
 	if duration > 365_000 {
-		return ErrIncomplete
+		return errTakeLimit
 	}
 	cues, err := align(weights, t, subs, duration)
+	if err == errMissingTail || err != nil && duration >= 355_000 {
+		return errTakeLimit
+	}
 	if err != nil {
 		return err
 	}
 	for _, cue := range cues {
+		// Recutting a single very long spoken phrase must not duplicate its cursor.
+		if n := len(r.result.Cues); len(cues) == 1 && n > 0 && cue.Phrase == r.result.Cues[n-1].Phrase {
+			continue
+		}
 		cue.StartMS += r.samples * 1000 / 44100
 		r.result.Cues = append(r.result.Cues, cue)
 	}
@@ -107,7 +114,7 @@ func (r *recording) append(weights []int, t take, raw []byte, subs *subtitles, s
 	}
 	r.samples += part.samples
 	r.result.DurationMS = r.samples * 1000 / 44100
-	if r.result.DurationMS > maxTakes*360_000 || len(r.result.Audio) > maxMP3 {
+	if r.result.DurationMS > maxResponseMS || len(r.result.Audio) > maxMP3 {
 		return ErrTooLong
 	}
 	return nil

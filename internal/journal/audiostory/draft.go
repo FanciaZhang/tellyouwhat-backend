@@ -1,7 +1,6 @@
 package audiostory
 
 import (
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,11 +53,15 @@ func (in Input) Validate() error {
 		if in.Script != nil || in.Weights != nil {
 			return ErrInvalid
 		}
-		if err := provider.CheckAudioText(in.Phrases); err != nil {
-			if errors.Is(err, provider.ErrAudioTextTooLong) {
-				return ErrTooLong
-			}
+		if len(in.Phrases) == 0 {
 			return ErrInvalid
+		}
+		// Validate the indivisible units. The writer partitions the whole
+		// entry before applying its per-request token and phrase limits.
+		for _, phrase := range in.Phrases {
+			if !bounded(phrase, 240) || strings.TrimSpace(phrase) == "" {
+				return ErrInvalid
+			}
 		}
 		prev := 0
 		for _, p := range in.Paragraphs {
@@ -88,18 +91,13 @@ func bounded(s string, n int) bool {
 }
 
 func (s Script) validate(weights []int, confirmed bool) error {
-	if !knownVoice(s.VoiceID) || clean(s.Delivery) == "" || !bounded(s.Delivery, 240) || len(weights) == 0 || len(weights) > provider.AudioScriptMaxPhrases || len(s.Segments) == 0 {
+	if !knownVoice(s.VoiceID) || clean(s.Delivery) == "" || !bounded(s.Delivery, 240) || len(weights) == 0 || len(s.Segments) == 0 {
 		return ErrInvalid
 	}
-	sum := 0
 	for _, w := range weights {
 		if w < 1 || w > 240 {
 			return ErrInvalid
 		}
-		sum += w
-	}
-	if sum > provider.AudioScriptMaxRunes {
-		return ErrTooLong
 	}
 	start, total := 0, 0
 	for _, part := range s.Segments {
@@ -122,9 +120,6 @@ func (s Script) validate(weights []int, confirmed bool) error {
 	}
 	if start != len(weights) || total == 0 {
 		return ErrInvalid
-	}
-	if total > provider.AudioScriptMaxRunes*2+32 {
-		return ErrTooLong
 	}
 	return nil
 }
@@ -325,6 +320,10 @@ func draft(in Input, raw provider.AudioScript) (*Script, error) {
 				text = original
 			}
 			n, originalCount := utf8.RuneCountInString(text), utf8.RuneCountInString(original)
+			// Restoring the original in review must also fit a spoken line.
+			if originalCount > 740 || n > 740 || (text != original && originalCount+n > 740) {
+				return nil, provider.ErrAudioTextTooLong
+			}
 			if n*5 < originalCount || n > originalCount*2+32 {
 				return nil, ErrIncomplete
 			}
@@ -336,6 +335,9 @@ func draft(in Input, raw provider.AudioScript) (*Script, error) {
 			s.Segments = append(s.Segments, seg)
 			start = l.Through
 		}
+	}
+	if start > 0 && start < len(phrases) {
+		return nil, errMissingTail
 	}
 	if err := s.validate(weights, false); err != nil {
 		return nil, ErrIncomplete

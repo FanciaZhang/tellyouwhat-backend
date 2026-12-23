@@ -65,6 +65,16 @@ type AudioScriptWriter interface {
 
 var ErrAudioTextTooLong = errors.New("journal audio text too long")
 
+// Only explicit input/context length failures allow splitting a rejected request.
+// Rate, subscription and safety errors must never take that path.
+func IsLengthCode(code string) bool {
+	switch strings.ToLower(code) {
+	case "context_length_exceeded", "inputtoolong", "inputtexttoolong", "inputtokenlimitexceeded", "prompttoolong", "maxcontextlengthexceeded", "invalidparameter.inputtoolong", "invalidparameter.prompttoolong", "input_length_exceeded":
+		return true
+	}
+	return false
+}
+
 func CheckAudioText(phrases []string) error {
 	if len(phrases) == 0 {
 		return ErrInvalidResult
@@ -176,6 +186,9 @@ func (c *Client) WriteAudioScript(ctx context.Context, manuscript AudioManuscrip
 	}
 	var script AudioScript
 	if json.Unmarshal([]byte(output), &script) != nil {
+		if usage.OutputTokens >= audioScriptOutput {
+			return AudioScript{}, usage, ErrAudioTextTooLong
+		}
 		return AudioScript{}, usage, ErrInvalidResult
 	}
 	if script.Declined {

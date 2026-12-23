@@ -84,3 +84,37 @@ func TestLiveAudioScript(t *testing.T) {
 	}
 	t.Logf("scenes=%d through=%d model=%s", len(script.Scenes), last, u.Model)
 }
+
+func TestStoryLengthSignalRetainsBillingAndNeverOverridesSafety(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+		want   error
+	}{
+		{`{"status":"incomplete","incomplete_details":{"reason":"length"},"usage":{"output_tokens":256}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"output_tokens":256}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"usage":{"output_tokens":256}}`, 200, ErrRefusal},
+		{`{"status":"incomplete","incomplete_details":{"reason":"length"},"output":[{"content":[{"type":"refusal"}]}],"usage":{"output_tokens":256}}`, 200, ErrRefusal},
+		{`{"error":{"code":"context_length_exceeded"}}`, 400, ErrAudioTextTooLong},
+		{`{"error":{"code":"context_length_exceeded"}}`, 429, providerStatus(429)},
+		{`{"error":{"code":"context_length_exceeded"}}`, 403, providerStatus(403)},
+		{`{"status":"completed","output":[{"content":[{"type":"output_text","text":"{"}]}],"usage":{"output_tokens":16000}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"completed","usage":{"output_tokens":16000}}`, 200, ErrAudioTextTooLong},
+		{`{"error":{"code":"InputTextSensitiveContentDetected"}}`, 400, ErrRefusal},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		c := New(Config{BaseURL: s.URL, ProModel: "example"}, nil)
+		_, u, err := c.WriteAudioScript(t.Context(), AudioManuscript{Phrases: []string{"关门。"}, Narrators: []string{"小何"}})
+		s.Close()
+		expectedTokens := int64(256)
+		if strings.Contains(tc.body, "16000") {
+			expectedTokens = 16000
+		}
+		if !errors.Is(err, tc.want) || tc.status == 200 && int64(u.OutputTokens) != expectedTokens {
+			t.Fatalf("classification or usage lost %v", err)
+		}
+	}
+}
