@@ -27,6 +27,22 @@ type evaluationInput struct {
 	} `json:"candidates"`
 }
 
+// A normal trial uses the same text provider and tariff as the App.
+// Explicit, comparison-only candidates are resolved independently.
+func (s *Server) bindEvaluationModel(j *promptconfig.Journal) error {
+	price := s.config.EvaluationTextPrice
+	if j == nil || !price.Valid() {
+		return prompteval.ErrInvalid
+	}
+	j.BindTextModel()
+	for _, params := range []*promptconfig.Parameters{&j.Organize.Lite, &j.Organize.Pro, &j.Voice.Parameters, j.Voice.Lightweight} {
+		if params != nil {
+			params.Price = &price
+		}
+	}
+	return nil
+}
+
 func (s *Server) evaluationAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
 	a, ok := s.voiceDebugAccess(c, write)
 	if !ok {
@@ -169,7 +185,7 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 			return empty, err
 		}
 		if owner := voiceDebugOwner(c); owner != "" {
-			if (!s.voiceDebugModelsAllowed(c, r.Policy)) || (r.PublishedAt == nil && r.CreatedBy != owner) {
+			if r.PublishedAt == nil && r.CreatedBy != owner {
 				return empty, prompteval.ErrInvalid
 			}
 		}
@@ -177,7 +193,7 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 			return empty, prompteval.ErrInvalid
 		}
 		source := ""
-		if voiceDebugOwner(c) != "" && v.ModelOverride != nil {
+		if (voiceDebugOwner(c) != "" || in.Mode == prompteval.VoiceDebugMode) && v.ModelOverride != nil {
 			return empty, prompteval.ErrInvalid
 		}
 		if v.ModelOverride != nil {
@@ -188,15 +204,15 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 			r.Policy.Journal.Organize.Lite = *v.ModelOverride
 			r.Policy.Journal.Organize.Pro = *v.ModelOverride
 			r.Policy.Journal.Voice.Parameters = *v.ModelOverride
-		}
-		if err := s.resolvePromptModels(c.Request.Context(), &r.Policy); err != nil {
-			return empty, err
-		}
-		if source != "" {
+			if err := s.resolvePromptModels(c.Request.Context(), &r.Policy); err != nil {
+				return empty, err
+			}
 			r.ID = "comparison:" + evaluationDigest(struct {
 				ID     string
 				Policy promptconfig.Policy
 			}{source, r.Policy})
+		} else if err := s.bindEvaluationModel(r.Policy.Journal); err != nil {
+			return empty, err
 		}
 		candidates = append(candidates, prompteval.Candidate{Revision: r, Label: v.Label, SourceRevision: source})
 	}
@@ -210,7 +226,7 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 	if err != nil {
 		return empty, err
 	}
-	if err = s.resolvePromptModels(c.Request.Context(), &current.Policy); err != nil {
+	if err = s.bindEvaluationModel(current.Policy.Journal); err != nil {
 		return empty, err
 	}
 	judge := current.Policy.Journal.Organize.Pro

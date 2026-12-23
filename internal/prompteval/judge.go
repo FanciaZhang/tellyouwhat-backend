@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/journal/provider"
 	"io"
 	"math/big"
 	"net/http"
@@ -54,7 +55,7 @@ func (e *Engine) judge(ctx context.Context, budget *costcontrol.Controller, plan
 	}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"scores"}, "properties": map[string]any{"scores": map[string]any{"type": "array", "minItems": len(outputs), "maxItems": len(outputs), "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"candidate", "fidelity", "preservation", "intent", "style"}, "properties": properties}}}}
 	body := map[string]any{"store": false, "instructions": judgeInstructions, "input": string(input), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_evaluation_scores", "strict": true, "schema": schema}}}
-	plan.Judge.Apply(body)
+	plan.Judge.ApplyJournalText(body, true)
 	raw, _ := json.Marshal(body)
 	result.Request = raw
 	reserved, err := plan.Judge.Price.Cost(len(raw)+1024, plan.Judge.MaxOutputTokens)
@@ -81,8 +82,8 @@ func (e *Engine) judge(ctx context.Context, budget *costcontrol.Controller, plan
 		return result
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+e.Provider.APIKey)
-	response, err := http.DefaultClient.Do(request)
+	request.Header.Set("Authorization", "Bearer "+provider.ArkKey(e.Provider.BaseURL, plan.Judge.Model, e.Provider.APIKey, e.Provider.DeepSeekAPIKey))
+	response, err := evaluationHTTP.Do(request)
 	if err != nil {
 		result.Error = "judge_unavailable"
 		return result

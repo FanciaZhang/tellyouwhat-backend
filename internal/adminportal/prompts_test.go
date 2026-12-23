@@ -133,3 +133,53 @@ func TestPromptHTTPPublicationLifecycle(t *testing.T) {
 		t.Fatalf("audit count=%d err=%v", count, err)
 	}
 }
+
+func TestJournalEditorRetainsContentWithoutModelControls(t *testing.T) {
+	base := promptconfig.Defaults("ep-lite", "ep-pro", "ep-voice", 80)["journal"]
+	light := base.Journal.Organize.Lite
+	base.Journal.Voice.Lightweight = &light
+	base.Journal.Voice.PolishPrompt = "成稿时保留原话"
+	base.Journal.Organize.LiteMaxBooks = 78
+	before := promptsDigest(base)
+	v := promptEditorRevision(promptconfig.Revision{ID: "example", Scope: "journal", Policy: base})
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"ep-lite", "ep-pro", "ep-voice", "liteMax", "parameters", "lightweight", "reasoningEffort", "modelVersion"} {
+		if bytes.Contains(raw, []byte(k)) {
+			t.Fatalf("editor exposed %s", k)
+		}
+	}
+	var submitted promptconfig.Revision
+	if err := json.Unmarshal(raw, &submitted); err != nil {
+		t.Fatal(err)
+	}
+	if submitted.ID != "example" || submitted.Policy.Journal == nil {
+		t.Fatal("editor lost content")
+	}
+	j := submitted.Policy.Journal
+	j.Organize.Prompt = "整理内容"
+	j.Voice.Prompt = "校对口述"
+	// Simulate an old session or a forged payload. Only the content is writable.
+	j.Organize.LiteMaxBooks = 1
+	j.Organize.Pro.Model = "override"
+	j.Voice.Parameters.Model = "override"
+	j.Voice.Lightweight = &promptconfig.Parameters{Model: "override"}
+	resolved, err := resolveEditorPolicy(submitted.Policy, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resolved.Journal
+	if got.Organize.LiteMaxBooks != 78 || got.Organize.Prompt != "整理内容" || got.Voice.Prompt != "校对口述" || got.Voice.PolishPrompt != base.Journal.Voice.PolishPrompt || got.DefaultStyle != base.Journal.DefaultStyle || len(got.Styles) != len(base.Journal.Styles) || !got.Voice.AutomaticPunctuation || got.EntryTitlePrompt != base.Journal.EntryTitlePrompt {
+		t.Fatal("content or server settings changed")
+	}
+	for _, p := range []*promptconfig.Parameters{&got.Organize.Lite, &got.Organize.Pro, &got.Voice.Parameters, got.Voice.Lightweight} {
+		if p == nil || p.Model != promptconfig.JournalTextModel || p.ReasoningEffort != "" || p.TimeoutSeconds != 80 {
+			t.Fatal("untrusted settings retained", p)
+		}
+	}
+	if !matchesServerSettings(resolved, base) || matchesServerSettings(base, base) || promptsDigest(base) != before {
+		t.Fatal("publication does not agree with saved settings or mutated the base")
+	}
+}

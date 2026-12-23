@@ -102,7 +102,7 @@ func TestLiveVoiceDebugBrowser(t *testing.T) {
 	for _, id := range []string{settings["JOURNAL_ARK_LITE_MODEL_ID"], settings["JOURNAL_ARK_PRO_MODEL_ID"], model} {
 		configured[id] = price
 	}
-	s := &Server{auth: auth, now: time.Now, limiter: newRateLimiter(time.Now), config: Config{Environment: "development", Apps: []AdminApp{{ID: "journal", DisplayName: "告你手记"}}, WritesEnabled: true, ConfiguredPromptModels: configured, Prompts: prompts, Evaluations: &store, EvaluationSpeechPrice: speechPrice, PreviewSigningKey: bytes.Repeat([]byte{2}, 32)}}
+	s := &Server{auth: auth, now: time.Now, limiter: newRateLimiter(time.Now), config: Config{Environment: "development", Apps: []AdminApp{{ID: "journal", DisplayName: "告你手记"}}, WritesEnabled: true, ConfiguredPromptModels: configured, Prompts: prompts, Evaluations: &store, EvaluationTextPrice: price, EvaluationSpeechPrice: speechPrice, PreviewSigningKey: bytes.Repeat([]byte{2}, 32)}}
 	router.Use(s.securityAndRateLimit())
 	router.Use(limitAdminRequestBody())
 	adminhttpapi.RegisterHandlers(router, &adminHTTPServer{Server: s, Service: auth})

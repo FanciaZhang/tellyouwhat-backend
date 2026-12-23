@@ -40,7 +40,7 @@ function voiceLabPersist(invalidate=true) {
 async function voiceLabRestore(id=sessionStorage.getItem(voiceLabStorage()+':sample'),retainBusy=false) {
   const row=id?await voiceDrafts.get(voiceLab.owner,id):null;
   voiceLabReleaseAudio();
-  Object.assign(voiceLab,{id:row?.id||uuid(),title:row?.title||'文字样本',mode:row?.mode||'dictation',policy:structuredClone(row?.policy||voiceLab.config.current.policy),base:row?.base||voiceLab.config.current.id,style:row?.style||voiceLab.config.current.policy.journal.defaultStyle,words:row?.words||'',transcript:row?.transcript||'',results:row?.results||[],reference:row?.reference||null,task:row?.task||null,recording:row?.recording||null,candidate:null,busy:retainBusy,preview:null});
+  Object.assign(voiceLab,{id:row?.id||uuid(),title:row?.title||'文字样本',mode:row?.mode||'dictation',policy:editablePromptPolicy(row?.policy||voiceLab.config.current.policy),base:row?.base||voiceLab.config.current.id,style:row?.style||voiceLab.config.current.policy.journal.defaultStyle,words:row?.words||'',transcript:row?.transcript||'',results:row?.results||[],reference:row?.reference||null,task:row?.task||null,recording:row?.recording||null,candidate:null,busy:retainBusy,preview:null});
   if(voiceLab.task){voiceLab.task.caseID=voiceLab.id;voiceLab.task.starting=false;for(const b of voiceLab.task.batches)b.outputs=new Map();if(!voiceLab.task.started&&!voiceLab.task.startError)voiceLab.task=null;}
   if(row?.file)try{await voiceLabDecode(row.file);}catch{voiceLab.asset={file:row.file,name:row.file.name,pcm:null,url:URL.createObjectURL(row.file)};}
   if(row?.recording){const parts=await voiceDrafts.parts(voiceLab.owner,voiceLab.id,row.recording.id);if(parts.length){const file=new File(parts,[row.title||'恢复录音',row.recording.mime.includes('mp4')?'m4a':'webm'].join('.'),{type:row.recording.mime});try{await voiceLabDecode(file);voiceLab.recording=null;}catch{voiceLab.asset={file,name:file.name,pcm:null,url:URL.createObjectURL(file)};}}}
@@ -71,11 +71,7 @@ function voiceLabLock(busy) {
 }
 function voiceLabRender() {
   const v=voiceLab.policy.journal.voice,styles=voiceLab.policy.journal.styles;
-  const modelIDs=[...new Set([voiceLab.policy.journal.organize.lite.model,voiceLab.policy.journal.organize.pro.model,v.parameters.model,...(voiceLab.config.configuredModels||[])])];
-  const modelNames=voiceLab.config.modelNames||{[v.parameters.model]:'语音成稿模型'};
   const style=styles.find(s=>s.id===voiceLab.style)||styles[0];voiceLab.style=style.id;
-  // Reuse the existing model fields, but keep the lab draft separate from the publisher.
-  prompts.edit=voiceLab.policy;
   aiFrame('手记 · 语音调试','录一段或上传音频，检查转写，再反复调整成稿。',`
     <div class="lab-toolbar"><span class="chip">本机草稿 · 未发布</span><div><button class="quiet" id="lab-history" data-lab-lock>运行记录</button>${voiceLab.config.canPublish!==false?'<button class="secondary" id="lab-publish" data-lab-lock>转到发布管理</button>':''}</div></div>
     <div class="lab-samples"><label>调试样本<select id="lab-sample" data-lab-lock>${voiceLab.samples.map(c=>`<option value="${aiEscape(c.id)}" ${c.id===voiceLab.id?'selected':''}>${aiEscape(c.title)}</option>`).join('')}</select></label><button id="lab-new" class="quiet" data-lab-lock>新样本</button><details class="lab-sample-tools"><summary>管理样本</summary><label>样本名称<input id="lab-title" maxlength="80" value="${aiEscape(voiceLab.title)}" data-lab-lock></label><button id="lab-delete" class="quiet" data-lab-lock>删除本机样本</button></details></div>
@@ -101,7 +97,6 @@ function voiceLabRender() {
           <label>写作风格<select id="lab-style" data-lab-lock>${styles.filter(s=>s.enabled||s.id===voiceLab.style).map(s=>`<option value="${aiEscape(s.id)}" ${s.id===style.id?'selected':''}>${aiEscape(s.name)}</option>`).join('')}</select></label>
           <details><summary>风格提示词</summary><label>当前风格的要求<textarea id="lab-style-prompt" rows="6" maxlength="16000" data-lab-lock>${aiEscape(style.prompt)}</textarea></label></details>
 
-          <details><summary>整理模型与参数</summary>${promptParameters('journal.voice.parameters','最终成稿',{...voiceLab.config,modelCatalogAvailable:false,configuredModels:modelIDs,modelNames})}${voiceLab.config.modelCatalogAvailable!==false?'<button type="button" id="lab-model-catalog" data-lab-lock>选择其他可用模型</button>':''}<small class="muted">${aiEscape(v.parameters.model)}</small></details>
         </form>
         <button id="lab-reset" class="quiet" data-lab-lock>载入当前发布配置</button>
       </section>
@@ -111,7 +106,6 @@ function voiceLabRender() {
     <p class="muted lab-caption">音频、校对文本与保留版本先存本机。预览费用时上传样本，确认后才调用模型；服务器加密保留 7 天。删除本机样本不会删除服务器记录。</p>
   `,voiceLabBack);
   aiView().querySelectorAll('#lab-config-form input,#lab-config-form select,#lab-config-form textarea,#lab-config-form button').forEach(el=>el.setAttribute('data-lab-lock',''));
-  aiView().querySelector('[data-prompt-model]')?.remove();
   $('#lab-config-form').onsubmit=e=>e.preventDefault();
   const updateRules=e=>{
     const el=e.target;
@@ -120,15 +114,9 @@ function voiceLabRender() {
     else if(el.id==='lab-words')voiceLab.words=el.value;
     else if(el.id==='lab-punctuation')v.automaticPunctuation=el.checked;
     else if(el.id==='lab-numbers')v.normalizeNumbers=el.checked;
-    else if(el.name) {
-      const keys=el.name.split('.'),last=keys.pop();const target=keys.reduce((o,k)=>o[k],voiceLab.policy);
-      target[last]=el.type==='number'?(el.value===''?null:Number(el.value)):el.value;
-      if(last==='model'){delete target.foundationModel;delete target.modelVersion;delete target.price;}
-    }
     voiceLabPersist();
   };
   $('#lab-config-form').oninput=updateRules;$('.lab-asr-settings').oninput=updateRules;
-  if($('#lab-model-catalog'))$('#lab-model-catalog').onclick=()=>{const back=()=>{aiNavigate('voice-lab');voiceLabRender();};promptModelPicker('journal.voice.parameters',{back,select:(version,model)=>{Object.assign(v.parameters,{model:version.ModelId,foundationModel:model.Name,modelVersion:version.ModelVersion});delete v.parameters.price;voiceLab.config.modelNames ||= {};voiceLab.config.modelNames[version.ModelId]=model.DisplayName||model.Name;voiceLabPersist();back();}});};
   $('#lab-style').onchange=e=>{voiceLab.style=e.target.value;$('#lab-style-prompt').value=styles.find(s=>s.id===voiceLab.style).prompt;voiceLabPersist();};
   $('#lab-transcript').oninput=e=>{voiceLab.transcript=e.target.value;voiceLabPersist();voiceLabCount();voiceLabLock(false);};
   $('#lab-file').onchange=e=>{const file=e.target.files[0];if(file)voiceLabLoad(file);e.target.value='';};
@@ -288,7 +276,7 @@ async function voiceLabPrepare(stage,retryTask=null) {
     if(stage==='transcription'&&!whole){task.indices=indices||samples.map((_,i)=>i);task.asr=retryTask?.asr||{samples,outputs:Array(samples.length).fill(null)};}
     voiceLab.task=task;voiceLabPersist(false);
     voiceLabStatus('正在保存调试草稿与样本…');
-    const draft=await voiceLabAPI('/api/v1/ai/voice-debug/drafts',{method:'POST',csrfRequired:true,idempotent:true,body:{scope:'journal',baseVersion:task.base,policy:task.policy}});task.draft=draft;
+    const draft=await voiceLabAPI('/api/v1/ai/voice-debug/drafts',{method:'POST',csrfRequired:true,idempotent:true,body:{scope:'journal',baseVersion:task.base,policy:editablePromptPolicy(task.policy)}});task.draft=draft;
     for(let i=0;i<samples.length;i++) {
       if(task.cancelled||!voiceLabActive()||voiceLab.task!==task)throw new Error('已停止准备。');
       await voiceLabAPI(evaluationPath+'/samples',{method:'POST',csrfRequired:true,body:samples[i]});
@@ -397,7 +385,7 @@ async function voiceLabFromRun(run){
  if(!voiceLabActive()||voiceLab.id!==id||generation!==ai.generation)return;
  const style=samples?.[0]?.voice.writingStyle||candidate.policy.journal.defaultStyle;
  const source=samples?samples.map(sample=>sample.voice.transcript).join(''):outputs.map(o=>o.transcript||o.text||'').join('\n');
- Object.assign(voiceLab,{title:run.plan.samples[0]?.name||'历史调试',transcript:source,policy:structuredClone(candidate.policy),base:candidate.baseVersion||voiceLab.config.current.id,style,results:run.plan.samples[0]?.kind==='voice'?[{id:uuid(),name:'历史成稿',outputs,source,policy:candidate.policy,style,at:run.createdAt,draft:candidate.id}]:[]});
+ Object.assign(voiceLab,{title:run.plan.samples[0]?.name||'历史调试',transcript:source,policy:editablePromptPolicy(candidate.policy),base:candidate.baseVersion||voiceLab.config.current.id,style,results:run.plan.samples[0]?.kind==='voice'?[{id:uuid(),name:'历史成稿',outputs,source,policy:candidate.policy,style,at:run.createdAt,draft:candidate.id}]:[]});
  await voiceLabPersist(false);voiceLab.samples=await voiceDrafts.list(voiceLab.owner);voiceLabRender();voiceLabStatus('原文与规则已载入本机新样本；未重新调用模型。');
 }
 function voiceLabRenderFailures(task) {
@@ -432,6 +420,6 @@ function voiceLabRenderResults() {
   node.querySelectorAll('[data-lab-keep]').forEach(button=>button.onclick=()=>{const r=results.find(r=>r.id===button.dataset.labKeep);r.kept=!r.kept;voiceLab.reference=r.id;voiceLabPersist(false);voiceLabRenderResults();});
   node.querySelectorAll('[data-lab-copy]').forEach(button=>button.onclick=async()=>{try{await navigator.clipboard.writeText(results.find(r=>r.id===button.dataset.labCopy).outputs.map(o=>o.text||'').join('\n\n'));voiceLabStatus('已复制成稿。');}catch{voiceLabStatus('无法使用剪贴板，请导出文本。',true);}});
   node.querySelectorAll('[data-lab-export]').forEach(button=>button.onclick=()=>{const r=results.find(r=>r.id===button.dataset.labExport);voiceLab.exports ||= new Map();if(!voiceLab.exports.has(r.id))voiceLab.exports.set(r.id,URL.createObjectURL(new Blob([r.outputs.map(o=>o.text||'').join('\n\n')],{type:'text/plain;charset=utf-8'})));const link=document.createElement('a');link.href=voiceLab.exports.get(r.id);link.download=(r.name||'手记成稿').replace(/[\\/:*?"<>|]/g,'_')+'.txt';link.click();});
-  node.querySelectorAll('[data-lab-use]').forEach(button=>button.onclick=()=>{const r=results.find(r=>r.id===button.dataset.labUse);voiceLab.policy=structuredClone(r.policy);voiceLab.style=r.style;voiceLabPersist();voiceLabRender();$('#lab-prompt').focus();});
+  node.querySelectorAll('[data-lab-use]').forEach(button=>button.onclick=()=>{const r=results.find(r=>r.id===button.dataset.labUse);voiceLab.policy=editablePromptPolicy(r.policy);voiceLab.style=r.style;voiceLabPersist();voiceLabRender();$('#lab-prompt').focus();});
   if($('#lab-diff'))$('#lab-diff').onchange=e=>{const a=reference.outputs.map(o=>o.text||'').join('\n\n'),b=candidate.outputs.map(o=>o.text||'').join('\n\n');node.querySelector('[data-lab-prose="0"]').innerHTML=e.target.checked?evaluationTextDifference(b,a,'del'):aiEscape(a);node.querySelector('[data-lab-prose="1"]').innerHTML=e.target.checked?evaluationTextDifference(a,b,'ins'):aiEscape(b);};
 }
