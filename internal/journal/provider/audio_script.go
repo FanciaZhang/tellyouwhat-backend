@@ -9,12 +9,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
 const (
 	AudioScriptOperation  = "journal.audio_story.script"
 	AudioScriptVersion    = "journal-audio-script-v12"
-	AudioScriptModel      = "deepseek-v4-1-flash-261214"
+	AudioScriptModel      = promptconfig.JournalTextModel
 	AudioScriptMaxRunes   = 6000
 	AudioScriptMaxPhrases = 650
 	audioScriptOutput     = 32000
@@ -233,7 +234,7 @@ func (c *Client) WriteAudioScript(ctx context.Context, manuscript AudioManuscrip
 	// longer than three minutes. Keep the earlier job/cancellation deadline.
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
-	usage, err := c.respond(ctx, data, AudioScriptVersion)
+	usage, err := c.respond(ctx, data, AudioScriptVersion, AudioScriptModel)
 	output := usage.OutputText
 	usage.OutputText = ""
 	if err != nil {

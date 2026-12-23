@@ -29,7 +29,7 @@ func (s *OrganizationService) CreateMetadata(ctx context.Context, principal atte
 		Digest: hex.EncodeToString(digest[:]), State: "queued", Revision: 1, CreatedAt: now,
 		ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now, Metadata: true, PostMetadata: input.PostOrganization, MetadataInput: &input}
 	if s.Prompts != nil {
-		revision, err := s.Prompts.Current("journal")
+		revision, err := s.Prompts.CurrentJournalText()
 		if err != nil {
 			return OrganizationJob{}, err
 		}

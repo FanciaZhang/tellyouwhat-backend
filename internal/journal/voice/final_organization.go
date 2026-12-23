@@ -222,7 +222,7 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 	estimate := max(parameters.MaxOutputTokens, sourceRunes+16*number+2048)
 	payload := map[string]any{"store": false, "input": string(input), "instructions": instructions,
 		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_full_recording", "strict": true, "schema": finalOrganizationSchema(redraft != "")}}}
-	parameters.ApplyWithoutOutputLimit(payload)
+	parameters.ApplyJournalText(payload, false)
 	body, err := json.Marshal(payload)
 	return PreparedRewrite{Body: body, Parameters: parameters, Version: version, TimeoutSeconds: organizationTimeoutSeconds, EstimatedOutputTokens: estimate}, err
 }

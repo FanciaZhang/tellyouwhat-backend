@@ -248,7 +248,8 @@ const journalNarrativeFocusInstructions = `
 const authorNarratorInstructions = `
 所有 turns 已确认为 narrator 本人的口述，用第一人称“我”记录。原话中的第三人称和引语是在谈论其他人，不能把他们的行动改归作者。姓名以原话明确确认为准；保留亲属称呼、昵称/别名，不扩写、缩写或猜性别。词汇提示和旧 AI 正文不授权改名。`
 
-const proseSelfCorrectionInstructions = `当场改口只写最后明确确认的事实，把旧说法和仅用来否定它的句子一起省去。旧稿在原处替换。正文不要写“不是 A，而是 B”。
+const proseSelfCorrectionInstructions = `先分清「说错了」和「事情变了」。只有说话人否定自己刚才的说法才算改口。计划变更、前后价格、数量增减、原定与实际、先后两次测量都是经历，正文必须写全变化前后的数值、单位、时点和条件。例：“原约九点，后来推到十点”保留两次时间，“九点，口误，是十点”只写十点。同一句里两种情况并存时逐项处理，不能用一次口误消掉另一件事的旧值。
+当场改口只写最后明确确认的事实，把旧说法和仅用来否定它的句子一起省去。旧稿在原处替换。正文不要写“不是 A，而是 B”。
 “我点的不是牛肉面，是番茄鸡蛋面”→“我点了番茄鸡蛋面”。“还没付款，不是已经付款”→“还没付款”。“我刚才说图书馆上午开门，说错了，是中午开门”→“图书馆中午开门”。
 保留有独立含义的否定、真实对照和不确定性。用户明确讲述的改口经历或反应则按原意保留。`
 
@@ -408,17 +409,24 @@ func preparePolish(ctx context.Context, p PolishRequest, style promptconfig.Styl
 		omissionSchema["items"].(map[string]any)["properties"].(map[string]any)["sourceID"] = map[string]any{"type": "string", "enum": currentSourceIDs}
 	}
 	narratorPrompt := narratorInstructions
+	hasOtherSpeaker := p.Narrator != nil && slices.ContainsFunc(p.Targets, func(target PolishTarget) bool {
+		return slices.ContainsFunc(target.Turns, func(turn SourceUtterance) bool {
+			return turn.PersonID != "" && turn.PersonID != p.Narrator.PersonID
+		})
+	})
 	confirmedAuthorOnly := p.Narrator != nil && len(sources) > 0 && !slices.ContainsFunc(sources, func(source SourceUtterance) bool { return source.PersonID != p.Narrator.PersonID })
 	if confirmedAuthorOnly {
 		narratorPrompt = authorNarratorInstructions
+	} else if hasOtherSpeaker {
+		narratorPrompt += "\n已确认的其他说话人若在原话中明确自报姓名或昵称，首次叙述时同时保留其确认称呼和自报名字，后文按原话自然指代。姓名是事实，不能当作寒暄删掉。引语、角色扮演、假设或身份未定时不要据此认人。"
 	}
 	fullAuthorDraft := confirmedAuthorOnly && !slices.ContainsFunc(p.Targets, func(target PolishTarget) bool { return !target.CompleteSource })
 	if fullAuthorDraft {
 		schema["properties"].(map[string]any)["checks"] = map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string", "maxLength": 160}}
 		schema["required"] = append([]string{"checks"}, schema["required"].([]string)...)
-		narratorPrompt += "\n先输出 checks，依次用八项短摘录：①名字字形与对应对象；②能力/条件和意愿；③他人告知（只摘‘说/告诉’所在句，不越过句号；明确连续引语除外）；④推测与来源（句号后的应该/可能归本项，未再明示说话人就标‘来源未明确’）；⑤开头立场，不加时间；⑥改口后最终确认的事实/数字（只摘新值）；⑦按输入时间最后一条仍成立的实质原话；⑧影响正文理解且未决的指代/事实，只摘上下文中的候选，不默选。无内容写‘无’，不写推理或自评分。归属示例：‘师傅说换了电容。以后应该稳定了’须摘为‘他人告知：师傅说换了电容。’和‘推测：以后应该稳定了；来源未明确。’，不可把预测摘到师傅名下。再生成正文，所有‘某人说/也说’仅承载③明示的内容，④不补来源；保住①②⑤⑥⑦，不为通顺改义。先完成正文，再在 questions 为⑧提供可作答的选项及精确修改；不能用泛指回避有限候选。"
+		narratorPrompt += "\n先输出 checks，依次用八项短摘录：①名字字形与对应对象；②能力/条件和意愿；③他人告知（只摘‘说/告诉’所在句，不越过句号；明确连续引语除外）；④推测与来源（句号后的应该/可能归本项，未再明示说话人就标‘来源未明确’）；⑤开头立场，不加时间；⑥真实变化逐对摘取原值与新值，只有明确说错的口误才只摘纠正值；⑦按输入时间最后一条仍成立的实质原话；⑧影响正文理解且未决的指代/事实，只摘上下文中的候选，不默选。无内容写‘无’，不写推理或自评分。归属示例：‘师傅说换了电容。以后应该稳定了’须摘为‘他人告知：师傅说换了电容。’和‘推测：以后应该稳定了；来源未明确。’，不可把预测摘到师傅名下。再生成正文，所有‘某人说/也说’仅承载③明示的内容，④不补来源；保住①②⑤⑥⑦，不为通顺改义。先完成正文，再在 questions 为⑧提供可作答的选项及精确修改；不能用泛指回避有限候选。"
 	}
-	body := map[string]any{"store": false, "instructions": narratorPrompt + journalNarrativeFocusInstructions + narrativeSelectionInstructions + "\n" + polishInstructions + scenePrompt + "\n本次写作风格：" + style.Prompt, "input": string(input), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_narrative_v38", "strict": true, "schema": schema}}}
+	body := map[string]any{"store": false, "instructions": narratorPrompt + journalNarrativeFocusInstructions + narrativeSelectionInstructions + "\n" + polishInstructions + scenePrompt + "\n本次写作风格：" + style.Prompt, "input": string(input), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_narrative_v39", "strict": true, "schema": schema}}}
 	timeout := 40
 	if fullAuthorDraft {
 		if p.wholeNarrative {
@@ -429,11 +437,7 @@ func preparePolish(ctx context.Context, p PolishRequest, style promptconfig.Styl
 			parameters.Temperature = &stable
 		}
 	}
-	if p.Narrator != nil && slices.ContainsFunc(p.Targets, func(target PolishTarget) bool {
-		return slices.ContainsFunc(target.Turns, func(turn SourceUtterance) bool {
-			return turn.PersonID != "" && turn.PersonID != p.Narrator.PersonID
-		})
-	}) {
+	if hasOtherSpeaker {
 		timeout = 90
 	}
 	if p.durableOrganization && len(p.Targets) > 8 {

@@ -23,7 +23,7 @@ func normalizeGeneratedStructures(r Revision, s Snapshot) Revision {
 	}
 	names := map[string]string{}
 	claim := func(id string) string {
-		if id == "" || validID(id) {
+		if strings.TrimSpace(id) == "" || validID(id) {
 			return id
 		}
 		if fresh, ok := names[id]; ok {
@@ -84,6 +84,40 @@ func normalizeGeneratedStructures(r Revision, s Snapshot) Revision {
 				r.SourcePartitions[i].Segments[j].BlockIDs[k] = ref(id)
 			}
 		}
+	}
+
+	// Fresh commands have no document identity yet. Never rewrite their
+	// targets, evidence or the IDs of commands being resolved.
+	for i := range r.ParagraphCommands {
+		r.ParagraphCommands[i].ID = claim(r.ParagraphCommands[i].ID)
+	}
+	for i := range r.FormatCommands {
+		r.FormatCommands[i].ID = claim(r.FormatCommands[i].ID)
+	}
+	for i := range r.MoveCommands {
+		r.MoveCommands[i].ID = claim(r.MoveCommands[i].ID)
+	}
+	for i := range r.DiagramEdits {
+		r.DiagramEdits[i].ID = claim(r.DiagramEdits[i].ID)
+	}
+	for i := range r.JourneyEdits {
+		r.JourneyEdits[i].ID = claim(r.JourneyEdits[i].ID)
+	}
+	for i := range r.TableEdits {
+		r.TableEdits[i].ID = claim(r.TableEdits[i].ID)
+	}
+	for i := range r.TimelineEdits {
+		r.TimelineEdits[i].ID = claim(r.TimelineEdits[i].ID)
+	}
+	for i := range r.SemanticState.Entities {
+		r.SemanticState.Entities[i].ID = claim(r.SemanticState.Entities[i].ID)
+	}
+	for i := range r.SemanticState.Outline {
+		r.SemanticState.Outline[i].ID = claim(r.SemanticState.Outline[i].ID)
+	}
+	for i := range r.SemanticState.UnresolvedMentions {
+		m := &r.SemanticState.UnresolvedMentions[i]
+		m.ID, m.EntityID = claim(m.ID), ref(m.EntityID)
 	}
 	return r
 }

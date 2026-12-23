@@ -96,7 +96,7 @@ func (s *OrganizationService) Create(ctx context.Context, principal attestation.
 		job.Progress.TotalFragments = plan.fragmentCount()
 	}
 	if s.Prompts != nil {
-		policy, err := s.Prompts.Current("journal")
+		policy, err := s.Prompts.CurrentJournalText()
 		if err != nil {
 			return OrganizationJob{}, err
 		}

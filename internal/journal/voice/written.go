@@ -166,7 +166,7 @@ func prepareWritten(plan OrganizationPlan, retries int, settings *promptconfig.J
 		estimate += 2048 * retries
 	}
 	payload := map[string]any{"store": false, "stream": true, "instructions": instructions, "input": string(raw), "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_written", "strict": true, "schema": writtenFormat(proof)}}}
-	params.ApplyWithoutOutputLimit(payload)
+	params.ApplyJournalText(payload, false)
 	body, err := json.Marshal(payload)
 	return PreparedRewrite{Body: body, Parameters: params, Version: version, TimeoutSeconds: organizationTimeoutSeconds, EstimatedOutputTokens: estimate}, err
 }

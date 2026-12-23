@@ -62,6 +62,11 @@ func TestReflowExactTextAndInstructionProvenance(t *testing.T) {
 	if err := r.Validate(s); err != nil {
 		t.Fatal(err)
 	}
+	r.ParagraphCommands[0].ID = "reflow-unordered-pack-items"
+	r = normalizeGeneratedStructures(r, s)
+	if !validID(r.ParagraphCommands[0].ID) || r.Validate(s) != nil {
+		t.Fatal("list command rejected")
+	}
 	r.ParagraphCommands[0].Fragments[1].Text = "手机、"
 	if r.Validate(s) == nil {
 		t.Fatal("reflow rewrote source text")
@@ -92,5 +97,36 @@ func TestReflowNeverCreatesPunctuationOnlyParagraphs(t *testing.T) {
 	got := coalesceReflowSeparators(parts)
 	if len(got) != 3 || got[1].Text != "水杯、" || got[1].Style != "unorderedListItem" {
 		t.Fatal(got)
+	}
+}
+
+func TestNewCommandNamesDoNotGrantAuthorityOverDocumentReferences(t *testing.T) {
+	s, r := journeyEditRevisionFixture()
+	r.JourneyEdits[0].ID = "edit-first"
+	r = normalizeGeneratedStructures(r, s)
+	if !validID(r.JourneyEdits[0].ID) || r.Validate(s) != nil {
+		t.Fatal("valid journey command rejected")
+	}
+	r.JourneyEdits[0].SourceID = "edit-first"
+	if normalizeGeneratedStructures(r, s).Validate(s) == nil {
+		t.Fatal("unknown source accepted")
+	}
+
+	r, s = diagramEditRevisionFixture()
+	r.DiagramEdits[0].ID = "rename-topic"
+	r = normalizeGeneratedStructures(r, s)
+	if r.Validate(s) != nil {
+		t.Fatal("valid diagram command rejected")
+	}
+	r.DiagramEdits[0].Actions[0].Update.NodeID = "rename-topic"
+	if normalizeGeneratedStructures(r, s).Validate(s) == nil {
+		t.Fatal("unknown node accepted")
+	}
+
+	state := SemanticState{Entities: []Entity{{ID: "person-a"}, {ID: "person-a"}}, UnresolvedMentions: []Mention{{ID: "mention", EntityID: "person-a"}, {ID: "other", EntityID: "unknown"}}}
+	state = normalizeGeneratedStructures(Revision{SemanticState: state}, Snapshot{}).SemanticState
+	id := state.Entities[0].ID
+	if !validID(id) || state.Entities[1].ID != id || state.UnresolvedMentions[0].EntityID != id || state.UnresolvedMentions[1].EntityID != "unknown" {
+		t.Fatal("inconsistent local names")
 	}
 }

@@ -38,6 +38,10 @@ func (p Parameters) Validate() error {
 		return ErrInvalid
 	}
 	switch p.ReasoningEffort {
+	case "":
+		if p.Model != JournalTextModel {
+			return ErrInvalid
+		}
 	case "disabled", "minimal", "low", "medium", "high":
 	default:
 		return ErrInvalid
@@ -58,7 +62,11 @@ func (p Parameters) Apply(body map[string]any) {
 // used for cost reservation must not also truncate a manuscript.
 func (p Parameters) ApplyWithoutOutputLimit(body map[string]any) {
 	body["model"] = p.Model
-	if p.ReasoningEffort == "disabled" {
+	if p.ReasoningEffort == "" && p.Model == JournalTextModel {
+		delete(body, "thinking")
+		delete(body, "reasoning")
+		delete(body, "reasoning_effort")
+	} else if p.ReasoningEffort == "disabled" {
 		body["thinking"] = map[string]string{"type": "disabled"}
 	} else {
 		body["thinking"] = map[string]string{"type": "enabled"}

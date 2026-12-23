@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
 const (
@@ -123,15 +124,25 @@ func (c *Client) RatingItems(ctx context.Context, req RatingRequest) ([]RatingIt
 		content = append(content, map[string]any{"type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg})
 	}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "required": required, "properties": fields}
-	body, err := json.Marshal(map[string]any{
-		"model": c.config.LiteModel, "store": false, "temperature": 0, "thinking": map[string]any{"type": "disabled"}, "max_output_tokens": RatingOutput,
+	payload := map[string]any{
+		"store": false, "temperature": 0,
 		"instructions": prompt, "input": []any{map[string]any{"role": "user", "content": content}},
 		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_rating_photo_v10", "strict": true, "schema": schema}},
-	})
+	}
+	model := promptconfig.JournalTextModel
+	if len(req.Photos) > 0 {
+		model = c.config.LiteModel
+		payload["thinking"] = map[string]string{"type": "disabled"}
+		payload["max_output_tokens"] = RatingOutput
+	} else {
+		payload["max_output_tokens"] = promptconfig.JournalTextOutputLimit
+	}
+	payload["model"] = model
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, Result{}, err
 	}
-	usage, err := c.respond(ctx, body, ratingVersion)
+	usage, err := c.respond(ctx, body, ratingVersion, model)
 	if err != nil {
 		return nil, usage, err
 	}

@@ -16,7 +16,7 @@ func Freeze(ctx context.Context, c *Cache) (context.Context, error) {
 	if _, ok := FromContext(ctx); ok {
 		return ctx, nil
 	}
-	r, err := c.Current("journal")
+	r, err := c.CurrentJournalText()
 	if err != nil {
 		return ctx, err
 	}

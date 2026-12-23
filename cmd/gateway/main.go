@@ -576,10 +576,18 @@ func buildAppHandler(
 			storage.background.Add(1)
 			go func() { defer storage.background.Done(); imageService.Run(ctx) }()
 		}
+		// Use the same Journal project credential as the DeepSeek script writer.
+		// Deployments without the audio service can authorize the regular Ark key.
+		deepSeekKey := ""
+		if audio := appConfig.JournalAudioStory; audio != nil {
+			deepSeekKey = audio.APIKey
+		}
+		// Do not replay paid requests or forward project keys on a redirect.
+		journalHTTP := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		var model journalprovider.Organizer = journalprovider.New(journalprovider.Config{
-			BaseURL: appConfig.JournalAI.BaseURL, APIKey: appConfig.JournalAI.APIKey,
+			BaseURL: appConfig.JournalAI.BaseURL, APIKey: appConfig.JournalAI.APIKey, DeepSeekAPIKey: deepSeekKey,
 			LiteModel: appConfig.JournalAI.LiteModel, ProModel: appConfig.JournalAI.ProModel,
-		}, &http.Client{})
+		}, journalHTTP)
 		if costController != nil {
 			budgeted := journalprovider.NewBudgetedClient(model, costController, string(app.ID), platform.AICost.JournalArk)
 			dependencies.JournalRatings = budgeted
@@ -634,7 +642,10 @@ func buildAppHandler(
 			}
 			voiceLogger := logger.With("app_id", app.ID, "component", "journal_voice")
 			var speech voice.Speech = voice.ASR{Config: appConfig.VoiceASR, Prompts: storage.prompts}
-			var rewriter voice.Rewriter = voice.ArkRewriter{BaseURL: appConfig.JournalAI.BaseURL, APIKey: appConfig.JournalAI.APIKey, Model: appConfig.VoiceModel, Logger: voiceLogger}
+			var rewriter voice.Rewriter = voice.ArkRewriter{
+				BaseURL: appConfig.JournalAI.BaseURL, APIKey: appConfig.JournalAI.APIKey, DeepSeekAPIKey: deepSeekKey,
+				Model: appConfig.VoiceModel, Logger: voiceLogger, HTTP: journalHTTP,
+			}
 			if costController != nil {
 				speech = voice.NewBudgetedSpeech(speech, costController, string(app.ID), platform.AICost.JournalSpeech)
 				rewriter = voice.NewBudgetedRewriter(rewriter, costController, string(app.ID), platform.AICost.JournalArk)

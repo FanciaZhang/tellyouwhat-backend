@@ -28,7 +28,17 @@ type Result struct {
 	ConfigVersion  string `json:"configVersion"`
 }
 
-type Config struct{ BaseURL, APIKey, LiteModel, ProModel string }
+type Config struct{ BaseURL, APIKey, LiteModel, ProModel, DeepSeekAPIKey string }
+
+// The model-ID key is scoped to the Journal gateway and the first-party Ark
+// endpoint. Image requests and saved endpoint jobs keep the original key.
+func ArkKey(baseURL, model, apiKey, deepSeekKey string) string {
+	if model == promptconfig.JournalTextModel && deepSeekKey != "" && strings.TrimRight(baseURL, "/") == "https://ark.cn-beijing.volces.com/api/v3" {
+		return deepSeekKey
+	}
+	return apiKey
+}
+
 type Client struct {
 	config Config
 	http   *http.Client
@@ -62,7 +72,7 @@ func (c *Client) Organize(ctx context.Context, request contracts.OrganizeRequest
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(prepared.Parameters.TimeoutSeconds)*time.Second)
 	defer cancel()
-	metered, err := c.respond(ctx, prepared.Body, prepared.Version)
+	metered, err := c.respond(ctx, prepared.Body, prepared.Version, prepared.Parameters.Model)
 	if err != nil {
 		return metered, err
 	}
@@ -167,7 +177,6 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 	}
 	payload := map[string]any{
 		"store":        false,
-		"thinking":     map[string]any{"type": "disabled"},
 		"instructions": settings.Prompt + "\n\n" + promptconfig.TagSelectionPrompt + ratingTemplatePrompt,
 		"input":        string(input),
 		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_organize", "strict": true, "schema": organizationSchema()}},
@@ -206,7 +215,7 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 		parameters.ReasoningEffort = "disabled"
 	}
 
-	parameters.Apply(payload)
+	parameters.ApplyJournalText(payload, true)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return PreparedOrganize{}, nil, fmt.Errorf("encode Responses API request: %w", err)
@@ -219,13 +228,13 @@ type providerStatus int
 
 func (s providerStatus) Error() string { return fmt.Sprintf("provider status %d", int(s)) }
 
-func (c *Client) respond(ctx context.Context, encoded []byte, version string) (Result, error) {
+func (c *Client) respond(ctx context.Context, encoded []byte, version, model string) (Result, error) {
 	url := strings.TrimRight(c.config.BaseURL, "/") + "/responses"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 	if err != nil {
 		return Result{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+	req.Header.Set("Authorization", "Bearer "+ArkKey(c.config.BaseURL, model, c.config.APIKey, c.config.DeepSeekAPIKey))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
