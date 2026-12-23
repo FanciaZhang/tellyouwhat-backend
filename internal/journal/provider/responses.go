@@ -31,7 +31,7 @@ type Result struct {
 type Config struct{ BaseURL, APIKey, LiteModel, ProModel, DeepSeekAPIKey string }
 
 // The model-ID key is scoped to the Journal gateway and the first-party Ark
-// endpoint. Image requests and saved endpoint jobs keep the original key.
+// endpoint. Requests for other models keep the original key.
 func ArkKey(baseURL, model, apiKey, deepSeekKey string) string {
 	if model == promptconfig.JournalTextModel && deepSeekKey != "" && strings.TrimRight(baseURL, "/") == "https://ark.cn-beijing.volces.com/api/v3" {
 		return deepSeekKey

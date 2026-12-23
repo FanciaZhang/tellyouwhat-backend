@@ -36,7 +36,7 @@ func TestPostOrganizationBudgetIsNotTheProviderLimit(t *testing.T) {
 	}
 }
 
-func TestRatingRoutesTextAndPhotosSeparately(t *testing.T) {
+func TestRatingUsesDeepSeekAndDisablesThinkingOnlyForPhotos(t *testing.T) {
 	requests := make(chan map[string]any, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -51,27 +51,56 @@ func TestRatingRoutesTextAndPhotosSeparately(t *testing.T) {
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "original", DeepSeekAPIKey: "dedicated", LiteModel: "image-model"}, server.Client())
-	for _, photos := range [][]string{nil, {"fixture"}} {
-		_, _, _ = c.RatingItems(t.Context(), RatingRequest{Excerpt: "白切鸡2星", Discover: true, Photos: photos})
+	for _, req := range []RatingRequest{
+		{Excerpt: "白切鸡2星", Discover: true},
+		{Photos: []string{"dish"}},
+		{Photos: []string{"latte", "room"}, Scene: "drinks", Excerpt: "拿铁3星，环境好", Targets: []string{"环境", "服务"}},
+	} {
+		_, _, _ = c.RatingItems(t.Context(), req)
 		var b map[string]any
 		select {
 		case b = <-requests:
 		default:
 			t.Fatal("missing request")
 		}
-		if len(photos) > 0 {
-			if b["model"] != "image-model" || b["thinking"] == nil || b["max_output_tokens"] != float64(RatingOutput) {
-				t.Fatal("changed image handling")
-			}
-			continue
+		if b["model"] != promptconfig.JournalTextModel || b["max_output_tokens"] != float64(100000) || b["store"] != false {
+			t.Fatal("wrong rating request settings")
 		}
-		if b["model"] != promptconfig.JournalTextModel || b["max_output_tokens"] != float64(100000) {
-			t.Fatal("text route")
-		}
-		for _, key := range []string{"thinking", "reasoning", "reasoning_effort"} {
+		for _, key := range []string{"reasoning", "reasoning_effort"} {
 			if _, ok := b[key]; ok {
 				t.Fatal(key)
 			}
+		}
+		thinking, present := b["thinking"]
+		if len(req.Photos) == 0 {
+			if present {
+				t.Fatal("text ratings must omit thinking")
+			}
+			continue
+		}
+		if v, ok := thinking.(map[string]any); !ok || v["type"] != "disabled" || len(v) != 1 {
+			t.Fatal("photo ratings must disable thinking")
+		}
+		format := b["text"].(map[string]any)["format"].(map[string]any)
+		fields := format["schema"].(map[string]any)["properties"].(map[string]any)
+		dish := fields["dishes"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+		image, room := dish["image"].(map[string]any), fields["roomImage"].(map[string]any)
+		maxIndex := float64(len(req.Photos))
+		if image["minimum"] != 1.0 || image["maximum"] != maxIndex || room["minimum"] != 0.0 || room["maximum"] != maxIndex {
+			t.Fatal("invalid image bounds")
+		}
+		box := dish["bbox"].(map[string]any)
+		coord := box["items"].(map[string]any)
+		if box["minItems"] != 4.0 || box["maxItems"] != 4.0 || coord["type"] != "integer" || coord["minimum"] != 0.0 || coord["maximum"] != 1000.0 {
+			t.Fatal("invalid photo box schema")
+		}
+		if n := float64(len(req.Targets)); n > 0 {
+			reviews := fields["reviews"].(map[string]any)
+			if reviews["minItems"] != n || reviews["maxItems"] != n {
+				t.Fatal("expected one review per target")
+			}
+		} else if _, ok := fields["reviews"]; ok {
+			t.Fatal("unexpected reviews without targets")
 		}
 	}
 }

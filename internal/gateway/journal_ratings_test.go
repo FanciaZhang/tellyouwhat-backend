@@ -15,6 +15,7 @@ import (
 
 	model "github.com/tellyouwhat/backend/internal/journal/provider"
 	"github.com/tellyouwhat/backend/internal/platform/appregistry"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/usage"
 )
@@ -64,16 +65,17 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 					return
 				}
 				var input struct {
-					Store *bool
-					Model string
-					Input []struct {
+					Store    *bool
+					Model    string
+					Thinking struct{ Type string }
+					Input    []struct {
 						Content []struct {
 							URL  string `json:"image_url"`
 							Text string `json:"text"`
 						}
 					}
 				}
-				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != "journal-lite" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[1].URL != "data:image/jpeg;base64,"+encoded {
+				if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Store == nil || *input.Store || input.Model != promptconfig.JournalTextModel || input.Thinking.Type != "disabled" || len(input.Input) != 1 || len(input.Input[0].Content) != 2 || input.Input[0].Content[1].URL != "data:image/jpeg;base64,"+encoded {
 					t.Error("unexpected Ark photo request")
 				}
 				if tc.label == "long journal" {
@@ -86,7 +88,7 @@ func TestRatingPhotoAdmissionAndArkGrounding(t *testing.T) {
 				if tc.label == "invalid then valid" && attempt == 1 {
 					output = "bad json"
 				}
-				fmt.Fprintf(w, `{"status":"completed","model":"journal-lite","usage":{"input_tokens":331,"output_tokens":45},"output":[{"content":[{"type":"output_text","text":%q}]}]}`, output)
+				fmt.Fprintf(w, `{"status":"completed","model":%q,"usage":{"input_tokens":331,"output_tokens":45},"output":[{"content":[{"type":"output_text","text":%q}]}]}`, input.Model, output)
 			}))
 			defer upstream.Close()
 			limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: tc.dailyTokens, MonthlyTokensPerTransaction: 200000})
