@@ -106,11 +106,22 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 	}
 }
 
-func TestWriterEffectsNeedAnActualAudibleActionButDoNotChangeTheWords(t *testing.T) {
+func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 	for _, tc := range []struct {
 		words, evidence, anchor string
 		want                    bool
 	}{
+		{"坏人过来了。", "坏人过来了", "过来", true},
+		{"他手里拿着枪。", "手里拿着枪", "枪", true},
+		{"他没有开枪。", "他没有开枪", "没有开枪", false},
+		{"他拿着枪却没开枪。", "拿着枪", "枪", true},
+		{"他拿着枪却没开枪。", "没开枪", "没开枪", false},
+		{"他没开枪却摔上了门。", "摔上了门", "摔", true},
+		{"没完没了的敲门声。", "没完没了的敲门声", "没完没了的敲门声", true},
+		{"我下楼忘带钥匙。", "下楼", "下楼", true},
+		{"上楼去取了。", "上楼去取了", "取", true},
+		{"上楼去取了。", "拿起钥匙", "拿起", false},
+		{"上楼去取了。", "上楼去取了", "钥匙", false},
 		{"手机没响。", "手机没响", "响", false},
 		{"手机没响。", "手机没响", "没响", false},
 		{"手机一直都没有震动。", "手机一直都没有震动", "手机", false},

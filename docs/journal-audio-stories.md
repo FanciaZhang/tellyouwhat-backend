@@ -31,7 +31,10 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 | `preview` | `previewVoiceID`，使用固定合成示例，不接收手记内容。 | `recording` 中的试听样声。 |
 
 - `journal.audio_story.script` 通过方舟 Pro 读完整篇。默认沿用原句，必要时给出完整替代台词。受限内容无法忠实表达时返回受限状态。每个演绎段按原文顺序覆盖到 `through`（从 1 开始）。客户端用本机原文计算差异。推荐声音与试听、合成共用[中文音色目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)。更新目录需保持名称与声音编号唯一。
-- `journal.audio_story` 将确认稿直接编排为 Seed Audio 1.5 声音脚本。每次演绎固定同一 `speaker://` 音色。台词与描述分开引用，环境声随场景变化。编剧给出的动作词须能在原文证据和台词中找到，否定、险些发生和静音设置不会自动补出设备操作。递物、夹菜、点头等动作没有明确声响依据时不自动配碰撞或摩擦声。用户可另写动作描述。按词提示音效叠入，不要求旁白停顿。提示词无法保证每次响声的时机与数量。
+- 编剧先保留明确的声音、次数和变化，再按上下文为动作补出省略的过程或前兆。比如人物走近时脚步渐重，持枪时可有上膛声，未开枪就不配枪响。下楼忘带钥匙时可听见电梯门滑开或楼道脚步，折返取到时钥匙串才响。补充的细节只写在声音描述里，台词保持原意。静态画面、单纯的担忧、否定和未遂不借音效演成事实。
+- `action` 摘录引出声音的原文，`anchor` 是其中也出现在台词里的触发词。动作声放在主选 `sound` 里，持续的空间底声放在 `ambience` 里。不同动作可沿短句边界分行，同一短句内的紧连声按先后合写。用户可另写动作描述。
+- `direction` 写旁白的表演，包括停顿、换气、重音和情绪变化。现场人物的喘息、笑声、闷哼等短反应写在 `sound`，原文明确时可区分男女声。远处听不清内容的谈笑和场所内的原创纯器乐写在 `ambience`。例如小酒馆里吉他和人声在后景，近处碰杯单独入声。安静场景可以留白。
+- `journal.audio_story` 将确认稿直接编排为 Seed Audio 1.5 声音脚本。每次演绎固定同一 `speaker://` 旁白音色。只有旁白读台词，其他人声由文字描述引导，没有另绑音色。按词提示音效叠入，不要求旁白等音效。字幕只能检查台词和跟随位置，现场人声、音乐、音效的执行情况须听成品。
 - 上限为 6,000 个 Unicode 标量、650 个短句，每句最多 240 个标量。单个提示最多 10,000 字符，结合预估时长优先在场景边界切分，最多 8 段。只向固定地址发凭据，仅从指定方舟对象存储域取回成品和字幕。详见[音频生成 API](https://docs.volcengine.com/docs/ark/generate-audio-api?lang=zh)和[提示词指南](https://docs.volcengine.com/docs/ark/seed-audio-1-5-prompt-guide?lang=zh)。
 - 请求 44.1 kHz MP3 与 JSONL、SRT 双字幕。所有分段（包括末段）均显式传入 `watermark: false`，关闭 [Seed Audio 的片尾节奏标识](https://docs.volcengine.com/docs/ark/seed-audio-1-5?lang=zh)，不裁剪末句或环境声。先核对台词顺序、内容与末句，优先使用字级时间点，不可用时回退到句级。再按原文权重近似定位，`phrase` 从 0 开始。合并时按实际帧时长偏移，保留开头的 ID3 元数据和全部音频帧，移除无效的单段定位表。缺段、中断或字幕无法对齐时不交付半成品。
 
@@ -40,4 +43,5 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 - `GET /v1/journal/audio-stories/{taskID}` 仅提供状态。`GET /v1/journal/audio-stories/{taskID}/result` 领取对应结果。普通手记在本机写入成功、受保护手记在内存接收成功后再回执。
 - `DELETE /v1/journal/audio-stories/{taskID}` 可重复调用，兼作取消与领取回执。撤回同意和订阅失效后仍允许任务所有者清理。取消先于创建时，取消记录阻止迟到请求恢复生成。
 - 在自有数据库中，待处理的正文或确认稿与待领取的剧本或音频按用途分开加密。开始执行时清空输入，临时链接和供应商字幕只在内存中使用。发生执行超时不重复提交。撤回授权在同一事务中销毁相关载荷，账户删除级联清理。任务创建满 24 小时后不可再访问，执行端定期清理，维护进程补清。供应商按其服务条款处理资料。
-- 常规回归使用隔离 MySQL、合成正文和可控生成器。仅经授权的手记测试项目可显式运行 `TestLiveAudioStory` 或 `TestLiveListeningSet`。后者要求 `JOURNAL_LIVE_LISTENING_SET=1` 和空的私有 `JOURNAL_AUDIO_STORY_EVIDENCE` 目录，逐篇保存首次结果并拒绝覆盖。长篇用例需留足超时。评测目录与代码仓库均不得存储真实手记或密钥。
+- 常规回归使用隔离 MySQL、合成正文和可控生成器。仅经授权的手记测试项目可显式运行真实模型验收。配置测试项目编剧凭据后，用 `JOURNAL_LIVE_AUDIO_STORY=1 go test ./internal/journal/audiostory -run '^TestLiveScriptSoundDesign$' -count=1 -v` 检查脚步、持枪、折返取钥匙的主选音效和台词。此项不合成音频。
+- 成品验收使用 `TestLiveAudioStory` 或 `TestLiveListeningSet`。后者要求 `JOURNAL_LIVE_LISTENING_SET=1` 和空的私有 `JOURNAL_AUDIO_STORY_EVIDENCE` 目录，逐篇保存首次结果并拒绝覆盖。长篇用例需留足超时。评测目录与代码仓库均不得存储真实手记或密钥。

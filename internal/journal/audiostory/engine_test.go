@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -69,9 +70,9 @@ func TestSoundBelongsToOneSpokenLine(t *testing.T) {
 		t.Fatal("missing audio story")
 	}
 	prompt := parts[0].prompt
-	if strings.Count(prompt, "叠加音效") != 2 ||
-		!strings.Contains(prompt, "读到 \"推门\" 的同时响起 \"门轴轻响\"，别等句尾）台词 \"我推门进去。\"") ||
-		!strings.Contains(prompt, "读到 \"振\" 的同时响起 \"一声低振\"，别等句尾）台词 \"手机振了一下。\"") ||
+	if strings.Count(prompt, "[Sound Effect]") != 2 ||
+		!strings.Contains(prompt, "读到 \"推门\" 的同时响起 \"门轴轻响\"，别等句尾。\n旁白（语气 \"\"）台词 \"我推门进去。\"") ||
+		!strings.Contains(prompt, "读到 \"振\" 的同时响起 \"一声低振\"，别等句尾。\n旁白（语气 \"\"）台词 \"手机振了一下。\"") ||
 		strings.Contains(prompt, "00:") || strings.Count(prompt, "[Background]") != 1 {
 		t.Fatal("atmosphere or one-shot was duplicated or displaced")
 	}
@@ -80,6 +81,31 @@ func TestSoundBelongsToOneSpokenLine(t *testing.T) {
 	script.Scenes[0].Lines[0].Sound = strings.Repeat("雨", 161)
 	if _, err := planned(body, script); !errors.Is(err, ErrIncomplete) {
 		t.Fatal("unexpected oversized sound")
+	}
+}
+
+func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
+	body := []string{"我推开小酒馆的门。", "他笑了。", "怎么是他？"}
+	scene := provider.AudioScene{Ambience: "木吉他纯音乐和远处的谈笑声", Lines: []provider.AudioLine{
+		{Through: 1, Action: "推开", Anchor: "推开", Sound: "门轴轻响，近处碰杯"},
+		{Through: 2, Action: "他笑了", Anchor: "笑", Sound: "侧后方男声低笑", AlternateSound: "短促的笑声"},
+		{Through: 3, Direction: "停半拍，疑惑地挑起尾音"},
+	}}
+	script, err := draft(body, provider.AudioScript{Voice: "小何", Delivery: "自然", Scenes: []provider.AudioScene{scene}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := confirm(*script, body)
+	parts, err := plan(*approved.Script)
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("cannot plan scene: %v", err)
+	}
+	prompt := parts[0].prompt
+	if strings.Count(prompt, scene.Ambience) != 1 || strings.Count(prompt, "[Sound Effect]") != 2 ||
+		!strings.Contains(prompt, `读到 "笑" 的同时响起 "侧后方男声低笑"`) ||
+		!strings.Contains(prompt, `语气 "停半拍，疑惑地挑起尾音"）台词 "怎么是他？"`) ||
+		strings.Contains(prompt, scene.Lines[1].AlternateSound) {
+		t.Fatal("scene, foreground reaction or narration direction was misplaced")
 	}
 }
 
@@ -269,7 +295,8 @@ func TestMergeFrameTimesAndTruncation(t *testing.T) {
 
 // Use explicitly provisioned Journal-development keys only. No fallback to a
 // personal account, another project or the live journal library.
-func TestLiveAudioStory(t *testing.T) {
+func liveScriptWriter(t *testing.T) *provider.Client {
+	t.Helper()
 	if os.Getenv("JOURNAL_LIVE_AUDIO_STORY") != "1" {
 		t.Skip("requires opt-in and isolated project credentials")
 	}
@@ -277,7 +304,47 @@ func TestLiveAudioStory(t *testing.T) {
 	if key == "" || model == "" {
 		t.Fatal("missing script configuration")
 	}
-	writer := provider.New(provider.Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key, ProModel: model}, nil)
+	return provider.New(provider.Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key, ProModel: model}, nil)
+}
+
+// Inspect only the reviewable script. No audio credentials or rendering needed.
+func TestLiveScriptSoundDesign(t *testing.T) {
+	engine := Engine{Writer: liveScriptWriter(t)}
+	for _, tc := range []struct {
+		name    string
+		phrases []string
+		first   string
+		second  string
+	}{
+		{"approach", []string{"坏人过来了，", "手里拿着枪。", "他没有开枪。"}, "步|鞋", "上膛|枪机|拉栓|枪栓"},
+		{"keys", []string{"我下楼忘带钥匙，", "上楼去取了。"}, "步|鞋|梯|门|台阶", "钥匙|金属|叮当|叮铛"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := Input{Stage: "script", Phrases: tc.phrases, Paragraphs: []provider.AudioParagraph{{Through: len(tc.phrases)}}}
+			result, err := engine.Generate(t.Context(), in, func() error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			segments := result.Script.Segments
+			var spoken strings.Builder
+			shot := regexp.MustCompile("枪响|枪声|射击|击发")
+			for i, s := range segments {
+				spoken.WriteString(s.Text)
+				t.Logf("through=%d anchor=%q sound=%q", s.Through, s.Anchor, s.Sound)
+				if shot.MatchString(s.Sound+s.AlternateSound+s.Ambience+s.AlternateAmbience) || (i >= 2 && s.Sound != "") {
+					t.Error("unexpected cue for an unrealized event")
+				}
+			}
+			if spoken.String() != strings.Join(tc.phrases, "") || len(segments) < 2 || segments[0].Through != 1 ||
+				!regexp.MustCompile(tc.first).MatchString(segments[0].Sound) || !regexp.MustCompile(tc.second).MatchString(segments[1].Sound) {
+				t.Error("expected distinct foreground cues and unchanged narration")
+			}
+		})
+	}
+}
+
+func TestLiveAudioStory(t *testing.T) {
+	writer := liveScriptWriter(t)
 	audio, err := NewSeedAudio(os.Getenv("JOURNAL_AUDIO_STORY_API_KEY"), 1, budget(t), nil)
 	if err != nil {
 		t.Fatal("missing audio configuration")
