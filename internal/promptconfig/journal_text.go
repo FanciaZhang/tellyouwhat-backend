@@ -14,7 +14,13 @@ func (c *Cache) CurrentJournalText() (Revision, error) {
 	if err != nil {
 		return Revision{}, err
 	}
-	j := r.Policy.Journal
+	r.Policy.Journal.BindTextModel()
+	return r, nil
+}
+
+// BindTextModel also applies to admin previews, so editing a prompt never
+// reactivates an endpoint from a historical revision.
+func (j *Journal) BindTextModel() {
 	for _, p := range []*Parameters{&j.Organize.Lite, &j.Organize.Pro, &j.Voice.Parameters, j.Voice.Lightweight} {
 		if p == nil {
 			continue
@@ -29,7 +35,6 @@ func (c *Cache) CurrentJournalText() (Revision, error) {
 		p.ModelVersion = "261214"
 		p.ReasoningEffort = ""
 	}
-	return r, nil
 }
 
 // ApplyJournalText keeps the transport ceiling separate from MaxOutputTokens,

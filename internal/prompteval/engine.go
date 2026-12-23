@@ -11,11 +11,17 @@ import (
 	"github.com/tellyouwhat/backend/internal/journal/voice"
 	"github.com/tellyouwhat/backend/internal/lifecycle"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// Never follow a redirect with a paid model request or a project credential.
+var evaluationHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
 type Engine struct {
 	RecordingSpeech RecordingSpeech
@@ -198,7 +204,7 @@ func (e *Engine) execute(ctx context.Context, controller *costcontrol.Controller
 			return out
 		}
 		out.Request, parameters = prepared.Body, prepared.Parameters
-		model := voice.NewBudgetedRewriter(voice.ArkRewriter{BaseURL: e.Provider.BaseURL, APIKey: e.Provider.APIKey}, controller, "journal", e.Price)
+		model := voice.NewBudgetedRewriter(voice.ArkRewriter{BaseURL: e.Provider.BaseURL, APIKey: e.Provider.APIKey, DeepSeekAPIKey: e.Provider.DeepSeekAPIKey, HTTP: evaluationHTTP}, controller, "journal", e.Price)
 		value, err := model.Rewrite(ctx, snapshot, 1)
 		out.Diagnostics = &value.Diagnostics
 		callErr = err
@@ -225,7 +231,7 @@ func (e *Engine) execute(ctx context.Context, controller *costcontrol.Controller
 			return out
 		}
 		out.Request, parameters = prepared.Body, prepared.Parameters
-		model := provider.NewBudgetedClient(provider.New(e.Provider, nil), controller, "journal", e.Price)
+		model := provider.NewBudgetedClient(provider.New(e.Provider, evaluationHTTP), controller, "journal", e.Price)
 		value, err := model.Organize(ctx, sample.organizeRequest(), sample.Kind == "organize_pro")
 		callErr = err
 		if err != nil {

@@ -213,7 +213,7 @@ func run(logger *slog.Logger) error {
 		VoiceCatalog:   &readaloud.CatalogStore{DB: database},
 		VoiceDiscovery: voiceDiscovery, VoiceProbe: voiceProbe,
 		VoiceWritesEnabled: strings.EqualFold(os.Getenv("JOURNAL_TTS_WRITES_ENABLED"), "true"),
-		AI:                 ai, Evaluations: &evaluations, EvaluationSpeechPrice: evaluationCost.JournalSpeech,
+		AI:                 ai, Evaluations: &evaluations, EvaluationSpeechPrice: evaluationCost.JournalSpeech, EvaluationTextPrice: evaluationCost.JournalArk,
 		ConfiguredPromptModels: configuredModels,
 		Prompts:                &prompts, PromptCache: promptCache,
 		Billing:                 bills,

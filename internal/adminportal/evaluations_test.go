@@ -54,7 +54,7 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	}
 	cipher, _ := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	evaluations := &prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Hour}}
-	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
+	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationTextPrice: costcontrol.TokenPrice{InputNanosPerMillionTokens: 9600000000, OutputNanosPerMillionTokens: 48000000000}, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
 	router.Use(limitAdminRequestBody())
 	adminhttpapi.RegisterHandlers(router, &adminHTTPServer{Server: s, Service: auth})
@@ -101,6 +101,9 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 		Token string          `json:"previewToken"`
 	}
 	_ = json.Unmarshal(res.Body.Bytes(), &preview)
+	if preview.Plan.Judge.Model != promptconfig.JournalTextModel || preview.Plan.Candidates[0].Revision.Policy.Journal.Organize.Lite.Model != promptconfig.JournalTextModel {
+		t.Fatal("trial did not follow Journal text model")
+	}
 	if preview.Token == "" || preview.Plan.MaximumCalls != 6 {
 		t.Fatal("preview did not freeze scale")
 	}
@@ -130,6 +133,7 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	in := input
 	parameter := preview.Plan.Judge
 	parameter.Model = "other-1"
+	parameter.ReasoningEffort = "disabled"
 	parameter.FoundationModel = "other"
 	parameter.ModelVersion = "1"
 	in.Candidates[0].ModelOverride = &parameter
@@ -197,7 +201,7 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	check(call("POST", "/api/v1/ai/prompts/drafts", configuredDraft, true, true, uuid.NewString()), 503)
 	res = call("GET", "/api/v1/ai/prompts?scope=journal", nil, true, false, "")
 	check(res, 200)
-	if !bytes.Contains(res.Body.Bytes(), []byte(`"modelCatalogAvailable":false`)) || !bytes.Contains(res.Body.Bytes(), []byte(`"writesEnabled":true`)) {
+	if bytes.Contains(res.Body.Bytes(), []byte(`"modelCatalogAvailable"`)) || !bytes.Contains(res.Body.Bytes(), []byte(`"writesEnabled":true`)) {
 		t.Fatal("configured-only prompt capability not advertised")
 	}
 }

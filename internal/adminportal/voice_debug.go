@@ -5,7 +5,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/adminauth"
 	"github.com/tellyouwhat/backend/internal/adminhttpapi"
-	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
 // Debug access never grants prompt publication or account-wide AI management.
@@ -48,29 +47,6 @@ func (s *Server) CreateVoiceDebugDraft(c *gin.Context, _ adminhttpapi.CreateVoic
 		return
 	}
 	s.createPromptDraft(c, auth, true)
-}
-
-func (s *Server) voiceDebugModelsAllowed(c *gin.Context, policy promptconfig.Policy) bool {
-	if policy.Journal == nil {
-		return false
-	}
-	current, err := s.config.Prompts.Current(c.Request.Context(), "journal")
-	if err != nil {
-		return false
-	}
-	allowed := map[string]bool{}
-	for id := range s.config.ConfiguredPromptModels {
-		allowed[id] = true
-	}
-	for _, p := range []promptconfig.Parameters{current.Policy.Journal.Organize.Lite, current.Policy.Journal.Organize.Pro, current.Policy.Journal.Voice.Parameters} {
-		allowed[p.Model] = true
-	}
-	for _, p := range []promptconfig.Parameters{policy.Journal.Organize.Lite, policy.Journal.Organize.Pro, policy.Journal.Voice.Parameters} {
-		if !allowed[p.Model] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Server) ReconcileVoiceRecording(c *gin.Context, run uuid.UUID, item int, _ adminhttpapi.ReconcileVoiceRecordingParams) {

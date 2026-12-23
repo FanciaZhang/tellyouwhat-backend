@@ -56,7 +56,7 @@ func TestVoiceDebugOperatorIsScopedToOwnedJournalTrials(t *testing.T) {
 	put()
 	cipher, _ := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	evaluations := &prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Hour}}
-	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
+	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationTextPrice: costcontrol.TokenPrice{InputNanosPerMillionTokens: 9600000000, OutputNanosPerMillionTokens: 48000000000}, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
 	router.Use(limitAdminRequestBody())
 	adminhttpapi.RegisterHandlers(router, &adminHTTPServer{Server: s, Service: auth})
@@ -116,7 +116,11 @@ func TestVoiceDebugOperatorIsScopedToOwnedJournalTrials(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO admin_users(id,webauthn_id,display_name,role)VALUES(?,?,?,'operator')`, repo.user.ID, []byte(repo.user.ID), "Journal operator"); err != nil {
 		t.Fatal(err)
 	}
-	check(call("GET", "/api/v1/ai/voice-debug/config", nil, true, false, ""), 200)
+	configView := call("GET", "/api/v1/ai/voice-debug/config", nil, true, false, "")
+	check(configView, 200)
+	if bytes.Contains(configView.Body.Bytes(), []byte("ep-test")) || bytes.Contains(configView.Body.Bytes(), []byte("configuredModels")) {
+		t.Fatal("voice lab exposes model controls")
+	}
 	check(call("GET", "/api/v1/ai/prompts?scope=journal", nil, true, false, ""), 403)
 	check(call("POST", "/api/v1/ai/prompts/publish", map[string]any{}, true, true, uuid.NewString()), 403)
 	check(call("POST", "/api/v1/ai/voice-debug/drafts", promptconfig.DraftInput{Scope: "health:meal_text_capture", BaseVersion: current.ID, Policy: policy}, true, true, uuid.NewString()), 422)
@@ -140,6 +144,10 @@ func TestVoiceDebugOperatorIsScopedToOwnedJournalTrials(t *testing.T) {
 	json.Unmarshal(res.Body.Bytes(), &draft)
 	if draft.CreatedBy != repo.user.ID {
 		t.Fatal("wrong draft owner")
+	}
+	saved, err := store.Get(ctx, draft.ID)
+	if err != nil || saved.Policy.Journal.Voice.Parameters.Model != promptconfig.JournalTextModel {
+		t.Fatal("server did not select the app model", err)
 	}
 	input.Candidates[0].Revision = draft.ID
 	check(call("POST", root+"/preview", input, true, true, ""), 200)

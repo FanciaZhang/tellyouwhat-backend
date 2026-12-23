@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +34,7 @@ func (s *Server) promptsAccess(c *gin.Context, write bool) (adminauth.Authentica
 func promptsFailure(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, promptconfig.ErrInvalid):
-		writeFailure(c.Writer, 422, "prompts_invalid", "请检查提示词、模型参数及默认风格是否有效")
+		writeFailure(c.Writer, 422, "prompts_invalid", "请检查提示词和默认风格是否有效")
 	case errors.Is(err, promptconfig.ErrConflict):
 		writeFailure(c.Writer, 409, "prompts_conflict", "配置已被修改或提交标识冲突，请刷新后重新预览")
 	case errors.Is(err, promptconfig.ErrNotFound):
@@ -66,32 +65,7 @@ func (s *Server) promptConfigView(c *gin.Context, scope string) {
 		attempt, success, err := cache.Status()
 		sync = map[string]any{"lastAttempt": attempt, "lastSuccess": success, "stale": err != nil}
 	}
-	models := []string{}
-	names := map[string]string{}
-	if r.Policy.Journal != nil {
-		for _, pair := range []struct {
-			p    promptconfig.Parameters
-			name string
-		}{{r.Policy.Journal.Organize.Lite, "轻量整理模型"}, {r.Policy.Journal.Organize.Pro, "深度整理模型"}, {r.Policy.Journal.Voice.Parameters, "语音成稿模型"}} {
-			label := pair.name
-			if pair.p.FoundationModel != "" {
-				label += "（" + pair.p.FoundationModel + "）"
-			}
-			names[pair.p.Model] = label
-		}
-	}
-	if s.config.AI == nil || voiceDebugOwner(c) != "" {
-		for id := range s.config.ConfiguredPromptModels {
-			models = append(models, id)
-		}
-		for id := range names {
-			if !slices.Contains(models, id) {
-				models = append(models, id)
-			}
-		}
-		slices.Sort(models)
-	}
-	writeJSON(c.Writer, 200, map[string]any{"current": r, "writesEnabled": s.promptWritesEnabled(scope), "modelCatalogAvailable": s.config.AI != nil && voiceDebugOwner(c) == "", "canPublish": voiceDebugOwner(c) == "", "configuredModels": models, "modelNames": names, "scopes": promptconfig.Scopes(), "refreshSeconds": 60, "sync": sync})
+	writeJSON(c.Writer, 200, map[string]any{"current": promptEditorRevision(r), "writesEnabled": s.promptWritesEnabled(scope), "canPublish": voiceDebugOwner(c) == "", "scopes": promptconfig.Scopes(), "refreshSeconds": 60, "sync": sync})
 }
 func (s *Server) ListPromptHistory(c *gin.Context, params adminhttpapi.ListPromptHistoryParams) {
 	if _, ok := s.promptsAccess(c, false); !ok {
@@ -106,7 +80,11 @@ func (s *Server) ListPromptHistory(c *gin.Context, params adminhttpapi.ListPromp
 		promptsFailure(c, err)
 		return
 	}
-	writeJSON(c.Writer, 200, h)
+	revisions := make([]editorRevision, len(h.Revisions))
+	for i, r := range h.Revisions {
+		revisions[i] = promptEditorRevision(r)
+	}
+	writeJSON(c.Writer, 200, map[string]any{"revisions": revisions, "nextCursor": h.NextCursor})
 }
 func (s *Server) CreatePromptDraft(c *gin.Context, _ adminhttpapi.CreatePromptDraftParams) {
 	auth, ok := s.promptsAccess(c, true)
@@ -136,30 +114,32 @@ func (s *Server) createPromptDraft(c *gin.Context, auth adminauth.Authenticated,
 		promptsFailure(c, err)
 		return
 	} else if replay != nil {
-		writeJSON(c.Writer, 200, replay)
+		writeJSON(c.Writer, 200, promptEditorRevision(*replay))
 		return
 	}
-	if debug && auth.User.Role != adminauth.RoleAdmin && !s.voiceDebugModelsAllowed(c, input.Policy) {
-		promptsFailure(c, promptconfig.ErrInvalid)
-		return
-	}
-	if input.Policy.Validate(input.Scope) != nil {
-		promptsFailure(c, promptconfig.ErrInvalid)
-		return
-	}
-	raw, _ := json.Marshal(input.Policy)
-	var resolved promptconfig.Policy
-	_ = json.Unmarshal(raw, &resolved)
-	if err := s.resolvePromptModels(c.Request.Context(), &resolved); err != nil {
-		promptsFailure(c, err)
-		return
+	resolved := input.Policy
+	if input.Scope == "journal" {
+		current, err := s.config.Prompts.Current(c.Request.Context(), input.Scope)
+		if err != nil {
+			promptsFailure(c, err)
+			return
+		}
+		if current.ID != input.BaseVersion {
+			promptsFailure(c, promptconfig.ErrConflict)
+			return
+		}
+		resolved, err = resolveEditorPolicy(input.Policy, current.Policy)
+		if err != nil {
+			promptsFailure(c, err)
+			return
+		}
 	}
 	r, err := s.config.Prompts.DraftResolved(c.Request.Context(), input, resolved, m, s.now())
 	if err != nil {
 		promptsFailure(c, err)
 		return
 	}
-	writeJSON(c.Writer, 200, r)
+	writeJSON(c.Writer, 200, promptEditorRevision(r))
 }
 
 type promptsClaim struct {
@@ -231,13 +211,16 @@ func (s *Server) GetPromptRevision(c *gin.Context, revision string) {
 			}
 		}
 	}
+	if r.Scope == "journal" && r.PublishedAt == nil && r.BaseVersion == current.ID && !matchesServerSettings(r.Policy, current.Policy) {
+		blockers = append(blockers, "此草稿包含旧版配置，请恢复为新草稿后评测")
+	}
 	canPublish := len(blockers) == 0 && r.PublishedAt == nil && r.BaseVersion == current.ID && s.promptWritesEnabled(r.Scope)
 	expires := s.now().Add(5 * time.Minute)
 	token := ""
 	if canPublish {
 		token = s.signPromptClaim(promptsClaim{Actor: auth.User.ID, Publication: promptconfig.Publication{Scope: r.Scope, Revision: r.ID, BaseVersion: r.BaseVersion}, PolicyDigest: promptsDigest(r.Policy), ExpiresAt: expires.Unix()})
 	}
-	writeJSON(c.Writer, 200, map[string]any{"revision": r, "before": current.Policy, "after": r.Policy, "canPublish": canPublish, "blockers": blockers, "previewToken": token, "expiresAt": expires})
+	writeJSON(c.Writer, 200, map[string]any{"revision": promptEditorRevision(r), "before": promptEditorPolicy(current.Policy), "after": promptEditorPolicy(r.Policy), "canPublish": canPublish, "blockers": blockers, "previewToken": token, "expiresAt": expires})
 }
 func (s *Server) PublishPromptConfig(c *gin.Context, _ adminhttpapi.PublishPromptConfigParams) {
 	auth, ok := s.promptsAccess(c, true)
@@ -263,7 +246,7 @@ func (s *Server) PublishPromptConfig(c *gin.Context, _ adminhttpapi.PublishPromp
 		promptsFailure(c, err)
 		return
 	} else if replay != nil {
-		writeJSON(c.Writer, 200, replay)
+		writeJSON(c.Writer, 200, promptEditorRevision(*replay))
 		return
 	}
 	r, err := s.config.Prompts.Get(c.Request.Context(), input.Revision)
@@ -276,15 +259,13 @@ func (s *Server) PublishPromptConfig(c *gin.Context, _ adminhttpapi.PublishPromp
 		return
 	}
 	if r.Scope == "journal" {
-		raw, _ := json.Marshal(r.Policy)
-		var resolved promptconfig.Policy
-		_ = json.Unmarshal(raw, &resolved)
-		if err = s.resolvePromptModels(c.Request.Context(), &resolved); err != nil {
+		current, err := s.config.Prompts.Current(c.Request.Context(), r.Scope)
+		if err != nil {
 			promptsFailure(c, err)
 			return
 		}
-		if promptsDigest(resolved) != promptsDigest(r.Policy) {
-			writeFailure(c.Writer, 409, "prompts_models_changed", "模型或价格已变化，请生成新草稿后评测")
+		if !matchesServerSettings(r.Policy, current.Policy) {
+			writeFailure(c.Writer, 409, "prompts_models_changed", "此草稿包含旧版配置，请重新保存后评测")
 			return
 		}
 	}
@@ -308,7 +289,7 @@ func (s *Server) PublishPromptConfig(c *gin.Context, _ adminhttpapi.PublishPromp
 		promptsFailure(c, err)
 		return
 	}
-	writeJSON(c.Writer, 200, r)
+	writeJSON(c.Writer, 200, promptEditorRevision(r))
 }
 
 func (s *Server) promptWritesEnabled(scope string) bool {
