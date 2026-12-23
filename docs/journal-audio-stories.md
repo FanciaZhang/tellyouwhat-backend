@@ -5,18 +5,18 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 ## 服务配置
 
 1. 在现有共享环境执行 `0088_journal_audio_stories.sql`。保留已有的手记文本模型、加密存储、设备校验、授权和项目用量保护。云端 AI 同意版本统一为 `2026-12-22.2`，涵盖原有三项范围。
-2. 在网关私有配置中提供同一项目的 `JOURNAL_AUDIO_STORY_API_KEY` 和按服务合同配置的 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。后者仅用于内部额度预留和实际时长结算。两者都未设置时只有有声手记服务不可用。测试环境只能用 journal-development 的独立音频凭据。不要把密钥写进 App、源码、客户端请求或日志。
+2. 在网关私有配置中提供同一项目的 `JOURNAL_AUDIO_STORY_API_KEY` 和按服务合同配置的 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。后者仅用于内部额度预留和实际时长结算。两者都未设置时只有有声手记服务不可用。测试环境只能用 journal-development 的独立有声手记凭据。编剧与合成共用这把密钥，编剧继续按平台的 Journal 方舟输入、输出 token 费率上限预留和结算，合成按时长结算。整理、评分等仍使用原文本凭据与模型。不要把密钥写进 App、源码、客户端请求或日志。
 3. 本版复用四个 HTTP 操作和原有加密队列。客户端、网关、授权说明与中英文政策应配套交付。更新后须重新取得统一同意。不能把原有同意当成对新内容的授权。
 
 ### 生产环境
 
-在 GitHub 的 `production` 环境设置 Secret `JOURNAL_AUDIO_STORY_API_KEY` 和变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。使用方舟 `journal` 项目独立密钥，仅授权 Doubao Seed Audio 1.5，取消默认全选和自定义接入点。无视频参考的每分钟 1 元折算为每秒 `16666667` 纳元。合同单价变化时更新变量并重新发布。
+在 GitHub 的 `production` 环境设置 Secret `JOURNAL_AUDIO_STORY_API_KEY` 和变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。使用方舟 `journal` 项目独立密钥，发布前确认可调用 DeepSeek V4.1 Flash（deepseek-v4-1-flash-261214）与 Doubao Seed Audio 1.5（doubao-seed-audio-1-5-261128）。仅开通旧音频模型的密钥不能用于新版编剧。无视频参考的每分钟 1 元折算为每秒 `16666667` 纳元。合同单价变化时更新变量并重新发布。
 
 发布时两项一起覆盖候选版本的私有环境文件，保留其他设置。单独提供一项或费率无效会中止发布。只有生产网关接收实际值，其他服务和运维容器将这两项置空。不要修改活动版本的环境文件。
 
 ### 共享测试环境
 
-由发布运维账号将测试项目的专用 Key 和每秒计价写入主机 `/opt/tellyouwhat/backend/.platform-test/journal-audio.env`（0600）。仅包含上面两项，禁止放进公共 `runtime.env`。Key 仅授权 Seed Audio 1.5。当前仅用文字和声音参考，[按输出时长计费](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)，按每分钟 1 元折算，预留取整到 16,666,667 纳元/秒。以实际合同为准。
+由发布运维账号将测试项目的专用 Key 和每秒计价写入主机 `/opt/tellyouwhat/backend/.platform-test/journal-audio.env`（0600）。仅包含上面两项，禁止放进公共 `runtime.env`。Key 需要同时支持上述编剧与合成模型。当前仅用文字和声音参考，[按输出时长计费](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)，按每分钟 1 元折算，预留取整到 16,666,667 纳元/秒。以实际合同为准。
 
 下一次受管发布将其纳入测试版本的私有 `compose.env` 和摘要，只有测试网关接收这两项。发布会核对来源、实际容器和旧版配置。不要原地修改已登记的发布文件，已配置后的缺失或更换会中止晋升。生产独立配置，不继承测试凭据。
 
@@ -30,8 +30,9 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 | `audio` | 已确认的 `script` 与原文短句的 Unicode 标量数 `weights`。不附原文、心情和备选建议。 | `recording` 中的 MP3、实际时长和原文短句起点。 |
 | `preview` | `previewVoiceID`，使用固定合成示例，不接收手记内容。 | `recording` 中的试听样声。 |
 
-- `journal.audio_story.script` 通过方舟 Pro 按序编剧。编剧 v10 明确设置 `thinking.type=disabled`，每次调用最多输出 16,000 个 token。单次请求最长等待 8 分钟，仍服从任务取消与更早的截止时间。比较思考档位时，保持原文、提示词、模型与额度一致，检查校验后的主选声音、分段、停连以及能否按时完成。默认沿用原句，必要时给出完整替代台词。受限内容无法忠实表达时返回受限状态。每个演绎段按原文顺序覆盖到 `through`（从 1 开始）。客户端用本机原文计算差异。推荐声音与试听、合成共用[中文音色目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)。更新目录需保持名称与声音编号唯一。
-- 同一请求先写跨场线索 `arcs`，把人物、道具、环境的再次出现和变化串起来，再写短分场表 `beats`，分配动作、停顿、旁白和换场，最后展开 `scenes`。线索和分场表占用同一输出额度，只解析成稿给用户，不存入剧本或发送给语音模型。行数和效果密度由语境决定。没有新的声音时，用旁白或持续底声承接。
+- `journal.audio_story.script` 通过方舟 Responses API 固定使用 [DeepSeek V4.1 Flash](https://console.volcengine.com/ark/region%3Acn-beijing/docs/deepseek-v4-1-flash)。编剧 v11 显式设置 `thinking.type=enabled` 和 `reasoning.effort=low`。推理与成稿共享单次 32,000 个输出 token。截断时保留实际用量并缩小当前批次重排，预算不限制整篇长度。单次请求最长等待 8 分钟，仍服从任务取消与更早的截止时间。比较思考档位时，保持原文、提示词、模型与额度一致，检查校验后的主选声音、分段、停连以及能否按时完成。默认沿用原句，必要时给出完整替代台词。受限内容无法忠实表达时返回受限状态。每个演绎段按原文顺序覆盖到 `through`（从 1 开始）。客户端用本机原文计算差异。推荐声音与试听、合成共用[中文音色目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)。更新目录需保持名称与声音编号唯一。
+- 给模型的 `phrases` 按自然气口分组，附上建议行末号 `lineEnds`。每组最多三片，遇自然段末或句末收束，合并后超过 36 个字符就另起一组，单个长片完整保留。编号仍指向原始短句，独立动作可以分行。分组不改客户端契约、字幕位置或台词。
+- 同一请求先写跨场线索 `arcs`，把人物、道具、环境的再次出现和变化串起来，再写短分场表 `beats`，分配动作、停顿、旁白和换场，最后展开 `scenes`。线索和分场表占用同一输出额度，只解析成稿给用户，不存入剧本或发送给语音模型。结构化输出按行末号、原词和音效、语气、备选的顺序排列字段。行数和效果密度由语境决定。没有新的声音时，用旁白或持续底声承接。
 - 编剧先保留明确的声音、次数和变化，再按上下文为动作补出省略的过程或前兆。比如人物走近时脚步渐重，持枪时可有上膛声，未开枪就不配枪响。下楼忘带钥匙时可听见电梯门滑开或楼道脚步，折返取到时钥匙串才响。补充的细节只写在声音描述里，台词保持原意。静态画面、单纯的担忧、否定和未遂不借音效演成事实。
 - `action` 摘录引出声音的原文，`anchor` 是其中也出现在台词里的触发词。动作声放在主选 `sound` 里，持续的空间底声放在 `ambience` 里。不同动作可沿短句边界分行，同一短句内的紧连声按先后合写。如果后一行的音效逐字引用了前一行最后一个完整短句，且两行在同场同段、均未改写、前一行无动作声，后端可将该短句归入后一行。保留原文顺序，不跨段搬动，仍须通过原词、唯一入声词和实际动作检查。用户可另写动作描述。
 - 模型把引文指向逗号前的铺垫时，只在同一行未改写、紧接的原句明确发声、入声词唯一且声音描述点明它时恢复。引文与入声词都漏填时，可使用本行表演说明中唯一明确标注入声的原词。两条路径仍核对原文、否定、假设和静态画面。误以为响了、心里默念不触发音效。前句提到手机、后句掏出来时可以有掏取衣物声，不补电子提示。
@@ -47,5 +48,5 @@ iPhone 与 iPad 沿用手记的共享网关和统一云端授权。每一篇仅�
 - `GET /v1/journal/audio-stories/{taskID}` 仅提供状态。`GET /v1/journal/audio-stories/{taskID}/result` 领取对应结果。客户端保存该批结果和进度后再回执。受保护手记的分段同样加密保存。只有完整覆盖原文后才提供统一审稿或播放。后续批次明确失败时，用户可在任务到期前用新编号重做该批。已完成的前文不重新提交，拒答和撤销授权不会通过拆分重试。
 - `DELETE /v1/journal/audio-stories/{taskID}` 可重复调用，兼作取消与领取回执。撤回同意和订阅失效后仍允许任务所有者清理。取消先于创建时，取消记录阻止迟到请求恢复生成。
 - 在自有数据库中，待处理的正文或确认稿与待领取的剧本或音频按用途分开加密。开始执行时清空输入，临时链接和供应商字幕只在内存中使用。发生执行超时不重复提交。撤回授权在同一事务中销毁相关载荷，账户删除级联清理。任务创建满 24 小时后不可再访问，执行端定期清理，维护进程补清。供应商按其服务条款处理资料。
-- 常规回归使用隔离 MySQL、合成正文和可控生成器。仅经授权的手记测试项目可显式运行真实模型验收。配置测试项目编剧凭据后，用 `JOURNAL_LIVE_AUDIO_STORY=1 go test ./internal/journal/audiostory -run '^TestLiveScriptSoundDesign$' -count=1 -v` 检查脚步、持枪、折返取钥匙的主选音效和台词。此项不合成音频。
+- 常规回归使用隔离 MySQL、合成正文和可控生成器。仅经授权的手记测试项目可显式运行真实模型验收。配置测试项目 `JOURNAL_AUDIO_STORY_API_KEY` 后，用 `JOURNAL_LIVE_AUDIO_STORY=1 go test ./internal/journal/audiostory -run '^TestLiveScriptSoundDesign$' -count=1 -v` 检查脚步、持枪、折返取钥匙的主选音效和台词。此项不合成音频。
 - 成品验收使用 `TestLiveAudioStory` 或 `TestLiveListeningSet`。后者要求 `JOURNAL_LIVE_LISTENING_SET=1` 和空的私有 `JOURNAL_AUDIO_STORY_EVIDENCE` 目录，逐篇保存首次结果并拒绝覆盖。长篇用例需留足超时。评测目录与代码仓库均不得存储真实手记或密钥。

@@ -240,6 +240,46 @@ func TestSilentRemovedPassageDoesNotShiftFollowingWords(t *testing.T) {
 	}
 }
 
+func TestAudioEngineUsesDedicatedCredentialAndBudgetForScript(t *testing.T) {
+	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}
+	control := budget(t)
+	calls := 0
+	transport := roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var request struct{ Model string }
+		if r.Method != "POST" || r.URL.String() != arkBase+"/responses" ||
+			r.Header.Get("Authorization") != "Bearer story-only" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != provider.AudioScriptModel {
+			t.Fatal("unexpected script route")
+		}
+		draft, _ := json.Marshal(simpleScript())
+		block := map[string]string{"type": "output_text", "text": string(draft)}
+		body, _ := json.Marshal(map[string]any{"model": request.Model, "status": "completed",
+			"output": []any{map[string]any{"content": []any{block}}},
+			"usage":  map[string]int{"input_tokens": 12, "output_tokens": 42}})
+		return reply(200, body), nil
+	})
+	engine, err := NewEngine("story-only", 1000, price, control, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Input{Stage: "script", Phrases: sample}
+	allow := func() error { return nil }
+	result, err := engine.Generate(t.Context(), in, allow)
+	if err != nil || calls != 1 || result.Script == nil || len(result.Audio) > 0 {
+		t.Fatalf("script generation calls=%d err=%v", calls, err)
+	}
+	// Exhaust the single concurrency slot. A raw client would send another request.
+	lease, err := control.Reserve(t.Context(), "journal", provider.AudioScriptOperation, "ark", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Finish(t.Context(), 0, true, costcontrol.Outcome{})
+	if _, err = engine.Generate(t.Context(), in, allow); !errors.Is(err, costcontrol.ErrConcurrencyExceeded) || calls != 1 {
+		t.Fatalf("script bypassed budget, calls=%d err=%v", calls, err)
+	}
+}
+
 func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 	posts := 0
 	control := budget(t)
@@ -325,21 +365,22 @@ func TestMergeFrameTimesAndTruncation(t *testing.T) {
 
 // Use explicitly provisioned Journal-development keys only. No fallback to a
 // personal account, another project or the live journal library.
-func liveScriptWriter(t *testing.T) *provider.Client {
+func liveEngine(t *testing.T, optIn string) Engine {
 	t.Helper()
-	if os.Getenv("JOURNAL_LIVE_AUDIO_STORY") != "1" {
+	if os.Getenv(optIn) != "1" {
 		t.Skip("requires opt-in and isolated project credentials")
 	}
-	key, model := os.Getenv("JOURNAL_ARK_API_KEY"), os.Getenv("JOURNAL_ARK_PRO_MODEL_ID")
-	if key == "" || model == "" {
-		t.Fatal("missing script configuration")
+	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}
+	engine, err := NewEngine(os.Getenv("JOURNAL_AUDIO_STORY_API_KEY"), 1, price, budget(t), nil)
+	if err != nil {
+		t.Fatal("missing audio story configuration")
 	}
-	return provider.New(provider.Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key, ProModel: model}, nil)
+	return engine
 }
 
-// Inspect only the reviewable script. No audio credentials or rendering needed.
+// Inspect only the reviewable script. No audio rendering.
 func TestLiveScriptSoundDesign(t *testing.T) {
-	engine := Engine{Writer: liveScriptWriter(t)}
+	engine := liveEngine(t, "JOURNAL_LIVE_AUDIO_STORY")
 	for _, tc := range []struct {
 		name    string
 		phrases []string
@@ -374,12 +415,7 @@ func TestLiveScriptSoundDesign(t *testing.T) {
 }
 
 func TestLiveAudioStory(t *testing.T) {
-	writer := liveScriptWriter(t)
-	audio, err := NewSeedAudio(os.Getenv("JOURNAL_AUDIO_STORY_API_KEY"), 1, budget(t), nil)
-	if err != nil {
-		t.Fatal("missing audio configuration")
-	}
-	engine := Engine{Writer: writer, Audio: audio}
+	engine := liveEngine(t, "JOURNAL_LIVE_AUDIO_STORY")
 	result, err := runStory(context.Background(), engine, sample, func() error { return nil })
 	if err != nil {
 		t.Fatalf("audio story failed: %v", err)

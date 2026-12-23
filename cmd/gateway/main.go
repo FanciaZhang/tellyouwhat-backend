@@ -591,11 +591,11 @@ func buildAppHandler(
 				if err := store.Ready(ctx); err != nil {
 					return nil, errors.New("Journal audio schema unavailable")
 				}
-				seed, err := audiostory.NewSeedAudio(audio.APIKey, audio.NanosPerSecond, costController, nil)
+				engine, err := audiostory.NewEngine(audio.APIKey, audio.NanosPerSecond, platform.AICost.JournalArk, costController, nil)
 				if err != nil {
 					return nil, err
 				}
-				service := audiostory.NewService(store, audiostory.Engine{Writer: budgeted, Audio: seed}, func(ctx context.Context, owner string) bool {
+				service := audiostory.NewService(store, engine, func(ctx context.Context, owner string) bool {
 					if simulatortest.IsKey(owner) && (simulator == nil || !simulator.AllowsVoice(owner)) {
 						return false
 					}

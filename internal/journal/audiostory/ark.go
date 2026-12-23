@@ -16,11 +16,26 @@ import (
 	"github.com/tellyouwhat/backend/internal/journal/provider"
 )
 
-const endpoint = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
+const arkBase = "https://ark.cn-beijing.volces.com/api/v3"
+const endpoint = arkBase + "/contents/generations"
 
 type Engine struct {
 	Writer provider.AudioScriptWriter
 	Audio  *SeedAudio
+}
+
+// Both stages use the dedicated Journal audio project credential. Keep
+// script token reservations separate from Seed Audio duration charges.
+func NewEngine(key string, nanosPerSecond int64, tokens costcontrol.TokenPrice, controller *costcontrol.Controller, transport http.RoundTripper) (Engine, error) {
+	if !tokens.Valid() {
+		return Engine{}, ErrInvalid
+	}
+	audio, err := NewSeedAudio(key, nanosPerSecond, controller, transport)
+	if err != nil {
+		return Engine{}, err
+	}
+	writer := provider.New(provider.Config{BaseURL: arkBase, APIKey: key}, audio.client)
+	return Engine{Writer: provider.NewBudgetedClient(writer, controller, "journal", tokens), Audio: audio}, nil
 }
 
 func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) (Result, error) {

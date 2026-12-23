@@ -45,19 +45,11 @@ const longDay = `今天总算去了一趟海边。上次说要去的时候还是
 晚上回到民宿，把鞋脱在门口，倒出来小半把沙子。洗完澡我坐在床沿，重新确认了一遍回程车票。确实是明天，下午四点二十。小周已经睡着了。我把闹钟关了。`
 
 func TestLiveListeningSet(t *testing.T) {
-	if os.Getenv("JOURNAL_LIVE_LISTENING_SET") != "1" {
-		t.Skip("opt-in Journal-development listening run")
-	}
+	e := liveEngine(t, "JOURNAL_LIVE_LISTENING_SET")
 	dir := os.Getenv("JOURNAL_AUDIO_STORY_EVIDENCE")
 	if dir == "" {
 		t.Fatal("private empty destination required")
 	}
-	writer := provider.New(provider.Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: os.Getenv("JOURNAL_ARK_API_KEY"), ProModel: os.Getenv("JOURNAL_ARK_PRO_MODEL_ID")}, nil)
-	audio, err := NewSeedAudio(os.Getenv("JOURNAL_AUDIO_STORY_API_KEY"), 1, budget(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := Engine{Writer: writer, Audio: audio}
 	for _, sc := range listeningSet {
 		t.Run(sc.name, func(t *testing.T) {
 			target := filepath.Join(dir, sc.name)

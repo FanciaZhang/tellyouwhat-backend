@@ -7,9 +7,50 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestReadingGroupsKeepPhraseNumbersAndParagraphs(t *testing.T) {
+	m := AudioManuscript{
+		Phrases:    []string{"进门，", "转身，", "坐下，", "抬头。", "说完，", "等吧，", strings.Repeat("a", 36), strings.Repeat("书", 40), "晚安"},
+		Paragraphs: []AudioParagraph{{Through: 5}, {Through: 9}},
+	}
+	groups, ends := m.readingGroups()
+	if !slices.Equal(ends, []int{3, 4, 5, 6, 7, 8, 9}) || len(groups) != len(ends) {
+		t.Fatalf("unexpected breath boundaries %v", ends)
+	}
+	n := 0
+	for i, group := range groups {
+		for _, part := range group {
+			n++
+			if part.Number != n || part.Text != m.Phrases[n-1] {
+				t.Fatalf("lost phrase %d", n)
+			}
+		}
+		if ends[i] != n {
+			t.Fatalf("wrong endpoint for group %d", i)
+		}
+	}
+}
+
+func TestScriptSchemaOrdersTheCueBeforeTiming(t *testing.T) {
+	data, err := json.Marshal(audioScriptSchema([]string{"刘飞"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A decoded map loses the order in which Ark sees the fields.
+	tail := string(data)
+	for _, key := range []string{"arcs", "beats", "scenes", "title", "ambience", "lines", "through", "action", "anchor", "sound", "direction", "alternateSound"} {
+		var found bool
+		_, tail, found = strings.Cut(tail, `"`+key+`":`)
+		if !found {
+			t.Fatalf("missing or out of order: %s", key)
+		}
+	}
+}
 
 func TestAudioScriptRequest(t *testing.T) {
 	phrases := []string{"海风很大，", "我把帽子按住了。"}
@@ -18,7 +59,7 @@ func TestAudioScriptRequest(t *testing.T) {
 			Model, Instructions, Input string
 			Store                      *bool
 			Thinking                   struct{ Type string }
-			Reasoning                  json.RawMessage
+			Reasoning                  struct{ Effort string }
 			MaxOutputTokens            int `json:"max_output_tokens"`
 			Text                       struct {
 				Format struct {
@@ -35,11 +76,11 @@ func TestAudioScriptRequest(t *testing.T) {
 			}
 		}
 		if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer synthetic" || json.NewDecoder(r.Body).Decode(&req) != nil ||
-			req.Model != "pro" || req.Store == nil || *req.Store || req.Instructions != audioScriptInstructions || !req.Text.Format.Strict ||
-			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, "帽子") || !strings.Contains(req.Input, `"mood":4`) || !strings.Contains(req.Input, "小何") {
+			req.Model != "deepseek-v4-1-flash-261214" || req.Store == nil || *req.Store || req.Instructions != audioScriptInstructions || !req.Text.Format.Strict ||
+			req.Text.Format.Name != "journal_audio_story" || !strings.Contains(req.Input, `"lineEnds":[2]`) || !strings.Contains(req.Input, "帽子") || !strings.Contains(req.Input, `"mood":4`) || !strings.Contains(req.Input, "小何") {
 			t.Error("invalid script request")
 		}
-		if req.Thinking.Type != "disabled" || req.Reasoning != nil || req.MaxOutputTokens != audioScriptOutput {
+		if req.Thinking.Type != "enabled" || req.Reasoning.Effort != "low" || req.MaxOutputTokens != audioScriptOutput {
 			t.Error("unexpected script reasoning mode or output budget")
 		}
 		schema := req.Text.Format.Schema
@@ -49,7 +90,7 @@ func TestAudioScriptRequest(t *testing.T) {
 				t.Errorf("missing planning field %q before scene expansion", key)
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "pro", "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": AudioScriptModel, "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
 			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"arcs":[],"beats":["1-2 海边｜2 +按住 帽檐拍动"],"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
@@ -75,14 +116,17 @@ func TestLiveAudioScript(t *testing.T) {
 	if os.Getenv("JOURNAL_LIVE_AUDIO_STORY") != "1" {
 		t.Skip("enable only for the isolated Journal project")
 	}
-	key, model := os.Getenv("JOURNAL_ARK_API_KEY"), os.Getenv("JOURNAL_ARK_PRO_MODEL_ID")
-	if key == "" || model == "" {
+	key := os.Getenv("JOURNAL_AUDIO_STORY_API_KEY")
+	if key == "" {
 		t.Fatal("missing isolated credentials")
 	}
-	c := New(Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key, ProModel: model}, nil)
+	c := New(Config{BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: key}, nil)
 	script, u, err := c.WriteAudioScript(context.Background(), AudioManuscript{Narrators: []string{"刘飞", "小何"}, Phrases: []string{"在车站等车，", "一辆公交从我跟前开了过去。", "好险，差点把伞落下了！"}})
 	if err != nil {
 		t.Fatalf("script failed: %v", err)
+	}
+	if u.Model != AudioScriptModel {
+		t.Fatal("unexpected script model", u.Model)
 	}
 	if len(script.Scenes) == 0 {
 		t.Fatal("no script")
@@ -103,6 +147,7 @@ func TestLiveAudioScript(t *testing.T) {
 }
 
 func TestStoryLengthSignalRetainsBillingAndNeverOverridesSafety(t *testing.T) {
+	limit := strconv.Itoa(audioScriptOutput)
 	for _, tc := range []struct {
 		body   string
 		status int
@@ -115,8 +160,9 @@ func TestStoryLengthSignalRetainsBillingAndNeverOverridesSafety(t *testing.T) {
 		{`{"error":{"code":"context_length_exceeded"}}`, 400, ErrAudioTextTooLong},
 		{`{"error":{"code":"context_length_exceeded"}}`, 429, providerStatus(429)},
 		{`{"error":{"code":"context_length_exceeded"}}`, 403, providerStatus(403)},
-		{`{"status":"completed","output":[{"content":[{"type":"output_text","text":"{"}]}],"usage":{"output_tokens":16000}}`, 200, ErrAudioTextTooLong},
-		{`{"status":"completed","usage":{"output_tokens":16000}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"completed","output":[{"content":[{"type":"output_text","text":"{"}]}],"usage":{"output_tokens":` + limit + `}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning"}],"usage":{"output_tokens":` + limit + `}}`, 200, ErrAudioTextTooLong},
+		{`{"status":"completed","usage":{"output_tokens":` + limit + `}}`, 200, ErrAudioTextTooLong},
 		{`{"error":{"code":"InputTextSensitiveContentDetected"}}`, 400, ErrRefusal},
 	} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,8 +173,8 @@ func TestStoryLengthSignalRetainsBillingAndNeverOverridesSafety(t *testing.T) {
 		_, u, err := c.WriteAudioScript(t.Context(), AudioManuscript{Phrases: []string{"关门。"}, Narrators: []string{"小何"}})
 		s.Close()
 		expectedTokens := int64(256)
-		if strings.Contains(tc.body, "16000") {
-			expectedTokens = 16000
+		if strings.Contains(tc.body, limit) {
+			expectedTokens = audioScriptOutput
 		}
 		if !errors.Is(err, tc.want) || tc.status == 200 && int64(u.OutputTokens) != expectedTokens {
 			t.Fatalf("classification or usage lost %v", err)
