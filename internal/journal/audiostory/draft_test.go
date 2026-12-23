@@ -280,6 +280,28 @@ func TestQuietGesturesDoNotSupplyEvidenceForAnImpact(t *testing.T) {
 	}
 }
 
+func TestVocalReactionWhenRestraintFails(t *testing.T) {
+	for _, c := range []struct {
+		words, excerpt, anchor, effect string
+		audible                        bool
+	}{
+		{"我俩谁也没绷住。", "我俩谁也没绷住", "没绷住", "近处两人的笑声一前一后", true},
+		{"我倒是没憋住。", "我倒是没憋住", "没憋住", "短促的喷笑", true},
+		{"她最后没能忍住。", "没能忍住", "没能忍住", "一声哽咽", true},
+		{"我没有忍住眼泪。", "没有忍住眼泪", "没有忍住眼泪", "低低抽泣", true},
+		{"她未曾忍住。", "未曾忍住", "未曾忍住", "一阵抽噎", true},
+		{"她没笑。", "她没笑", "没笑", "一声短笑", false},
+		{"他差点笑出声。", "他差点笑出声", "差点笑出声", "笑声", false},
+		{"他差点没忍住。", "没忍住", "没忍住", "一声笑", false},
+		{"如果我没忍住呢？", "没忍住", "没忍住", "一声笑", false},
+		{"我没绷住。", "没绷住", "没绷住", "玻璃砸在地上", false},
+	} {
+		if got := groundedAction(c.words, c.words, c.excerpt, c.anchor, c.effect); got != c.audible {
+			t.Errorf("effect for %q = %v, want %v", c.words, got, c.audible)
+		}
+	}
+}
+
 func TestPhoneInPriorPhraseAllowsFabricButNoElectronicEvent(t *testing.T) {
 	for _, tc := range []struct {
 		prev, text, sound string

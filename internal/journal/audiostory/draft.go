@@ -155,6 +155,9 @@ var (
 	quietGesture = regexp.MustCompile(`夹(给|菜|起|了|到|过来|进)|递(给|了|来|过)|[点摇挥](了|一下|点|摇|挥)?(头|手)|微笑|对视|抿嘴笑`)
 	innerSpeech  = regexp.MustCompile(`(心里|心中|脑海里)(又|再|反复|悄悄|暗自|默|地|轻轻)*[念读说问]`)
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
+
+	lostComposure = regexp.MustCompile(`^(没(有)?|未(曾)?)(能)?(忍|憋|绷|压|止)住(了)?(笑|哭|眼泪|泪水|喷嚏|哈欠)?$`)
+	vocalReaction = regexp.MustCompile(`笑|哭|泣|哽咽|呜咽|抽噎|哼|轻吟|喘|吸气|呼气|抽气|咳|喷嚏|哈欠`)
 )
 
 // Recover the literal text if the writer normalized quotation marks or
@@ -226,7 +229,13 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	}
 	// A cue may include its own negation ("没有开枪"). Check the cue, not
 	// the entire clause: "拿着枪却没开枪" still supports a sound at "拿着枪".
-	if negatedCue.MatchString(anchor) && !audibleEvent.MatchString(anchor) {
+	// Negating restraint can imply a vocal reaction. Keep the other
+	// checks for hypotheticals, quiet gestures and off-screen events.
+	if lostComposure.MatchString(anchor) {
+		if !vocalReaction.MatchString(sound) {
+			return false
+		}
+	} else if negatedCue.MatchString(anchor) && !audibleEvent.MatchString(anchor) {
 		return false
 	}
 	// A handoff does not imply two objects struck each other. Keep the

@@ -109,6 +109,32 @@ func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
 	}
 }
 
+func TestRewrittenNarrationKeepsSceneVoicesOnSharedWords(t *testing.T) {
+	body := []string{"重逢那晚，", "我们拥在一起好久好久。"}
+	reaction := "我长长呼出一口气，肩头传来她带着鼻音的轻笑"
+	line := provider.AudioLine{Through: 2, Rewrite: "我们拥在一起好一会儿。", Direction: "放轻尾音",
+		Action: "我们拥在一起", Anchor: "拥在一起", Sound: reaction}
+	raw := provider.AudioScript{Voice: "小何", Delivery: "平静", Scenes: []provider.AudioScene{
+		{Ambience: "窗外有远处的车流", Lines: []provider.AudioLine{{Through: 1}, line}},
+	}}
+	parts, err := planned(body, raw)
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("could not plan rewritten scene: %v", err)
+	}
+	prompt := parts[0].prompt
+	if !strings.Contains(prompt, `台词 "重逢那晚，我们拥在一起好一会儿。"`) ||
+		!strings.Contains(prompt, `随"拥在一起"同步叠入"`+reaction+`"。旁白连读。`) ||
+		strings.Count(prompt, reaction) != 1 || strings.Contains(prompt, "好久好久") {
+		t.Fatal("scene voices interrupted or replaced the rewritten narration")
+	}
+	// A rewrite cannot manufacture an event or leave a dangling cue.
+	raw.Scenes[0].Lines[1].Rewrite = "我们相处了一会儿。"
+	parts, err = planned(body, raw)
+	if err != nil || len(parts) != 1 || strings.Contains(parts[0].prompt, reaction) {
+		t.Fatal("kept an effect whose anchor was no longer spoken")
+	}
+}
+
 func TestShortEffectsNeverSeparateWordsOrClauses(t *testing.T) {
 	body := []string{"我把大闸蟹掰开，", "蘸了一点醋。", "味道真好。"}
 	raw := provider.AudioScript{Voice: "小何", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{
@@ -439,7 +465,7 @@ func TestLiveScriptSoundDesign(t *testing.T) {
 		first   string
 		second  string
 	}{
-		{"approach", []string{"坏人过来了，", "手里拿着枪。", "他没有开枪。"}, "步|鞋", "上膛|枪机|拉栓|枪栓"},
+		{"approach", []string{"坏人过来了，", "手里拿着枪。", "他没有开枪。"}, "步|鞋", "上膛|枪机|拉栓|枪栓|滑套[^。；]{0,10}(拉动|一拉一回|回弹|往复)"},
 		{"keys", []string{"我下楼忘带钥匙，", "上楼去取了。"}, "步|鞋|梯|门|台阶", "钥匙|金属|叮当|叮铛"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,9 +484,16 @@ func TestLiveScriptSoundDesign(t *testing.T) {
 					t.Error("unexpected cue for an unrealized event")
 				}
 			}
-			if spoken.String() != strings.Join(tc.phrases, "") || len(segments) < 2 || segments[0].Through != 1 ||
-				!regexp.MustCompile(tc.first).MatchString(segments[0].Sound) || !regexp.MustCompile(tc.second).MatchString(segments[1].Sound) {
-				t.Error("expected distinct foreground cues and unchanged narration")
+			if spoken.String() != strings.Join(tc.phrases, "") {
+				t.Error("changed the narration")
+			}
+			if len(segments) < 2 || segments[0].Through != 1 {
+				t.Fatal("merged distinct actions")
+			}
+			for i, pattern := range []string{tc.first, tc.second} {
+				if !regexp.MustCompile(pattern).MatchString(segments[i].Sound) {
+					t.Errorf("missing foreground cue in segment %d", i+1)
+				}
 			}
 		})
 	}
