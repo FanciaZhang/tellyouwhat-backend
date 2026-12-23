@@ -24,6 +24,13 @@ func TestAudioScriptRequest(t *testing.T) {
 				Format struct {
 					Strict bool
 					Name   string
+					Schema struct {
+						Required   []string
+						Properties map[string]struct {
+							Type  string
+							Items struct{ Type string }
+						}
+					}
 				}
 			}
 		}
@@ -35,14 +42,24 @@ func TestAudioScriptRequest(t *testing.T) {
 		if req.Thinking.Type != "disabled" || req.Reasoning != nil || req.MaxOutputTokens != audioScriptOutput {
 			t.Error("unexpected script reasoning mode or output budget")
 		}
+		schema := req.Text.Format.Schema
+		for i, key := range []string{"arcs", "beats"} {
+			prop := schema.Properties[key]
+			if len(schema.Required) <= i || schema.Required[i] != key || prop.Type != "array" || prop.Items.Type != "string" {
+				t.Errorf("missing planning field %q before scene expansion", key)
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "pro", "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
-			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
+			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"arcs":[],"beats":["1-2 海边｜2 +按住 帽檐拍动"],"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "synthetic", ProModel: "pro"}, nil)
 	v, u, err := c.WriteAudioScript(context.Background(), AudioManuscript{Phrases: phrases, Narrators: []string{"刘飞", "小何"}, Paragraphs: []AudioParagraph{{Through: 2, Mood: 4}}})
 	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" || u.ConfigVersion != AudioScriptVersion {
 		t.Fatal("bad script response")
+	}
+	if public, _ := json.Marshal(v); strings.Contains(string(public), "1-2 海边") {
+		t.Error("private planning notes leaked into the script")
 	}
 	for _, bad := range [][]string{nil, {" "}, {strings.Repeat("声", 241)}, make([]string, AudioScriptMaxPhrases+1)} {
 		if CheckAudioText(bad) == nil {

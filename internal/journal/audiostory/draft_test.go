@@ -164,6 +164,12 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 		{"上楼去取了。", "拿起钥匙", "拿起", false},
 		{"上楼去取了。", "上楼去取了", "钥匙", false},
 		{"手机没响。", "手机没响", "响", false},
+		{"我以为是手机响了。", "手机响了", "手机", false},
+		{"我以为是风，窗外有人敲门。", "敲门", "敲", true},
+		{"我在心里又念了一遍。", "又念了一遍", "念", false},
+		{"心中默念着她的名字。", "心中默念", "心中默念", false},
+		{"在心里默念时门铃响了。", "门铃响了", "门铃", true},
+		{"我在心里又念了一遍，门外传来脚步声。", "传来脚步声", "脚步", true},
 		{"手机突然响了。", "手机", "手机", true},
 		{"手机震了两下。", "手机", "手机", true},
 		{"手机一直没有响。", "手机", "手机", false},
@@ -199,6 +205,49 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 	}
 }
 
+func TestUnambiguousDirectionCanSupplyAnOmittedOnset(t *testing.T) {
+	for _, tc := range []struct{ words, direction, want string }{
+		{"我轻轻摸它。", "读到“摸它”时毛皮轻响，放低声音。", "摸它"},
+		{"我推开门。", "“我”轻读，“推开”后让门轴声落下。", "推开"},
+		{"他敲门。", "‘敲门’时稍微放慢。", ""},
+		{"他敲门又敲门。", "‘敲门’时响两下。", ""},
+		{"他没有敲门。", "‘敲门’时响两下。", ""},
+		{"他先敲门再开门。", "‘敲门’时响两下，‘开门’时门轴响。", ""},
+		{"门始终关着。", "“推开”后让门轴声落下。", ""},
+	} {
+		s := Segment{Text: tc.words}
+		in := Input{Phrases: []string{tc.words}}
+		in.addWriterSound(&s, 0, tc.words, provider.AudioLine{Through: 1, Direction: tc.direction, Sound: "轻响"})
+		if s.Anchor != tc.want || (s.Sound != "") != (tc.want != "") {
+			t.Errorf("cue for %q = %q, want %q", tc.direction, s.Anchor, tc.want)
+		}
+	}
+}
+
+func TestSoundNamedAfterLeadInNeedsOneExplicitSource(t *testing.T) {
+	for _, tc := range []struct {
+		setup, phrase, after, sound string
+		want                        bool
+	}{
+		{"临散场时，", "大厅的广播响了，", "我停了下来。", "广播响起，声音很远", true},
+		{"临散场时，", "大厅的广播没响，", "我停了下来。", "广播响起", false},
+		{"临散场时，", "大厅的广播响了，", "广播又停了。", "广播响起", false},
+		{"临散场时，", "我看了一眼广播，", "我停了下来。", "广播响起", false},
+		{"临散场时，", "大厅的广播响了，", "我停了下来。", "门铃响起", false},
+		{"我以为，", "大厅的广播响了，", "其实听错了。", "广播响起", false},
+		{"临散场时。", "大厅的广播响了，", "我停了下来。", "广播响起", false},
+	} {
+		phrases := []string{tc.setup, tc.phrase, tc.after}
+		s := Segment{Text: strings.Join(phrases, "")}
+		l := provider.AudioLine{Action: strings.TrimRight(tc.setup, "，。"), Anchor: "广播", Sound: tc.sound}
+		l.Through = len(phrases)
+		Input{Phrases: phrases}.addWriterSound(&s, 0, s.Text, l)
+		if (s.Sound != "") != tc.want || (s.Anchor == l.Anchor) != tc.want {
+			t.Errorf("incorrect cue for %q and %q", s.Text, tc.sound)
+		}
+	}
+}
+
 func TestQuietGesturesDoNotSupplyEvidenceForAnImpact(t *testing.T) {
 	for _, c := range []struct {
 		words, excerpt, anchor, effect string
@@ -215,6 +264,25 @@ func TestQuietGesturesDoNotSupplyEvidenceForAnImpact(t *testing.T) {
 	} {
 		if got := groundedAction(c.words, c.words, c.excerpt, c.anchor, c.effect); got != c.audible {
 			t.Errorf("effect for %q = %v, want %v", c.words, got, c.audible)
+		}
+	}
+}
+
+func TestPhoneInPriorPhraseAllowsFabricButNoElectronicEvent(t *testing.T) {
+	for _, tc := range []struct {
+		prev, text, sound string
+		want              bool
+	}{
+		{"我以为是手机响了。", "掏出来一看，", "从衣兜掏出手机，布料轻擦", true},
+		{"我以为是手机响了。", "掏出来一看，", "衣兜里的手机铃声", false},
+		{"明明带的是钥匙。", "掏出来一看，", "衣兜里掏出手机，布料窸窣", false},
+		{"我的手机呢？", "我没掏出来。", "从衣兜掏出手机，布料轻擦", false},
+	} {
+		in := Input{Phrases: []string{tc.prev, tc.text}}
+		s := Segment{Text: tc.text}
+		in.addWriterSound(&s, 1, tc.text, provider.AudioLine{Through: 2, Action: "掏出来", Anchor: "掏", Sound: tc.sound})
+		if (s.Sound != "") != tc.want {
+			t.Errorf("incorrect handling of %q with %q", tc.text, tc.sound)
 		}
 	}
 }

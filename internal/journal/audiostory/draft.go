@@ -147,12 +147,13 @@ func (in Input) manuscript() provider.AudioManuscript {
 // Never infer a physical button, click or notification from a screen event.
 var (
 	negatedSound = regexp.MustCompile(`(没(有)?|未(曾)?|不曾|并不|不会)(再|能|真|真的|人|谁|传来|发出|任何|听见|听到|一声|一下|一点|什么){0,3}(响|震|振|嗡|敲|叮|撞|碰|摔|铃|声|动静)`)
-	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是|担心|生怕|想象|打算)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
+	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是|担心|生怕|想象|打算|以为)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
 	negatedCue   = regexp.MustCompile(`^(没|未曾|不曾|并不|不会)`)
 	screenEvent  = regexp.MustCompile(`静音|截图|转发|消息|屏幕|通知|触控|侧键|按键|手机`)
 	stillImage   = regexp.MustCompile(`(照片|相片|插画|海报|画像|截图)(里|中|上)(面)?(的)?[^，。！？；,;!?\n]{0,24}$`)
 	ringingPhone = regexp.MustCompile(`^(手机|电话)(突然|忽然|又|一直|轻轻|不停地?|反复|也|在|就|开始){0,3}(响了|响起|响个不停|振动|震动|震了|振了|嗡嗡|叮[的了咚])`)
 	quietGesture = regexp.MustCompile(`夹(给|菜|起|了|到|过来|进)|递(给|了|来|过)|[点摇挥](了|一下|点|摇|挥)?(头|手)|微笑|对视|抿嘴笑`)
+	innerSpeech  = regexp.MustCompile(`(心里|心中|脑海里)(又|再|反复|悄悄|暗自|默|地|轻轻)*[念读说问]`)
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
 )
 
@@ -215,6 +216,9 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	if unrealized.MatchString(left) || unrealized.MatchString(anchor) || negatedSound.MatchString(left+right) {
 		return false
 	}
+	if span := innerSpeech.FindStringIndex(left + right); span != nil && span[0] < len(left)+len(anchor) && span[1] > len(left) {
+		return false
+	}
 	// Limit the still-image check to this clause. A real event after a
 	// description of a picture may well need sound.
 	if stillImage.MatchString(left) || stillImage.MatchString(anchor) {
@@ -262,12 +266,64 @@ func cueAnchor(spoken, action, anchor string) string {
 	return anchor
 }
 
-func (seg *Segment) addWriterSound(original string, line provider.AudioLine) {
+// Sometimes action quotes the lead-in ("临散场时，") but the actual
+// source ("广播") is named in the next phrase. Recover only that exact
+// source, never a guessed action, a rewrite or a cue from another line.
+func adjacentSoundSource(phrases []string, original, action, anchor string) string {
+	if action == "" || utf8.RuneCountInString(anchor) < 2 ||
+		strings.Count(original, anchor) != 1 || strings.Count(original, action) != 1 {
+		return ""
+	}
+	for i := 1; i < len(phrases); i++ {
+		prev, phrase := phrases[i-1], phrases[i]
+		if !strings.Contains(prev, action) || !strings.Contains(phrase, anchor) {
+			continue
+		}
+		if (!strings.HasSuffix(prev, "，") && !strings.HasSuffix(prev, ",")) ||
+			!strings.HasSuffix(strings.TrimRight(prev, "，,"), action) || unrealized.MatchString(action) ||
+			!bounded(phrase, 40) || !audibleEvent.MatchString(phrase) || strings.ContainsAny(phrase, "没不未无") {
+			return ""
+		}
+		return phrase
+	}
+	return ""
+}
+
+// A phone mentioned in the preceding phrase can be taken out of a pocket.
+// Allow fabric movement, never a new electronic event or a device inferred
+// from a generic reach. Recheck negations and the literal cue as usual.
+func (in Input) pocketSound(start int, original, spoken, action, anchor, sound string) bool {
+	if !strings.Contains(action, "掏") || !strings.Contains(sound, "手机") ||
+		!strings.ContainsAny(sound, "衣布袋兜") || strings.ContainsAny(sound, "铃振震屏键鸣响嗡叮") || strings.Contains(sound, "提示") {
+		return false
+	}
+	prev := in.PreviousPhrase
+	if start > 0 {
+		prev = in.Phrases[start-1]
+	}
+	return strings.Contains(prev, "手机") && groundedAction(original, spoken, action, anchor, strings.ReplaceAll(sound, "手机", ""))
+}
+
+// A writer can put the onset only in a performance direction, e.g.
+// “敲门”后让叩击声落完. A quoted emphasis by itself is not a cue.
+var directedOnset = regexp.MustCompile(`[“‘「"']([^“”‘’「」"']{1,40})[”’」"'](时|处|后让|后等)[^。！？；，,]{0,16}(声|响|脚步|敲击|鸣|吠)`)
+
+func (in Input) addWriterSound(seg *Segment, start int, original string, line provider.AudioLine) {
 	if line.Sound == "" && line.AlternateSound == "" {
 		return
 	}
 	action := literalCueQuote(original, line.Action)
 	anchor := literalCueQuote(action, line.Anchor)
+	if line.Action == "" && line.Anchor == "" && seg.Text == original {
+		if matches := directedOnset.FindAllStringSubmatch(line.Direction, 2); len(matches) == 1 && strings.Count(original, matches[0][1]) == 1 {
+			action, anchor = matches[0][1], matches[0][1]
+		}
+	}
+	recoverSource := anchor == "" && seg.Text == original
+	if recoverSource {
+		anchor = strings.TrimSpace(line.Anchor)
+		action = adjacentSoundSource(in.Phrases[start:line.Through], original, action, anchor)
+	}
 	if action == "" || anchor == "" || len(symbols(anchor)) == 0 {
 		return
 	}
@@ -275,7 +331,10 @@ func (seg *Segment) addWriterSound(original string, line provider.AudioLine) {
 	// shouldn't discard a valid description of the same event.
 	for _, candidate := range []string{line.Sound, line.AlternateSound} {
 		sound := clean(candidate)
-		if sound == "" || sound == seg.Sound || !groundedAction(original, seg.Text, action, anchor, sound) {
+		if sound == "" || sound == seg.Sound || (recoverSource && !strings.Contains(sound, anchor)) {
+			continue
+		}
+		if !groundedAction(original, seg.Text, action, anchor, sound) && !in.pocketSound(start, original, seg.Text, action, anchor, sound) {
 			continue
 		}
 		if seg.Sound == "" {
@@ -356,7 +415,7 @@ func draft(in Input, raw provider.AudioScript) (*Script, error) {
 				AlternateDirection: clean(l.AlternateDirection), AlternateAmbience: clean(scene.AlternateAmbience)}
 			// Only the verified words in the spoken text can become a cue.
 			// The source evidence is never a separate render instruction.
-			seg.addWriterSound(original, l)
+			in.addWriterSound(&seg, start, original, l)
 			s.Segments = append(s.Segments, seg)
 			start = l.Through
 		}
