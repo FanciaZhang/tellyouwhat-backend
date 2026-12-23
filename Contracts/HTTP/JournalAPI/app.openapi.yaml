@@ -660,6 +660,10 @@ components:
         requestID: {type: string, format: uuid}
         consentVersion: {type: string, maxLength: 32}
         stage: {type: string, enum: [script, audio]}
+        previousPhrase: {type: string, minLength: 1, maxLength: 240, description: Script only. Adjacent saved phrase for interpretation. Never part of the requested lines.}
+        nextPhrase: {type: string, minLength: 1, maxLength: 240, description: Script only. Adjacent saved phrase for interpretation. Never part of the requested lines.}
+        hasPrevious: {type: boolean, description: Audio only. Continue the preceding performance without an opening.}
+        hasNext: {type: boolean, description: Audio only. Preserve the transition to a following batch.}
         phrases:
           type: array
           description: In reading order. At most 6000 Unicode scalars total, with no title, attachments or metadata.

@@ -93,6 +93,18 @@ func (s *Server) CreateJournalAudioStory(ctx context.Context, r api.CreateJourna
 	}
 	defer release()
 	in := story.Input{Stage: string(r.Body.Stage)}
+	if r.Body.PreviousPhrase != nil {
+		in.PreviousPhrase = *r.Body.PreviousPhrase
+	}
+	if r.Body.NextPhrase != nil {
+		in.NextPhrase = *r.Body.NextPhrase
+	}
+	in.HasPrevious = r.Body.HasPrevious != nil && *r.Body.HasPrevious
+	in.HasNext = r.Body.HasNext != nil && *r.Body.HasNext
+	if (in.Stage == "audio" && (r.Body.PreviousPhrase != nil || r.Body.NextPhrase != nil)) ||
+		(in.Stage == "script" && (r.Body.HasPrevious != nil || r.Body.HasNext != nil)) {
+		return deny(storyFailure(story.ErrInvalid, id.String()))
+	}
 	// The wire contract bounds one queued job, never the entry. Report a
 	// size-specific error so the client can resubmit just this range.
 	if r.Body.Phrases != nil {

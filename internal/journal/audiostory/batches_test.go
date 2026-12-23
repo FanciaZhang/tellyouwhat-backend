@@ -68,7 +68,7 @@ func TestLongScriptPreservesPhrasesMoodsAndOnlyRecutsFailedBatch(t *testing.T) {
 	if err = signed.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	takes, err := plan(*signed.Script)
+	takes, err := plan(*signed.Script, true, true)
 	if err != nil || len(takes) <= 8 || takes[len(takes)-1].lines[len(takes[len(takes)-1].lines)-1].end != 738 {
 		t.Fatal("recording tail missing")
 	}
@@ -116,6 +116,10 @@ func TestRecordingRecutsOnlySizeFailureAndKeepsTimeline(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&q) != nil || len(q.Content) != 2 {
 				t.Fatal("request")
 			}
+			prompt := q.Content[1].Text
+			if !strings.Contains(prompt, "直接接续上段") || strings.Contains(prompt, "环境声自然收束") {
+				t.Fatal("a middle batch acquired an opening or ending")
+			}
 			if reqs == 1 {
 				return reply(413, nil), nil
 			}
@@ -133,9 +137,62 @@ func TestRecordingRecutsOnlySizeFailureAndKeepsTimeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Script{VoiceID: voices[0].ID, Delivery: "平稳", Segments: []Segment{{Through: 1, Text: texts[0]}, {Through: 2, Text: texts[1]}}}
-	r, err := (Engine{Audio: audio}).Generate(t.Context(), confirm(s, texts), func() error { return nil })
+	in := confirm(s, texts)
+	in.HasPrevious, in.HasNext = true, true
+	r, err := (Engine{Audio: audio}).Generate(t.Context(), in, func() error { return nil })
 	if err != nil || reqs != 3 || len(r.Audio) != 2*len(fakeMP3()) || len(r.Cues) != 2 || r.Cues[1].Phrase != 1 || r.Cues[1].StartMS <= 21000 {
 		t.Fatalf("incorrect audio timeline %v %v", err, r.Cues)
+	}
+}
+
+func TestNeighborsAndDuplicateBoundaryRepairDoNotRepeatWords(t *testing.T) {
+	in := Input{Stage: "script", PreviousPhrase: "我下楼忘带钥匙，", NextPhrase: "我又下了楼。", Phrases: []string{"上楼去取了。", "关上门。"}}
+	calls := 0
+	e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		r := verbatim(m)
+		switch calls {
+		case 1:
+			r.Scenes[0].Lines[1].Through = 1
+		case 2:
+			if m.PreviousPhrase != in.PreviousPhrase || m.NextPhrase != in.Phrases[1] {
+				t.Fatal("missing context around left half")
+			}
+		case 3:
+			if m.PreviousPhrase != in.Phrases[0] || m.NextPhrase != in.NextPhrase {
+				t.Fatal("missing context around right half")
+			}
+		}
+		return r, nil
+	})}
+	r, err := e.Generate(t.Context(), in, func() error { return nil })
+	if err != nil || calls != 3 || len(r.Script.Segments) != 2 || r.Script.Segments[1].Through != 2 ||
+		r.Script.Segments[0].Text+r.Script.Segments[1].Text != strings.Join(in.Phrases, "") {
+		t.Fatal("neighbor leaked or phrase lost", err)
+	}
+	calls = 0
+	e.Writer = writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		r := verbatim(m)
+		r.Scenes[0].Lines = append(r.Scenes[0].Lines, provider.AudioLine{Through: len(m.Phrases)})
+		return r, nil
+	})
+	in.Phrases = sample
+	r, err = e.Generate(t.Context(), in, func() error { return nil })
+	if !errors.Is(err, ErrIncomplete) || r.Script != nil || calls != 2 {
+		t.Fatal("persistent duplicate caused unbounded retries")
+	}
+}
+
+func TestRecutKeepsUnequalPhraseLengthsAndPerformanceBoundaries(t *testing.T) {
+	short, long := "门开了。", "屋里的灯光照在我刚刚淋湿的鞋子上。"
+	l := line{start: 1, end: 3, words: short + long, anchor: "鞋子", sound: "鞋底水声"}
+	pair := splitTake(take{speaker: "one", lines: []line{l}}, weights([]string{"前句", short, long}), "轻声", true, true)
+	if len(pair) != 2 || pair[0].lines[0].words != short || pair[1].lines[0].words != long ||
+		pair[0].lines[0].end != 2 || pair[1].lines[0].start != 2 ||
+		pair[0].lines[0].sound != "" || pair[1].lines[0].anchor != l.anchor ||
+		strings.Contains(pair[0].prompt, "直接接续上段") || !strings.Contains(pair[1].prompt, "环境声自然收束") {
+		t.Fatal("grouped speech and original cursor were cut at different positions")
 	}
 }
 
@@ -158,12 +215,12 @@ func TestWriterGroupingCannotBlockReviewOrRestoringVerbatim(t *testing.T) {
 
 func TestRecutInsideOneLineKeepsAnchorOnce(t *testing.T) {
 	l := line{start: 2, end: 3, words: "我听见门铃响了才回头。", anchor: "门铃响了", sound: "叮咚"}
-	pair := splitTake(take{lines: []line{l}, speaker: "one"}, "温柔", true, true)
+	pair := splitTake(take{lines: []line{l}, speaker: "one"}, nil, "温柔", true, true)
 	if len(pair) != 2 || pair[0].lines[0].words+pair[1].lines[0].words != l.words || strings.Count(pair[0].prompt+pair[1].prompt, l.sound) != 1 {
 		t.Fatal("cue split or duplicated")
 	}
 	l.anchor = l.words
-	pair = splitTake(take{lines: []line{l}, speaker: "one"}, "温柔", true, true)
+	pair = splitTake(take{lines: []line{l}, speaker: "one"}, nil, "温柔", true, true)
 	if len(pair) != 2 || pair[0].lines[0].sound != l.sound || pair[1].lines[0].sound != "" {
 		t.Fatal("full line anchor blocked repartitioning")
 	}

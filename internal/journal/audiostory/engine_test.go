@@ -39,7 +39,7 @@ func planned(phrases []string, raw provider.AudioScript) ([]take, error) {
 	if err != nil {
 		return nil, err
 	}
-	return plan(*s)
+	return plan(*s, true, true)
 }
 
 func confirm(s Script, phrases []string) Input {
@@ -96,7 +96,7 @@ func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 	approved := confirm(*script, body)
-	parts, err := plan(*approved.Script)
+	parts, err := plan(*approved.Script, true, true)
 	if err != nil || len(parts) != 1 {
 		t.Fatalf("cannot plan scene: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestSilentRemovedPassageDoesNotShiftFollowingWords(t *testing.T) {
 	if err := s.validate([]int{3, 3, 3}, true); err != nil {
 		t.Fatal(err)
 	}
-	parts, err := plan(s)
+	parts, err := plan(s, true, true)
 	if err != nil || len(parts) != 1 || len(parts[0].lines) != 2 || parts[0].lines[1].start != 2 {
 		t.Fatal("unexpected range after removal")
 	}

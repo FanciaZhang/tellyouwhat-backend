@@ -18,10 +18,18 @@ const (
 )
 
 var errMissingTail = fmt.Errorf("%w: missing tail", ErrIncomplete)
+var errRepeatedBoundary = fmt.Errorf("%w: repeated phrase number", ErrIncomplete)
 
 // Preserve the mood when a single paragraph spans two requests.
 func (in Input) slice(start, end int) Input {
 	sub := Input{Stage: "script", Phrases: in.Phrases[start:end]}
+	sub.PreviousPhrase, sub.NextPhrase = in.PreviousPhrase, in.NextPhrase
+	if start > 0 {
+		sub.PreviousPhrase = in.Phrases[start-1]
+	}
+	if end < len(in.Phrases) {
+		sub.NextPhrase = in.Phrases[end]
+	}
 	for _, p := range in.Paragraphs {
 		if p.Through <= start {
 			continue
@@ -62,8 +70,8 @@ func (in Input) scriptEnd(start int) int {
 // Every provider call goes through the budgeted writer, including recovery.
 func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Result, error) {
 	var joined Script
-	var visit func(int, int) error
-	visit = func(start, end int) error {
+	var visit func(int, int, bool) error
+	visit = func(start, end int, canRepairBoundary bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -79,13 +87,16 @@ func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Re
 		if err == nil {
 			part, err = draft(sub, raw)
 		}
-		if errors.Is(err, provider.ErrAudioTextTooLong) || errors.Is(err, errMissingTail) {
+		// A duplicate through is ambiguous. Re-plan once at a smaller
+		// range instead of guessing which line owns the original words.
+		duplicate := errors.Is(err, errRepeatedBoundary) && canRepairBoundary && end-start > 1
+		if errors.Is(err, provider.ErrAudioTextTooLong) || errors.Is(err, errMissingTail) || duplicate {
 			if end-start > 1 {
 				mid := start + (end-start)/2
-				if err := visit(start, mid); err != nil {
+				if err := visit(start, mid, canRepairBoundary && !duplicate); err != nil {
 					return err
 				}
-				return visit(mid, end)
+				return visit(mid, end, canRepairBoundary && !duplicate)
 			}
 			// A length-only failure on one indivisible phrase may be reviewed
 			// verbatim. Never promote partial JSON or auto-approve a recording.
@@ -114,7 +125,7 @@ func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Re
 	}
 	for start := 0; start < len(in.Phrases); {
 		end := in.scriptEnd(start)
-		if err := visit(start, end); err != nil {
+		if err := visit(start, end, true); err != nil {
 			return Result{}, err
 		}
 		start = end
@@ -126,7 +137,7 @@ var errTakeLimit = errors.New("audio take reached provider limit")
 
 // Keep both halves on the same speaker. A single long line can be split
 // inside its source range. Only the half containing the cue owns its sound.
-func splitTake(part take, tone string, first, last bool) []take {
+func splitTake(part take, weights []int, tone string, first, last bool) []take {
 	middle := len(part.lines) / 2
 	left, right := part.lines[:middle], part.lines[middle:]
 	if middle == 0 {
@@ -135,6 +146,26 @@ func splitTake(part take, tone string, first, last bool) []take {
 		cut := len(words) / 2
 		if cut == 0 {
 			return nil
+		}
+		// A grouped line can contain one short phrase and one very long
+		// phrase. Cut speech and its cursor range at the same boundary.
+		if a.end-a.start > 1 {
+			sum, prefix := 0, 0
+			for _, w := range weights[a.start:a.end] {
+				sum += w
+			}
+			best, boundary := len(words), 0
+			for i := a.start; i < a.end-1; i++ {
+				prefix += weights[i]
+				offset := (prefix*len(words) + sum/2) / sum
+				if offset > 0 && offset < len(words) && abs(offset-len(words)/2) < best {
+					cut, best, boundary = offset, abs(offset-len(words)/2), i+1
+				}
+			}
+			if boundary == 0 {
+				return nil
+			}
+			a.end, b.start = boundary, boundary
 		}
 		if a.anchor != "" {
 			before, _, ok := strings.Cut(a.words, a.anchor)
@@ -163,10 +194,6 @@ func splitTake(part take, tone string, first, last bool) []take {
 			a.sound, a.anchor = "", ""
 		} else {
 			b.sound, b.anchor = "", ""
-		}
-		if a.end-a.start > 1 {
-			a.end = a.start + (a.end-a.start)/2
-			b.start = a.end
 		}
 		left, right = []line{a}, []line{b}
 	}

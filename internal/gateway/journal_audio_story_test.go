@@ -37,12 +37,12 @@ type testStoryGenerator struct{}
 
 func (testStoryGenerator) Generate(_ context.Context, input audiostory.Input, check func() error) (audiostory.Result, error) {
 	if input.Stage == "script" {
-		if len(input.Paragraphs) != 1 || input.Paragraphs[0].Mood != 4 {
+		if len(input.Paragraphs) != 1 || input.Paragraphs[0].Mood != 4 || input.PreviousPhrase != "昨夜下雨。" || input.NextPhrase != "推窗。" {
 			return audiostory.Result{}, audiostory.ErrInvalid
 		}
 		return audiostory.Result{Script: &audiostory.Script{VoiceID: audiostory.Voices()[0].ID, Delivery: "自然", Segments: []audiostory.Segment{{Text: "天亮啦。我把闹钟关了。", Through: 2, Title: "清晨", Direction: "平静", AlternateDirection: "轻声", Ambience: "鸟鸣", Sound: "咔哒一声", Anchor: "关"}}}}, check()
 	}
-	if input.Stage == "audio" && (input.Script.Segments[0].Direction != "轻声" || input.Script.VoiceID != audiostory.Voices()[1].ID || len(input.Phrases) != 0) {
+	if input.Stage == "audio" && (input.Script.Segments[0].Direction != "轻声" || input.Script.VoiceID != audiostory.Voices()[1].ID || len(input.Phrases) != 0 || !input.HasNext || !input.HasPrevious) {
 		return audiostory.Result{}, audiostory.ErrInvalid
 	}
 	return audiostory.Result{Audio: []byte("synthetic audio"), DurationMS: 5300, Cues: []audiostory.Cue{{Phrase: 0, StartMS: 222}, {Phrase: 1, StartMS: 2190}}}, check()
@@ -96,7 +96,8 @@ func TestAudioStoryGatewayRequiresConsentAndReceipt(t *testing.T) {
 	consent(true)
 	call("POST", route, strings.Replace(body, privacy.JournalCloudAIDocumentVersion, "2026-11-03", 1), 403, "consent_required")
 	call("POST", route, strings.Replace(body, "天亮了。", strings.Repeat("甲", 241), 1), 422, "audio_too_long")
-	call("POST", route, body, 200, "queued")
+	call("POST", route, strings.Replace(body, `"phrases"`, `"hasNext":true,"phrases"`, 1), 422, "contract_violation")
+	call("POST", route, strings.Replace(body, `"phrases"`, `"previousPhrase":"昨夜下雨。","nextPhrase":"推窗。","phrases"`, 1), 200, "queued")
 	call("POST", route, strings.Replace(body, "天亮了。", "天黑了。", 1), 409, "audio_task_changed")
 	call("GET", task+"/result", "", 409, "audio_task_changed")
 	if err := service.ProcessNext(ctx); err != nil {
@@ -109,7 +110,8 @@ func TestAudioStoryGatewayRequiresConsentAndReceipt(t *testing.T) {
 	const output = route + "/" + renderID
 	confirmed := `{"requestID":"` + renderID + `","consentVersion":"` + privacy.JournalCloudAIDocumentVersion + `","stage":"audio","weights":[4,7],"script":{"voiceID":"` + audiostory.Voices()[1].ID + `","delivery":"自然","segments":[{"through":2,"text":"天亮啦。我把闹钟关了。","title":"清晨","direction":"轻声","sound":"","anchor":"","ambience":"鸟鸣"}]}}`
 	call("POST", route, strings.Replace(confirmed, `"weights"`, `"phrases":["不该发送"],"weights"`, 1), 422, "contract_violation")
-	call("POST", route, confirmed, 200, "queued")
+	call("POST", route, strings.Replace(confirmed, `"weights"`, `"previousPhrase":"不发送原文","weights"`, 1), 422, "contract_violation")
+	call("POST", route, strings.Replace(confirmed, `"weights"`, `"hasPrevious":true,"hasNext":true,"weights"`, 1), 200, "queued")
 	if err := service.ProcessNext(ctx); err != nil {
 		t.Fatal(err)
 	}

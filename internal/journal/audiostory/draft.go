@@ -12,11 +12,15 @@ import (
 // Each stage has its own immutable encrypted queue item and idempotency key.
 // Only the writer receives the user's original words. Timing weights carry no text.
 type Input struct {
-	Stage      string                    `json:"stage"`
-	Phrases    []string                  `json:"phrases,omitempty"`
-	Paragraphs []provider.AudioParagraph `json:"paragraphs,omitempty"`
-	Script     *Script                   `json:"script,omitempty"`
-	Weights    []int                     `json:"weights,omitempty"`
+	Stage          string                    `json:"stage"`
+	PreviousPhrase string                    `json:"previousPhrase,omitempty"`
+	NextPhrase     string                    `json:"nextPhrase,omitempty"`
+	HasPrevious    bool                      `json:"hasPrevious,omitempty"`
+	HasNext        bool                      `json:"hasNext,omitempty"`
+	Phrases        []string                  `json:"phrases,omitempty"`
+	Paragraphs     []provider.AudioParagraph `json:"paragraphs,omitempty"`
+	Script         *Script                   `json:"script,omitempty"`
+	Weights        []int                     `json:"weights,omitempty"`
 }
 
 type Script struct {
@@ -50,8 +54,13 @@ func knownVoice(id string) bool {
 func (in Input) Validate() error {
 	switch in.Stage {
 	case "script":
-		if in.Script != nil || in.Weights != nil {
+		if in.Script != nil || in.Weights != nil || in.HasPrevious || in.HasNext {
 			return ErrInvalid
+		}
+		for _, neighbor := range []string{in.PreviousPhrase, in.NextPhrase} {
+			if neighbor != "" && (!bounded(neighbor, 240) || strings.TrimSpace(neighbor) == "") {
+				return ErrInvalid
+			}
 		}
 		if len(in.Phrases) == 0 {
 			return ErrInvalid
@@ -74,7 +83,7 @@ func (in Input) Validate() error {
 			return ErrInvalid
 		}
 	case "audio":
-		if in.Phrases != nil || in.Paragraphs != nil || in.Script == nil {
+		if in.Phrases != nil || in.Paragraphs != nil || in.Script == nil || in.PreviousPhrase != "" || in.NextPhrase != "" {
 			return ErrInvalid
 		}
 		if err := in.Script.validate(in.Weights, true); err != nil {
@@ -129,7 +138,8 @@ func (in Input) manuscript() provider.AudioManuscript {
 	for _, v := range voices {
 		names = append(names, v.Name)
 	}
-	return provider.AudioManuscript{Phrases: in.Phrases, Paragraphs: in.Paragraphs, Narrators: names}
+	return provider.AudioManuscript{Phrases: in.Phrases, Paragraphs: in.Paragraphs, Narrators: names,
+		PreviousPhrase: in.PreviousPhrase, NextPhrase: in.NextPhrase}
 }
 
 // The quoted action is an aid to verifying AI suggestions, not part of the
@@ -140,6 +150,8 @@ var (
 	unrealized   = regexp.MustCompile(`(差一点|差点儿?|险些|如果|假如|要是|担心|生怕|想象|打算)[^。！？；，\n]{0,8}$|(没(有)?|未|不曾)(再|能|真|真的)?$`)
 	negatedCue   = regexp.MustCompile(`^(没|未曾|不曾|并不|不会)`)
 	screenEvent  = regexp.MustCompile(`静音|截图|转发|消息|屏幕|通知|触控|侧键|按键|手机`)
+	stillImage   = regexp.MustCompile(`(照片|相片|插画|海报|画像|截图)(里|中|上)(面)?(的)?[^，。！？；,;!?\n]{0,24}$`)
+	ringingPhone = regexp.MustCompile(`^(手机|电话)(突然|忽然|又|一直|轻轻|不停地?|反复|也|在|就|开始){0,3}(响了|响起|响个不停|振动|震动|震了|振了|嗡嗡|叮[的了咚])`)
 	quietGesture = regexp.MustCompile(`夹(给|菜|起|了|到|过来|进)|递(给|了|来|过)|[点摇挥](了|一下|点|摇|挥)?(头|手)|微笑|对视|抿嘴笑`)
 	audibleEvent = regexp.MustCompile(`声|响|振|震|嗡|叮|铃|敲|拨|按下|碰|摔|拍打`)
 )
@@ -203,6 +215,11 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	if unrealized.MatchString(left) || unrealized.MatchString(anchor) || negatedSound.MatchString(left+right) {
 		return false
 	}
+	// Limit the still-image check to this clause. A real event after a
+	// description of a picture may well need sound.
+	if stillImage.MatchString(left) || stillImage.MatchString(anchor) {
+		return false
+	}
 	// A cue may include its own negation ("没有开枪"). Check the cue, not
 	// the entire clause: "拿着枪却没开枪" still supports a sound at "拿着枪".
 	if negatedCue.MatchString(anchor) && !audibleEvent.MatchString(anchor) {
@@ -211,6 +228,11 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 	// A handoff does not imply two objects struck each other. Keep the
 	// sound when the excerpt itself says so, e.g. "夹菜时筷子碰到碗边".
 	if audibleEvent.MatchString(strings.ReplaceAll(excerpt, "声音", "")) {
+		return true
+	}
+	// A writer can quote just the device as the onset. Require a real
+	// ringing/vibration verb immediately after that very device.
+	if (anchor == "手机" || anchor == "电话") && ringingPhone.MatchString(right) {
 		return true
 	}
 	return !quietGesture.MatchString(excerpt) && !screenEvent.MatchString(excerpt) && !screenEvent.MatchString(sound)
@@ -308,6 +330,9 @@ func draft(in Input, raw provider.AudioScript) (*Script, error) {
 			return nil, ErrIncomplete
 		}
 		for i, l := range scene.Lines {
+			if start > 0 && l.Through == start {
+				return nil, errRepeatedBoundary
+			}
 			if l.Through <= start || l.Through > len(phrases) {
 				return nil, ErrIncomplete
 			}

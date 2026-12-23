@@ -67,6 +67,8 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 	}
 	for _, x := range []Input{
 		{Stage: "script", Phrases: sample, Weights: []int{2}},
+		{Stage: "script", Phrases: sample, NextPhrase: strings.Repeat("天", 241)},
+		{Stage: "script", Phrases: sample, HasPrevious: true},
 		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: 1, Mood: 3}}},
 		{Stage: "script", Phrases: sample, Paragraphs: []provider.AudioParagraph{{Through: len(sample), Mood: 6}}},
 		{Stage: "audio", Phrases: sample},
@@ -82,6 +84,7 @@ func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*Input){
+		func(x *Input) { x.PreviousPhrase = "不发送原文" },
 		func(x *Input) { x.Script.Segments[0].Anchor = "missing"; x.Script.Segments[0].Sound = "ring" },
 		func(x *Input) { x.Script.Segments[0].AlternateSound = "private suggestion" },
 		func(x *Input) { x.Script.VoiceID = "https://example.org/audio" },
@@ -148,6 +151,9 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 	}{
 		{"坏人过来了。", "坏人过来了", "过来", true},
 		{"他手里拿着枪。", "手里拿着枪", "枪", true},
+		{"照片里的人手里拿着枪。", "手里拿着枪", "枪", false},
+		{"海报上的人向我走来。", "向我走来", "走来", false},
+		{"我看着照片里的人，门外有人敲门。", "敲门", "敲", true},
 		{"他没有开枪。", "他没有开枪", "没有开枪", false},
 		{"他拿着枪却没开枪。", "拿着枪", "枪", true},
 		{"他拿着枪却没开枪。", "没开枪", "没开枪", false},
@@ -158,6 +164,11 @@ func TestWriterEffectsUseSourceCuesWithoutChangingTheWords(t *testing.T) {
 		{"上楼去取了。", "拿起钥匙", "拿起", false},
 		{"上楼去取了。", "上楼去取了", "钥匙", false},
 		{"手机没响。", "手机没响", "响", false},
+		{"手机突然响了。", "手机", "手机", true},
+		{"手机震了两下。", "手机", "手机", true},
+		{"手机一直没有响。", "手机", "手机", false},
+		{"手机屏幕上亮了一下。", "手机", "手机", false},
+		{"我看了看手机，门铃响了。", "手机", "手机", false},
 		{"手机没响。", "手机没响", "没响", false},
 		{"手机一直都没有震动。", "手机一直都没有震动", "手机", false},
 		{"没人敲门。", "敲门", "敲", false},

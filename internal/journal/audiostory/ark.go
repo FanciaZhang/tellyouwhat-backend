@@ -27,13 +27,10 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 	if err := in.Validate(); err != nil {
 		return Result{}, err
 	}
-	if err := authorize(); err != nil {
-		return Result{}, err
-	}
 	if in.Stage == "script" {
 		return e.write(ctx, in, authorize)
 	}
-	parts, err := plan(*in.Script)
+	parts, err := plan(*in.Script, !in.HasPrevious, !in.HasNext)
 	if err != nil {
 		return Result{}, err
 	}
@@ -49,7 +46,7 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 			err = track.append(in.Weights, part, mp3, subs, track.samples == 0 && len(parts) == 0)
 		}
 		if errors.Is(err, errTakeLimit) {
-			pair := splitTake(part, in.Script.Delivery, track.samples == 0, len(parts) == 0)
+			pair := splitTake(part, in.Weights, in.Script.Delivery, !in.HasPrevious && track.samples == 0, !in.HasNext && len(parts) == 0)
 			if len(pair) == 0 {
 				return Result{}, ErrIncomplete
 			}

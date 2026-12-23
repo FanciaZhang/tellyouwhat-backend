@@ -14,7 +14,7 @@ import (
 const (
 	Operation     = "journal.audio_story"
 	AudioModel    = "doubao-seed-audio-1-5-261128"
-	ScriptVersion = provider.AudioScriptVersion + "/seed-audio-1.5-v6"
+	ScriptVersion = provider.AudioScriptVersion + "/seed-audio-1.5-v7"
 	maxPrompt     = 10000
 	// Leave room for diction, pauses and scene changes below the 360 s limit.
 	targetSeconds = 295
@@ -59,7 +59,7 @@ func clean(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // Estimate duration only to choose safe take boundaries, never to force a pause
 // or dispatch an effect at an estimated sentence start.
-func plan(s Script) ([]take, error) {
+func plan(s Script, first, last bool) ([]take, error) {
 	speaker, tone := s.VoiceID, s.Delivery
 	lines := make([]line, 0, len(s.Segments))
 	start := 0
@@ -89,7 +89,7 @@ func plan(s Script) ([]take, error) {
 		// Count the final prompt, including all markers and directions. Ark
 		// otherwise silently truncates precisely the end of the user's entry.
 		for end > 0 {
-			prompt := compile(tone, lines[:end], len(out) == 0, end == len(lines))
+			prompt := compile(tone, lines[:end], first && len(out) == 0, last && end == len(lines))
 			if utf8.RuneCountInString(prompt) <= maxPrompt {
 				out = append(out, take{prompt: prompt, speaker: speaker, lines: lines[:end]})
 				break
