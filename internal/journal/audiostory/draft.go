@@ -245,10 +245,17 @@ func groundedAction(original, spoken, excerpt, anchor, sound string) bool {
 // When the cue word also occurs earlier (possibly negated), extend it
 // within the verified action, keeping the same onset whenever possible.
 func cueAnchor(spoken, action, anchor string) string {
-	if strings.Count(spoken, anchor) == 1 || strings.Count(spoken, action) != 1 {
+	if strings.Count(spoken, action) != 1 {
 		return anchor
 	}
 	before, after, _ := strings.Cut(action, anchor)
+	if strings.Count(spoken, anchor) == 1 {
+		// Prefer a short, verbatim action to cueing only its first syllable.
+		if before == "" && utf8.RuneCountInString(anchor) == 1 && utf8.RuneCountInString(action) <= 4 {
+			return action
+		}
+		return anchor
+	}
 	// If the verified action begins at the cue, its full wording resolves
 	// ambiguity without shifting the onset or cutting a word in half.
 	if before == "" {

@@ -71,8 +71,8 @@ func TestSoundBelongsToOneSpokenLine(t *testing.T) {
 	}
 	prompt := parts[0].prompt
 	if strings.Count(prompt, "[Sound Effect]") != 2 ||
-		!strings.Contains(prompt, `台词 "我推门进去。"  [Sound Effect] 本行读到 "推门" 时入声 "门轴轻响"。`) ||
-		!strings.Contains(prompt, `台词 "手机振了一下。"  [Sound Effect] 本行读到 "振" 时入声 "一声低振"。`) ||
+		!strings.Contains(prompt, `台词 "我推门进去。"  [Sound Effect] 随"推门"同步叠入"门轴轻响"。`) ||
+		!strings.Contains(prompt, `台词 "手机振了一下。"  [Sound Effect] 随"振"同步叠入"一声低振"。`) ||
 		strings.Contains(prompt, "00:") || strings.Count(prompt, "[Background]") != 1 {
 		t.Fatal("atmosphere or one-shot was duplicated or displaced")
 	}
@@ -102,10 +102,64 @@ func TestNarrationAndSceneVoicesStaySeparate(t *testing.T) {
 	}
 	prompt := parts[0].prompt
 	if strings.Count(prompt, scene.Ambience) != 1 || strings.Count(prompt, "[Sound Effect]") != 2 ||
-		!strings.Contains(prompt, `台词 "他笑了。"  [Sound Effect] 本行读到 "笑" 时入声 "侧后方男声低笑"`) ||
+		!strings.Contains(prompt, `台词 "他笑了。"  [Sound Effect] 随"笑"同步叠入"侧后方男声低笑"`) ||
 		!strings.Contains(prompt, `语气 "停半拍，疑惑地挑起尾音"）台词 "怎么是他？"`) ||
 		strings.Contains(prompt, scene.Lines[1].AlternateSound) {
 		t.Fatal("scene, foreground reaction or narration direction was misplaced")
+	}
+}
+
+func TestShortEffectsNeverSeparateWordsOrClauses(t *testing.T) {
+	body := []string{"我把大闸蟹掰开，", "蘸了一点醋。", "味道真好。"}
+	raw := provider.AudioScript{Voice: "小何", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{
+		{Through: 1, Action: "掰开", Anchor: "掰", Sound: "蟹壳啪一声裂开", Direction: "句尾停一下，等壳响完再接"},
+		{Through: 2, Action: "蘸了", Anchor: "蘸了", Sound: "碟沿轻碰", Direction: "带着笑意"},
+		{Through: 3, Direction: "满足地叹口气"},
+	}}}}
+	parts, err := planned(body, raw)
+	if err != nil || len(parts) != 1 {
+		t.Fatal(err)
+	}
+	lines := parts[0].lines
+	if len(lines) != 3 || lines[0].anchor != "掰开" || lines[1].start != 1 {
+		t.Fatal("changed the original cue ranges or split a verb")
+	}
+	p := parts[0].prompt
+	if !strings.Contains(p, `台词 "我把大闸蟹掰开，蘸了一点醋。"  [Sound Effect] 第1分句随"掰开"同步叠入"蟹壳啪一声裂开"。旁白连读。`) ||
+		!strings.Contains(p, `第2分句随"蘸了"同步叠入"碟沿轻碰"。旁白连读。`) ||
+		strings.Contains(p, "读完整句后才等此声结束") || strings.Contains(p, "等壳响完") || strings.Count(p, "[Sound Effect]") != 2 {
+		t.Fatal("ordinary effects interrupted the narration")
+	}
+}
+
+func TestLegacyMidWordWaitIsIgnoredWithoutLosingExpression(t *testing.T) {
+	l := line{words: "把包装拆开了。", anchor: "拆开", sound: "纸张撕裂声", direction: "语气轻快，‘拆’字后停一下，等纸声响完再接，末尾带笑"}
+	p := compile("自然", []line{l}, true, true)
+	if strings.Contains(p, "‘拆’") || strings.Contains(p, "等纸声") || !strings.Contains(p, "语气轻快，末尾带笑") || !strings.Contains(p, l.sound) || !strings.Contains(p, l.words) {
+		t.Fatal("conflicting old direction or lost performance")
+	}
+	l.direction = "犹豫地停一下，等车时放低声音"
+	if l.narrationDirection(false) != l.direction || l.waitsForSound() {
+		t.Fatal("non-sound pause changed")
+	}
+}
+
+func TestOnlyAnExplicitSentenceBreakCanWaitForAnExistingSound(t *testing.T) {
+	for _, tc := range []struct {
+		words, direction, sound string
+		wait                    bool
+	}{
+		{"他敲门。", "句末等最后一下敲完再接", "三下敲门", true},
+		{"“听！”", "句尾稍停，等信号声落下", "信号声", true},
+		{"他敲门，", "句末等敲完再接", "三下敲门", false},
+		{"他敲门。", "句末不用等声音", "三下敲门", false},
+		{"他敲门。", "句尾停一下，等敲完再接", "", false},
+		{"他敲门。", "读到敲字等一下", "三下敲门", false},
+	} {
+		l := line{words: tc.words, direction: tc.direction, sound: tc.sound}
+		if l.waitsForSound() != tc.wait {
+			t.Errorf("incorrect timing for %+v", tc)
+		}
 	}
 }
 
@@ -123,10 +177,8 @@ func TestSoundCanFinishInAPauseBeforeTheNextScene(t *testing.T) {
 		t.Fatalf("cannot plan pause: %v", err)
 	}
 	prompt := parts[0].prompt
-	for _, conflict := range []string{"不为音效停顿", "别等句尾", "的同时响起"} {
-		if strings.Contains(prompt, conflict) {
-			t.Errorf("renderer overrides the directed pause with %q", conflict)
-		}
+	if strings.Count(prompt, "读完整句后才等此声结束") != 1 {
+		t.Fatal("only the explicitly directed sentence break may hold the narrator")
 	}
 	rest := prompt
 	for _, want := range []string{"街上车流呼啸", "自然连读", body[0], "脚步有了回声",
