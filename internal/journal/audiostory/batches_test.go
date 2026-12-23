@@ -74,6 +74,49 @@ func TestLongScriptPreservesPhrasesMoodsAndOnlyRecutsFailedBatch(t *testing.T) {
 	}
 }
 
+func TestCompletedPrefixOnlyRequestsTheMissingTail(t *testing.T) {
+	in := Input{Stage: "script", Phrases: []string{"进门，", "关门。", "我停住了。", "谁呀？", "没动静。"},
+		Paragraphs: []provider.AudioParagraph{{Through: 2, Mood: 3}, {Through: 5, Mood: 2}}, NextPhrase: "次日。"}
+	calls := 0
+	e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		raw := verbatim(m)
+		switch calls {
+		case 1:
+			raw.Scenes[0].Lines = raw.Scenes[0].Lines[:3]
+			raw.Scenes[0].Lines[1].Direction = "门声后停一下"
+		case 2:
+			if len(m.Phrases) != 2 || m.Phrases[0] != in.Phrases[3] || m.PreviousPhrase != in.Phrases[2] || m.NextPhrase != in.NextPhrase ||
+				len(m.Paragraphs) != 1 || m.Paragraphs[0] != (provider.AudioParagraph{Through: 2, Mood: 2}) {
+				t.Fatal("invalid tail context")
+			}
+		default:
+			t.Fatal("unexpected rewrite")
+		}
+		return raw, nil
+	})}
+	checks := 0
+	out, err := e.Generate(t.Context(), in, func() error { checks++; return nil })
+	if err != nil || calls != 2 || checks != 2 || out.Script == nil || len(out.Script.Segments) != 5 || out.Script.Segments[1].Direction != "门声后停一下" {
+		t.Fatalf("prefix lost %v", err)
+	}
+	for i, seg := range out.Script.Segments {
+		if seg.Through != i+1 || seg.Text != in.Phrases[i] {
+			t.Fatalf("incorrect phrase %d", i)
+		}
+	}
+	calls = 0
+	out, err = e.Generate(t.Context(), in, func() error {
+		if calls > 0 {
+			return context.Canceled
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || out.Script != nil || calls != 1 {
+		t.Fatal("exposed prefix after cancellation")
+	}
+}
+
 func TestScriptDoesNotRetryRefusalsOrUnknownOutcomes(t *testing.T) {
 	for _, failure := range []error{provider.ErrRefusal, context.Canceled, context.DeadlineExceeded, ErrBusy, provider.ErrInvalidResult} {
 		calls := 0

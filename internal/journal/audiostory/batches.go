@@ -87,6 +87,11 @@ func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Re
 		if err == nil {
 			part, err = draft(sub, raw)
 		}
+		next := end
+		if errors.Is(err, errMissingTail) && part != nil {
+			next = start + part.Segments[len(part.Segments)-1].Through
+			err = nil
+		}
 		// A duplicate through is ambiguous. Re-plan once at a smaller
 		// range instead of guessing which line owns the original words.
 		duplicate := errors.Is(err, errRepeatedBoundary) && canRepairBoundary && end-start > 1
@@ -120,6 +125,9 @@ func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Re
 		for _, s := range part.Segments {
 			s.Through += start
 			joined.Segments = append(joined.Segments, s)
+		}
+		if next < end {
+			return visit(next, end, canRepairBoundary)
 		}
 		return nil
 	}

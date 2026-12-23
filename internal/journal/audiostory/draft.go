@@ -421,6 +421,12 @@ func draft(in Input, raw provider.AudioScript) (*Script, error) {
 		}
 	}
 	if start > 0 && start < len(phrases) {
+		// Only reuse a validated prefix from a complete JSON response.
+		// Keep the remaining request at most half as large, just like a
+		// normal split. Very short fragments still need a fresh plan.
+		if start >= len(phrases)-start && s.validate(weights[:start], false) == nil {
+			return s, errMissingTail
+		}
 		return nil, errMissingTail
 	}
 	if err := s.validate(weights, false); err != nil {
