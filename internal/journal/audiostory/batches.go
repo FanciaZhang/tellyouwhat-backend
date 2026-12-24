@@ -75,13 +75,21 @@ func (e Engine) write(ctx context.Context, in Input, authorize func() error) (Re
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := authorize(); err != nil {
-			return err
-		}
 		sub := in.slice(start, end)
-		raw, _, err := e.Writer.WriteAudioScript(ctx, sub.manuscript())
-		if errors.Is(err, provider.ErrRefusal) || raw.Declined {
-			return ErrRestricted
+		var raw provider.AudioScript
+		var err error
+		var restrictions restrictionBudget
+		for {
+			if err = authorize(); err != nil {
+				return err
+			}
+			raw, _, err = e.Writer.WriteAudioScript(ctx, sub.manuscript())
+			if !errors.Is(err, provider.ErrRefusal) && !raw.Declined {
+				break
+			}
+			if retryErr := restrictions.retry(ctx); retryErr != nil {
+				return retryErr
+			}
 		}
 		var part *Script
 		if err == nil {

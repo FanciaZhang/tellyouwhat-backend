@@ -53,10 +53,22 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 	for len(parts) > 0 {
 		part := parts[0]
 		parts = parts[1:]
-		if err := authorize(); err != nil {
-			return Result{}, err
+		var mp3 []byte
+		var subs *subtitles
+		var err error
+		var restrictions restrictionBudget
+		for {
+			if err = authorize(); err != nil {
+				return Result{}, err
+			}
+			mp3, subs, err = e.Audio.render(ctx, part)
+			if !errors.Is(err, ErrRestricted) {
+				break
+			}
+			if retryErr := restrictions.retry(ctx); retryErr != nil {
+				return Result{}, retryErr
+			}
 		}
-		mp3, subs, err := e.Audio.render(ctx, part)
 		if err == nil {
 			err = track.append(in.Weights, part, mp3, subs, track.samples == 0 && len(parts) == 0)
 		}

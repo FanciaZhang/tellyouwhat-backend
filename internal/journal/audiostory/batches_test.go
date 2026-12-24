@@ -105,20 +105,22 @@ func TestCompletedPrefixOnlyRequestsTheMissingTail(t *testing.T) {
 			t.Fatalf("incorrect phrase %d", i)
 		}
 	}
+	checks = 0
 	calls = 0
 	out, err = e.Generate(t.Context(), in, func() error {
-		if calls > 0 {
+		if checks > 0 {
 			return context.Canceled
 		}
+		checks++
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) || out.Script != nil || calls != 1 {
+	if !errors.Is(err, context.Canceled) || out.Script != nil || calls != 1 || checks != 1 {
 		t.Fatal("exposed prefix after cancellation")
 	}
 }
 
-func TestScriptDoesNotRetryRefusalsOrUnknownOutcomes(t *testing.T) {
-	for _, failure := range []error{provider.ErrRefusal, context.Canceled, context.DeadlineExceeded, ErrBusy, provider.ErrInvalidResult} {
+func TestScriptRestrictionRetriesAtMostThreeAttempts(t *testing.T) {
+	for _, failure := range []error{context.Canceled, context.DeadlineExceeded, ErrBusy, provider.ErrInvalidResult} {
 		calls := 0
 		e := Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
 			calls++
@@ -129,12 +131,50 @@ func TestScriptDoesNotRetryRefusalsOrUnknownOutcomes(t *testing.T) {
 			t.Fatalf("unexpected recovery for %v", failure)
 		}
 	}
-	count := 0
+	for _, recoverAt := range []int{2, 3} {
+		calls, checks := 0, 0
+		e := Engine{Writer: writingFunc(func(m provider.AudioManuscript) (provider.AudioScript, error) {
+			calls++
+			if calls < recoverAt {
+				return provider.AudioScript{}, provider.ErrRefusal
+			}
+			return verbatim(m), nil
+		})}
+		r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { checks++; return nil })
+		if err != nil || calls != recoverAt || checks != recoverAt || r.Script == nil {
+			t.Fatalf("recovery at attempt %d: calls=%d checks=%d err=%v", recoverAt, calls, checks, err)
+		}
+	}
+	calls, checks := 0, 0
 	e := Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		return provider.AudioScript{}, provider.ErrRefusal
+	})}
+	_, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error { checks++; return nil })
+	if !errors.Is(err, ErrRestricted) || calls != 3 || checks != 3 {
+		t.Fatalf("wrong restriction retry budget: calls=%d checks=%d err=%v", calls, checks, err)
+	}
+	calls, checks = 0, 0
+	e = Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
+		calls++
+		return provider.AudioScript{}, provider.ErrRefusal
+	})}
+	r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error {
+		checks++
+		if checks > 1 {
+			return context.Canceled
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || r.Script != nil || calls != 1 || checks != 2 {
+		t.Fatalf("retried after cancellation: calls=%d checks=%d err=%v", calls, checks, err)
+	}
+	count := 0
+	e = Engine{Writer: writingFunc(func(provider.AudioManuscript) (provider.AudioScript, error) {
 		count++
 		return provider.AudioScript{}, provider.ErrAudioTextTooLong
 	})}
-	_, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error {
+	_, err = e.Generate(t.Context(), Input{Stage: "script", Phrases: sample}, func() error {
 		if count > 0 {
 			return context.Canceled
 		}
@@ -143,7 +183,7 @@ func TestScriptDoesNotRetryRefusalsOrUnknownOutcomes(t *testing.T) {
 	if count != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatal("continued after cancellation")
 	}
-	r, err := e.Generate(t.Context(), Input{Stage: "script", Phrases: sample[:1]}, func() error { return nil })
+	r, err = e.Generate(t.Context(), Input{Stage: "script", Phrases: sample[:1]}, func() error { return nil })
 	if err != nil || r.Script.Segments[0].Text != sample[0] || len(r.Audio) != 0 {
 		t.Fatal("lost final indivisible phrase")
 	}
