@@ -108,6 +108,10 @@ func (s Store) get(ctx context.Context, db taskDB, owner, id string) (illustrati
 	if err != nil {
 		return illustration.Job{}, err
 	}
+	return s.decode(owner, id, encrypted, nonce, revision, state)
+}
+
+func (s Store) decode(owner, id string, encrypted, nonce []byte, revision uint64, state string) (illustration.Job, error) {
 	data, err := s.Cipher.Decrypt(encrypted, nonce, illustrationAAD(owner, id))
 	if err != nil {
 		return illustration.Job{}, err

@@ -32,6 +32,8 @@ const (
 	Host      = "api-test.journal.tellyouwhat.cn"
 	BundleID  = "cn.tellyouwhat.journalapp.dev"
 	keyPrefix = "simulator_"
+
+	illustrationsPath = "/v1/journal/illustrations"
 )
 
 type Credential struct {
@@ -157,6 +159,23 @@ func (s *Service) Lookup(key string) (Credential, error) {
 	return Credential{}, attestation.ErrAuthentication
 }
 
+// ActiveKeys bounds test-worker discovery to the registered, unexpired owners.
+// Authorization is still checked independently at dispatch and on every request.
+func (s *Service) ActiveKeys() ([]string, error) {
+	registry, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	var keys []string
+	for _, c := range registry.Credentials {
+		if !c.Revoked && !now.Before(c.IssuedAt) && now.Before(c.ExpiresAt) {
+			keys = append(keys, c.KeyID)
+		}
+	}
+	return keys, nil
+}
+
 func Allowed(method, uri string) bool {
 	u, err := url.ParseRequestURI(uri)
 	if err != nil || u.Host != "" || u.Scheme != "" || u.Fragment != "" || u.ForceQuery || u.EscapedPath() != u.Path || strings.Contains(u.Path, "//") {
@@ -165,7 +184,7 @@ func Allowed(method, uri string) bool {
 	switch u.Path {
 	case "/v1/ai/quota":
 		return method == "GET" && u.RawQuery == ""
-	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/audio-stories", "/v1/journal/rating-items":
+	case "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/audio-stories", "/v1/journal/rating-items", illustrationsPath:
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/privacy/consents":
 		return method == "POST" && u.RawQuery == ""
@@ -173,6 +192,17 @@ func Allowed(method, uri string) bool {
 		return method == "POST" && u.RawQuery == ""
 	case "/v1/journal/read-aloud/allowance":
 		return method == "GET" && (u.RawQuery == "" || u.RawQuery == "purpose=journal" || u.RawQuery == "purpose=preview")
+	}
+	if suffix, ok := strings.CutPrefix(u.Path, illustrationsPath+"/"); ok {
+		task, action, hasAction := strings.Cut(suffix, "/")
+		id, err := uuid.Parse(task)
+		if err != nil || id == uuid.Nil || id.String() != task || u.RawQuery != "" {
+			return false
+		}
+		if !hasAction {
+			return method == "GET"
+		}
+		return method == "GET" && action == "result" || method == "POST" && action == "cancel"
 	}
 	if suffix, ok := strings.CutPrefix(u.Path, "/v1/journal/audio-stories/"); ok {
 		task, download := strings.CutSuffix(suffix, "/result")
@@ -229,7 +259,11 @@ func (s *Service) Authenticate(ctx context.Context, proof attestation.RequestPro
 	if err != nil {
 		return attestation.Principal{}, err
 	}
-	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" || proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/rating-items" || proof.Path == "/v1/journal/audio-stories" || strings.HasPrefix(proof.Path, "/v1/journal/audio-stories/") || proof.Path == "/v1/journal/metadata-jobs" || strings.HasPrefix(proof.Path, "/v1/journal/metadata-jobs/")) {
+	if !s.AllowsVoice(c.KeyID) && (proof.Path == "/v1/ai/quota" || proof.Path == "/v1/dev/entitlements/activate" ||
+		proof.Path == "/v1/journal/voice/sessions" || proof.Path == "/v1/journal/rating-items" ||
+		proof.Path == "/v1/journal/audio-stories" || strings.HasPrefix(proof.Path, "/v1/journal/audio-stories/") ||
+		proof.Path == "/v1/journal/metadata-jobs" || strings.HasPrefix(proof.Path, "/v1/journal/metadata-jobs/") ||
+		proof.Path == illustrationsPath || strings.HasPrefix(proof.Path, illustrationsPath+"/")) {
 		return attestation.Principal{}, attestation.ErrAuthentication
 	}
 	pk, _ := base64.StdEncoding.DecodeString(c.PublicKey)

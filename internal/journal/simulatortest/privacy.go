@@ -12,8 +12,9 @@ import (
 // devices retain their App Attest foreign keys and existing privacy repository.
 type PrivacyRepository struct {
 	privacy.Repository
-	DB        *sql.DB
-	Simulator *Service
+	DB             *sql.DB
+	Simulator      *Service
+	WithdrawImages func(context.Context, string) error
 }
 
 func (r PrivacyRepository) Ready(ctx context.Context) error {
@@ -69,6 +70,13 @@ func (r PrivacyRepository) RecordConsents(ctx context.Context, records []privacy
 		return err
 	}
 	if !record.Granted {
+		// Admission shares this row lock. Revoke queued claims and remove results
+		// before releasing it, including while image generation is in progress.
+		if r.WithdrawImages != nil {
+			if err := r.WithdrawImages(ctx, record.KeyID); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE journal_audio_stories
  SET state='cancelled',problem='',request_digest=NULL,ciphertext=NULL,nonce=NULL,lease_until=NULL
  WHERE owner_key_id=? AND state!='cancelled'`, record.KeyID); err != nil {

@@ -83,6 +83,7 @@ type appLimiter interface {
 }
 
 type appStorage struct {
+	redis                      *redis.Client
 	payloadCipher              *mysqlstore.PayloadCipher
 	voiceCatalog               *readaloud.CatalogStore
 	images                     *illustrationstore.Store
@@ -339,6 +340,7 @@ func storageForApp(platform config.PlatformConfig, shared sharedStorage, appConf
 	limiter.ResolveLimits = platformops.QuotaResolver(ops, appID, limits, false)
 	jobRepository := mysqlstore.NewJobRepository(shared.database, shared.cipher, appID)
 	storage := appStorage{
+		redis:              shared.redis,
 		payloadCipher:      shared.cipher,
 		images:             &illustrationstore.Store{Database: shared.database, Cipher: shared.cipher},
 		voiceOrganizations: &voicestore.Store{Database: shared.database, Cipher: shared.cipher},
@@ -440,6 +442,7 @@ func buildAppHandler(
 			storage.privacyCache = speechPrivacy
 		}
 	}
+	var imageStore illustration.Store = storage.images
 	var simulator *simulatortest.Service
 	if path := appConfig.ReadAloudSimulatorCredentialsFile; path != "" {
 		if speechConfig == nil || storage.voiceCatalog == nil {
@@ -450,6 +453,11 @@ func buildAppHandler(
 			return nil, err
 		}
 		repository := simulatortest.PrivacyRepository{Repository: storage.privacy, DB: storage.voiceCatalog.DB, Simulator: simulator}
+		if storage.images != nil && storage.redis != nil {
+			images := &illustrationstore.SimulatorStore{Store: *storage.images, Client: storage.redis, Simulator: simulator}
+			imageStore = images
+			repository.WithdrawImages = images.WithdrawSimulator
+		}
 		if err := repository.Ready(ctx); err != nil {
 			return nil, err
 		}
@@ -562,7 +570,7 @@ func buildAppHandler(
 			if err != nil {
 				return nil, err
 			}
-			imageService := &illustration.Service{Store: storage.images, Generator: &illustration.BudgetedGenerator{Next: provider, Controller: costController, MaxCostNanos: image.MaxCostNanos, SettlementFailed: func() { logger.Error("Journal image cost settlement failed") }}, Prompts: storage.prompts, Now: time.Now}
+			imageService := &illustration.Service{Store: imageStore, Generator: &illustration.BudgetedGenerator{Next: provider, Controller: costController, MaxCostNanos: image.MaxCostNanos, SettlementFailed: func() { logger.Error("Journal image cost settlement failed") }}, Prompts: storage.prompts, Now: time.Now}
 			imageService.Authorize = func(ctx context.Context, owner string) bool {
 				principal := attestation.Principal{AppID: "journal", KeyID: owner}
 				allowed, err := entitlementChecker.HasManagedSubscription(ctx, principal)

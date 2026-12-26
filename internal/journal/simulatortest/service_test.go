@@ -379,21 +379,30 @@ func TestSimulatorPathAllowlist(t *testing.T) {
 
 func TestVoiceIntegrationCapabilityIsExplicitAndCannotGrantPurchases(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/v1/ai/quota", "/v1/dev/entitlements/activate", "/v1/journal/voice/sessions", "/v1/journal/metadata-jobs", "/v1/journal/rating-items", "/v1/journal/audio-stories"} {
-		method := "POST"
-		if path == "/v1/ai/quota" {
-			method = "GET"
-		}
-		if _, err := f.s.Authenticate(context.Background(), f.proof(t, method, path)); err == nil {
-			t.Fatal("read-aloud credential gained voice access")
+	image := "/v1/journal/illustrations/" + uuid.NewString()
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/v1/ai/quota"},
+		{"POST", "/v1/dev/entitlements/activate"},
+		{"POST", "/v1/journal/voice/sessions"},
+		{"POST", "/v1/journal/metadata-jobs"},
+		{"POST", "/v1/journal/rating-items"},
+		{"POST", "/v1/journal/audio-stories"},
+		{"POST", "/v1/journal/illustrations"},
+		{"GET", image},
+		{"GET", image + "/result"},
+		{"POST", image + "/cancel"},
+	} {
+		if _, err := f.s.Authenticate(context.Background(), f.proof(t, route.method, route.path)); !errors.Is(err, attestation.ErrAuthentication) {
+			t.Fatalf("read-aloud credential without development grant: %s %s: %v", route.method, route.path, err)
 		}
 		raw, _ := json.Marshal([]entitlement.DevelopmentGrant{{KeyID: f.r.Credentials[0].KeyID, DeviceID: f.r.Credentials[0].KeyID, StartedAt: f.now, ExpiresAt: f.now.Add(time.Hour)}})
 		if err := os.WriteFile(filepath.Join(filepath.Dir(f.s.path), "development-grants.json"), raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		principal, err := f.s.Authenticate(context.Background(), f.proof(t, method, path))
-		if err != nil || principal.TransactionID != "" {
-			t.Fatal("explicit integration access failed or forged purchase", err)
+		proof := f.proof(t, route.method, route.path)
+		principal, err := f.s.Authenticate(context.Background(), proof)
+		if err != nil || principal.AppID != "journal" || principal.KeyID != proof.KeyID || principal.DeviceID != proof.KeyID || principal.TransactionID != "" {
+			t.Fatalf("unexpected integration identity or access failure: %s %s: %v", route.method, route.path, err)
 		}
 		if err := os.Remove(filepath.Join(filepath.Dir(f.s.path), "development-grants.json")); err != nil {
 			t.Fatal(err)
@@ -439,6 +448,32 @@ func TestAudioStorySimulatorRoutesStayNarrow(t *testing.T) {
 	} {
 		if Allowed(tc.method, tc.path) != tc.allowed {
 			t.Error(tc)
+		}
+	}
+}
+
+func TestIllustrationSimulatorRoutesStayNarrow(t *testing.T) {
+	const base = "/v1/journal/illustrations"
+	const id = "acbd1234-5678-4abc-89ab-123456789abc"
+	const task = base + "/" + id
+	for _, tc := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{"POST", base, true}, {"GET", task, true}, {"GET", task + "/result", true}, {"POST", task + "/cancel", true},
+		{"GET", base, false}, {"POST", task, false}, {"DELETE", task, false}, {"HEAD", task, false},
+		{"POST", task + "/result", false}, {"GET", task + "/cancel", false}, {"DELETE", task + "/cancel", false},
+		{"POST", base + "?", false}, {"POST", base + "?debug=1", false}, {"GET", task + "?owner=me", false},
+		{"GET", task + "/result?size=1", false}, {"POST", task + "/cancel?revision=1", false},
+		{"POST", base + "/", false}, {"GET", task + "/", false}, {"GET", task + "/result/", false},
+		{"GET", task + "/result/extra", false}, {"GET", task + "/../result", false}, {"POST", task + "//cancel", false},
+		{"GET", task + "/%72esult", false}, {"POST", task + "%2Fcancel", false}, {"GET", "https://" + Host + task, false},
+		{"GET", base + "/not-an-id", false}, {"GET", base + "/" + uuid.Nil.String(), false},
+		{"GET", base + "/" + strings.ToUpper(id) + "/result", false},
+		{"POST", base + "/" + strings.ReplaceAll(id, "-", "") + "/cancel", false},
+	} {
+		if got := Allowed(tc.method, tc.path); got != tc.allowed {
+			t.Errorf("%s %s allowed=%v", tc.method, tc.path, got)
 		}
 	}
 }
