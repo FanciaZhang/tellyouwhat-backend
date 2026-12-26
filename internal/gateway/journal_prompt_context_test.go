@@ -142,20 +142,26 @@ func (signedTestOwner) Authenticate(_ context.Context, proof RequestProof) (Prin
 	return Principal{AppID: "journal", KeyID: proof.KeyID, DeviceID: proof.KeyID}, nil
 }
 
+func submitSimulatorMetadata(server *Server, body string) *httptest.ResponseRecorder {
+	request := authorizedRequest(http.MethodPost, "/v1/journal/metadata-jobs", body)
+	request.Header.Set("X-Tellyouwhat-Authentication", "journal-simulator-v1")
+	request.Header.Set("X-Tellyouwhat-Key-ID", "simulator_"+metadataTestID)
+	request.Host = "api-test.journal.tellyouwhat.cn"
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	return response
+}
+
 func TestSimulatorMetadataUsesAuthorizedProviderWithoutAttestationRow(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
 		limiter := quota.NewMemoryLimiter(quota.Limits{DailyTokensPerTransaction: 100000, MonthlyTokensPerTransaction: 200000})
 		server := New(Dependencies{App: appregistry.App{ID: appregistry.Journal, BundleID: "cn.tellyouwhat.journalapp.dev", AllowedOperationPrefix: "journal."},
 			Authenticator: fakeAuthenticator{appID: "journal"}, ReadAloudSimulatorAuthenticator: signedTestOwner{}, Entitlements: fakeEntitlements{allowed: allowed},
-			Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), JournalOrganizer: &frozenJournalOrganizer{}, JournalAnalysisVersion: "test", JournalVoiceOrganizations: testMetadataService()})
+			Quota: limiter, QuotaReader: limiter, Usage: usage.NewMemoryRecorder(), Media: newFakeMediaAuthorizer(),
+			JournalOrganizer: &frozenJournalOrganizer{}, JournalAnalysisVersion: "test", JournalVoiceOrganizations: testMetadataService()})
 		body := map[string]any{"organization": map[string]any{"requestID": metadataTestID, "contractVersion": journalcontracts.ContractVersion, "contentHash": strings.Repeat("a", 64), "title": "", "body": "游泳水温舒适。", "existingTags": []string{}, "rejectedTagNames": []string{}, "books": []any{}}}
 		raw, _ := json.Marshal(body)
-		request := authorizedRequest(http.MethodPost, "/v1/journal/metadata-jobs", string(raw))
-		request.Header.Set("X-Tellyouwhat-Authentication", "journal-simulator-v1")
-		request.Header.Set("X-Tellyouwhat-Key-ID", "simulator_"+metadataTestID)
-		request.Host = "api-test.journal.tellyouwhat.cn"
-		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, request)
+		response := submitSimulatorMetadata(server, string(raw))
 		if allowed && (response.Code != 202 || !strings.Contains(response.Body.String(), "succeeded")) || !allowed && response.Code != 403 {
 			t.Fatal(response.Code, response.Body)
 		}

@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/contracts"
@@ -13,7 +15,6 @@ import (
 	"github.com/tellyouwhat/backend/internal/journalhttpapi"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
-	"github.com/tellyouwhat/backend/internal/usage"
 )
 
 var _ journalhttpapi.StrictServerInterface = (*Server)(nil)
@@ -35,6 +36,22 @@ func postOrganizationResponse(input journalcontracts.OrganizeRequest, response j
 		output.IllustrationSuggestions = append(output.IllustrationSuggestions, journalhttpapi.IllustrationSuggestion{Summary: scene.Summary, Subject: scene.Subject, Setting: scene.Setting, Composition: scene.Composition, Style: scene.Style, SourceQuotes: scene.SourceQuotes, Reason: scene.Reason})
 	}
 	return output, nil
+}
+
+// Only classify errors that the cost controller returns before dispatch.
+func journalReservationFailure(err error, requestID string) *apiFailure {
+	switch {
+	case errors.Is(err, costcontrol.ErrBudgetExceeded):
+		return newAPIFailure(http.StatusTooManyRequests, "project_budget_exceeded", "managed AI project budget exhausted", requestID)
+	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
+		return newAPIFailure(http.StatusTooManyRequests, "concurrency_limit_exceeded", "managed AI requests are already in progress", requestID)
+	case errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
+		return newAPIFailure(http.StatusServiceUnavailable, "ai_paused", "managed AI service is paused", requestID)
+	case errors.Is(err, costcontrol.ErrConfigurationConflict), errors.Is(err, costcontrol.ErrInvalidAttempt):
+		return newAPIFailure(http.StatusServiceUnavailable, "ai_config_unavailable", "AI configuration unavailable", requestID)
+	default:
+		return nil
+	}
 }
 
 func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontracts.OrganizeRequest, principal Principal, ip string) (journalcontracts.OrganizeResponse, *apiFailure) {
@@ -90,29 +107,31 @@ func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontr
 	}
 	ctx = costcontrol.WithAccess(ctx, principal.KeyID, true)
 	result, err := server.journalOrganizer.Organize(ctx, input)
+	// A rejected Pro reservation may follow a metered Lite attempt. Only
+	// retain the estimate when dispatch was possible and usage is unknown.
+	actualTokens, known := result.KnownTokenTotal()
+	var failure *apiFailure
 	if err != nil {
-		if errors.Is(err, costcontrol.ErrProtectionActive) {
-			lease.Release(0)
-			failure := newAPIFailure(http.StatusServiceUnavailable, "ai_paused", "automatic service protection is active", input.RequestID)
-			return journalcontracts.OrganizeResponse{}, failure
+		failure = journalReservationFailure(err, requestID)
+		if failure == nil {
+			failure = newAPIFailure(http.StatusBadGateway, "upstream_error", "managed AI provider failed", requestID)
+			if !known {
+				actualTokens = estimatedTokens
+			}
 		}
-		actualTokens := estimatedTokens
-		if tokens, known := result.KnownTokenTotal(); known {
-			actualTokens = tokens
-		}
-		lease.Release(actualTokens)
-		failure := newAPIFailure(http.StatusBadGateway, "upstream_error", "managed AI provider failed", input.RequestID)
-		return journalcontracts.OrganizeResponse{}, failure
 	}
-	actualTokens := result.InputTokens + result.OutputTokens
-	if err := server.usage.Record(ctx, usage.Record{
-		RequestID: input.RequestID, KeyID: principal.KeyID, DeviceID: principal.DeviceID,
-		TransactionID: transactionID, Operation: contracts.Operation("journal.organize"),
-		InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, OccurredAt: server.now(),
-	}); err != nil {
-		actualTokens = estimatedTokens
+	if known && !server.isMetadataSimulator(principal) {
+		settlement, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		request := contracts.Request{RequestID: requestID, Operation: "journal.organize"}
+		if err := server.recordUsage(settlement, principal, request, true, result.InputTokens, result.OutputTokens); err != nil {
+			slog.ErrorContext(settlement, "Journal organization usage record failed")
+		}
+		cancel()
 	}
 	lease.Release(actualTokens)
+	if failure != nil {
+		return journalcontracts.OrganizeResponse{}, failure
+	}
 	snapshot, snapshotErr := server.quotaReader.Snapshot(ctx, transactionID, server.now())
 	response := journalcontracts.OrganizeResponse{
 		RequestID: input.RequestID, ContentHash: input.ContentHash,

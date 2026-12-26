@@ -2,14 +2,20 @@ package gateway
 
 import (
 	"context"
-	"github.com/tellyouwhat/backend/internal/journal/simulatortest"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tellyouwhat/backend/internal/contracts"
 	journalcontracts "github.com/tellyouwhat/backend/internal/journal/contracts"
+	"github.com/tellyouwhat/backend/internal/journal/simulatortest"
 	"github.com/tellyouwhat/backend/internal/journal/voice"
 	"github.com/tellyouwhat/backend/internal/journalhttpapi"
 )
+
+func (s *Server) isMetadataSimulator(p Principal) bool {
+	return s.readAloudSimulatorAuthenticator != nil && s.app.BundleID == simulatortest.BundleID &&
+		simulatortest.IsKey(p.KeyID) && p.DeviceID == p.KeyID
+}
 
 func (s *Server) metadataPrincipal(ctx context.Context, requestID uuid.UUID, cancelling bool) (Principal, *apiFailure) {
 	strictGinContext(ctx).Header("Cache-Control", "no-store")
@@ -30,7 +36,9 @@ func (s *Server) executeMetadata(ctx context.Context, job voice.OrganizationJob)
 	input := *job.MetadataInput
 	response, failure := s.runJournalAnalysis(ctx, input, job.Principal, job.IP)
 	if failure != nil {
-		if ctx.Err() != nil || failure.code == "upstream_error" {
+		// Provider interruptions surface as upstream_error. A concurrent
+		// cancellation cannot turn a definite reservation denial into one.
+		if failure.code == "upstream_error" {
 			return nil, "uncertain", "metadata_execution_interrupted"
 		}
 		if failure.code == "consent_required" {
@@ -114,7 +122,16 @@ func (s *Server) CreateJournalMetadataJob(ctx context.Context, r journalhttpapi.
 	// Signed development simulator identities intentionally have no App Attest
 	// row. The durable queue requires that foreign key. Finish in this request,
 	// retaining the same entitlement, consent, quota and provider checks.
-	if s.readAloudSimulatorAuthenticator != nil && s.app.BundleID == simulatortest.BundleID && simulatortest.IsKey(p.KeyID) && p.DeviceID == p.KeyID {
+	if s.isMetadataSimulator(p) {
+		// The simulator registry consumes the request ID without an Apple
+		// row, so losing the inline response cannot replay a paid call.
+		if s.media == nil {
+			return deny(newAPIFailure(503, "not_ready", "request authorization unavailable", id.String()))
+		}
+		request := contracts.Request{RequestID: id.String(), Operation: "journal.organize"}
+		if err := s.media.Consume(apiRequestContext(ctx), p, request, contracts.BodySHA256(rawRequestBody(strictGinContext(ctx)))); err != nil {
+			return deny(s.apiAdmissionFailure(err, id.String()))
+		}
 		job := voice.OrganizationJob{ID: id.String(), Principal: p, IP: s.ipResolver(strictGinContext(ctx).Request), Metadata: true,
 			MetadataInput: &input, PostMetadata: input.PostOrganization, ExpiresAt: s.now().Add(24 * time.Hour)}
 		job.MetadataResult, job.State, job.Problem = s.executeMetadata(apiRequestContext(ctx), job)
