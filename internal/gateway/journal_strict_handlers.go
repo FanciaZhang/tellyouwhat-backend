@@ -129,6 +129,9 @@ func (server *Server) runJournalAnalysis(ctx context.Context, input journalcontr
 			Available:              snapshotErr == nil,
 		},
 	}
+	if !input.PostOrganization && !input.IllustrationSuggestionsEnabled {
+		response.Inspiration = result.Value.Inspiration.ForBody([]string{input.Body}, result.Value.Tags)
+	}
 	bookIDs := make(map[string]bool, len(input.Books))
 	for _, book := range input.Books {
 		bookIDs[book.ID] = true
@@ -180,6 +183,18 @@ func journalOrganizeResponse(response journalcontracts.OrganizeResponse, request
 	if response.RatingTemplate != "" {
 		id := string(response.RatingTemplate)
 		output.RatingTemplate = &id
+	}
+	if i := response.Inspiration; i != nil {
+		output.Inspiration = &journalhttpapi.Inspiration{
+			Followups:  make([]journalhttpapi.InspirationFollowup, 0, len(i.Followups)),
+			Highlights: append([]string{}, i.Highlights...),
+		}
+		for _, f := range i.Followups {
+			output.Inspiration.Followups = append(output.Inspiration.Followups, journalhttpapi.InspirationFollowup{
+				SourceQuote: f.SourceQuote, Question: f.Question, AfterDays: f.AfterDays, UntilDays: f.UntilDays,
+				Theme: journalhttpapi.InspirationFollowupTheme(f.Theme),
+			})
+		}
 	}
 	for _, tag := range response.Tags {
 		output.Tags = append(output.Tags, journalhttpapi.Tag{Name: tag.Name, Type: journalhttpapi.TagType(tag.Type)})

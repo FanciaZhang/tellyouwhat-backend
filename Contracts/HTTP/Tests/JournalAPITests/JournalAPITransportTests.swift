@@ -100,6 +100,35 @@ struct JournalAPITransportTests {
         #expect(!request.body.isEmpty)
     }
 
+    @Test("ordinary organization carries optional inspiration without changing the request")
+    func organizationInspiration() throws {
+        let response = #"""
+        {
+          "requestID":"19be2f9e-bd92-4699-b561-e3816092114c",
+          "contentHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "analysisVersion":"synthetic","tags":[],"existingBookRecommendations":[],"newBookSuggestions":[],
+          "quota":{"dailyTokensRemaining":10,"monthlyTokensRemaining":80,"available":true}
+        }
+        """#
+        let decoder = JSONDecoder()
+        let plain = try decoder.decode(Components.Schemas.OrganizeResponse.self, from: Data(response.utf8))
+        #expect(plain.inspiration == nil)
+
+        let suggestion = #"""
+        {"followups":[{"sourceQuote":"阳台种下了柠檬籽。","question":"阳台的柠檬籽发芽了吗？",
+          "afterDays":14,"untilDays":45,"theme":"nature"}],"highlights":[]}
+        """#
+        let enriched = response.dropLast() + ",\"inspiration\":" + suggestion + "}"
+        let result = try decoder.decode(Components.Schemas.OrganizeResponse.self, from: Data(enriched.utf8))
+        let inspiration = try #require(result.inspiration)
+        let followup = try #require(inspiration.followups.first)
+        #expect(followup.sourceQuote == "阳台种下了柠檬籽。")
+        #expect(followup.question == "阳台的柠檬籽发芽了吗？")
+        #expect(followup.afterDays == 14 && followup.untilDays == 45)
+        #expect(followup.theme.rawValue == "nature")
+        #expect(inspiration.highlights.isEmpty)
+    }
+
     @Test("image generation sends business material without provider instructions")
     func illustrationRequestContainsOnlyBrief() async throws {
         let id = UUID().uuidString.lowercased()

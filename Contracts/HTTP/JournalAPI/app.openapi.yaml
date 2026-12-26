@@ -858,7 +858,15 @@ components:
         state: {type: string, enum: [queued, running, succeeded, failed, uncertain, cancelled, expired]}
         revision: {type: integer, format: int64, minimum: 1}
         expiresAt: {type: string, format: date-time}
-        result: {type: string, format: byte, description: 'Base64 JSON result bound to inputSHA256. Version v1 returns an array of validated revisions. Version v2 returns an object with version, revisions and metadata. Omitted targets keep their local source text.'}
+        result:
+          type: string
+          format: byte
+          description: >-
+            Base64 JSON result bound to inputSHA256. Voice v1 returns an array of validated
+            revisions. Voice v2 returns version, revisions and metadata. Omitted targets
+            keep their local source text. For final voice and written rewrites (including
+            journal-written-v1), metadata.inspiration is optional and follows the Inspiration
+            schema. Its quotes refer only to returned final paragraphs. Absent for proofreading.
         problem: {type: string, maxLength: 128}
         progress: {$ref: '#/components/schemas/VoiceOrganizationProgress'}
         sequence: {type: integer, minimum: 0}
@@ -905,7 +913,7 @@ components:
         updatedAt: {type: string, format: date-time}
         errorCode: {type: string}
         result: {"$ref": "#/components/schemas/RecordingAnalysis"}
-        draft: {type: string, format: byte, description: Encoded final organization anchored to the recording's source utterance IDs.}
+        draft: {type: string, format: byte, description: "Base64 JSON final organization anchored to the recording's source utterance IDs. Optional metadata.inspiration follows the Inspiration schema."}
     RecordingAnalysis:
       type: object
       required: [taskID, version, milliseconds, text, utterances]
@@ -1065,6 +1073,7 @@ components:
       - newBookSuggestions
       - quota
       properties:
+        inspiration: {$ref: '#/components/schemas/Inspiration'}
         ratingTemplate: {type: string, maxLength: 32}
         requestID:
           type: string
@@ -1093,6 +1102,31 @@ components:
             "$ref": "#/components/schemas/NewBookSuggestion"
         quota:
           "$ref": "#/components/schemas/OrganizeQuota"
+    Inspiration:
+      type: object
+      additionalProperties: false
+      description: Optional suggestions grounded in the final body. Omitted when both arrays are empty.
+      required: [followups, highlights]
+      properties:
+        followups:
+          type: array
+          maxItems: 2
+          items: {$ref: '#/components/schemas/InspirationFollowup'}
+        highlights:
+          type: array
+          maxItems: 2
+          description: Representative verbatim excerpts from the final body.
+          items: {type: string, minLength: 1, maxLength: 120}
+    InspirationFollowup:
+      type: object
+      additionalProperties: false
+      required: [sourceQuote, question, afterDays, untilDays, theme]
+      properties:
+        sourceQuote: {type: string, minLength: 1, maxLength: 80, description: Verbatim excerpt from the final body.}
+        question: {type: string, minLength: 1, maxLength: 60, description: Gentle question that stands on its own.}
+        afterDays: {type: integer, minimum: 1, maximum: 365, description: First eligible day offset from the journal entry date.}
+        untilDays: {type: integer, minimum: 1, maximum: 540, description: Last eligible day offset inclusive. Must be at least afterDays.}
+        theme: {type: string, enum: [nature, travel, home, hobby, life]}
     Tag:
       type: object
       additionalProperties: false

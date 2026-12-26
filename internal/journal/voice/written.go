@@ -83,6 +83,7 @@ func writtenFormat(proof bool) writtenSchema {
 	para := writtenObject([]string{"from", "note", "text", "changes"}, arr(32, str(5)), str(64), str(6000), arr(2, str(18)))
 	group := writtenObject([]string{"id", "paragraphs"}, str(5), arr(32, para))
 	meta := contracts.ResponseSchema()
+	contracts.AddInspirationSchema(meta)
 	props := meta["properties"].(map[string]any)
 	props["title"], props["alternativeTitles"] = str(120), arr(3, str(120))
 	meta["required"] = append(meta["required"].([]string), "title", "alternativeTitles")
@@ -148,6 +149,7 @@ func prepareWritten(plan OrganizationPlan, retries int, settings *promptconfig.J
 		if context.SuggestLibrary {
 			instructions += "\n仅对 metadata.tags 使用以下分类规则：" + strings.ReplaceAll(promptconfig.TagSelectionPrompt, "在 tags ", "在 metadata.tags ")
 		}
+		instructions += "\nmetadata.inspiration 只参考本次输出 groups 中 paragraphs 的 text，与 suggestLibrary 无关。" + promptconfig.InspirationPrompt
 	}
 	raw, err := json.Marshal(input)
 	if err != nil || len(raw) > MaxOrganizationBytes {

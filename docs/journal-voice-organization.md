@@ -28,6 +28,15 @@ Verification uses an isolated MySQL instance, deterministic provider fixtures fo
 
 ## Metadata and recording files
 
+For `journal-written-v1` rewrites and `journal-voice-organization-v2` final voice
+or written rewrites, decode the successful task's base64 JSON `result` and read
+optional `metadata.inspiration`. The same path applies inside a recording's
+decoded `draft`. See [the shared inspiration fields](journal-organization-quality.md).
+They are independent of `suggestLibrary` and `suggestIllustration`. Proofreading,
+partial snapshots and intermediate speech edits do not generate suggestions.
+Verbatim excerpts are checked against returned paragraphs after quotation repair,
+speech cleanup and omission handling. The provider gets no extra material.
+
 `POST /v1/journal/metadata-jobs` admits an owner-bound tags/books or title/scene task and returns 202. The GET operation reads the saved state and result. DELETE clears private content and fences replay. Both modes use the existing encrypted organization queue, with the published prompt revision pinned at submission. Consent withdrawal clears the affected rows in the consent transaction.
 
 The App obtains a recording-specific upload authorization through App Attest, then presents it to upload the WAV. Scope includes the owner, ID, byte count, SHA-256 and requested writing style. The shared gateway encrypts the spool, validates the actual bytes and enqueues the task. Its worker drives ASR and, when requested for a complete recording, final organization. GET reads only the saved result. The App keeps the task ID when pausing its wait. Recovery queries a previously dispatched provider task ID before taking any further action. Recording minutes use the existing voice allowance, and final organization uses the same account token quota as other voice organization. Interrupted or quota-limited drafting keeps the original transcription available.

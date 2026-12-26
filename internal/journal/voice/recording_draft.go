@@ -73,11 +73,26 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 		len(result.FinalOrganization.Revisions) != 1 {
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
 	}
-	encoded, err := json.Marshal(result.FinalOrganization)
-	if err != nil || len(encoded) > 2<<20 {
+	encoded, err := encodeRecordingDraft(*result.FinalOrganization)
+	if err != nil {
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
 	}
 	return e.Store.publishDraft(job, encoded)
+}
+
+func encodeRecordingDraft(draft FinalOrganizationResult) ([]byte, error) {
+	const maxDraftBytes = 2 << 20
+	encoded, err := json.Marshal(draft)
+	if len(encoded) > maxDraftBytes && draft.Metadata.Inspiration != nil {
+		// Keep the original spool limit without losing a manuscript that fits
+		// on its own. Only the local copy loses its optional suggestions.
+		draft.Metadata.Inspiration = nil
+		encoded, err = json.Marshal(draft)
+	}
+	if len(encoded) > maxDraftBytes {
+		return nil, ErrInvalid
+	}
+	return encoded, err
 }
 
 func (s *RecordingJobStore) publishDraft(job RecordingJob, draft []byte) (RecordingJob, error) {

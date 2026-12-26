@@ -98,6 +98,7 @@ type Quota struct {
 }
 
 type OrganizeResponse struct {
+	Inspiration                 *Inspiration                 `json:"inspiration,omitempty"`
 	SuggestedTitle              *string                      `json:"suggestedTitle,omitempty"`
 	IllustrationSuggestions     IllustrationSuggestions      `json:"illustrationSuggestions,omitempty"`
 	RequestID                   string                       `json:"requestID"`
@@ -258,6 +259,7 @@ func (t *RatingTemplate) UnmarshalJSON(raw []byte) error {
 }
 
 type ModelResult struct {
+	Inspiration                 *Inspiration                 `json:"inspiration,omitempty"`
 	SuggestedTitle              *string                      `json:"title,omitempty"`
 	IllustrationSuggestions     IllustrationSuggestions      `json:"illustrationSuggestions,omitempty"`
 	Tags                        []Tag                        `json:"tags"`

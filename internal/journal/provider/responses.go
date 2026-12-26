@@ -177,7 +177,7 @@ func PrepareOrganize(ctx context.Context, request contracts.OrganizeRequest, pro
 	}
 	payload := map[string]any{
 		"store":        false,
-		"instructions": settings.Prompt + "\n\n" + promptconfig.TagSelectionPrompt + ratingTemplatePrompt,
+		"instructions": settings.Prompt + "\n\n" + promptconfig.TagSelectionPrompt + ratingTemplatePrompt + organizeInspirationPrompt,
 		"input":        string(input),
 		"text":         map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_organize", "strict": true, "schema": organizationSchema()}},
 	}
@@ -332,3 +332,5 @@ func (c *Client) respond(ctx context.Context, encoded []byte, version, model str
 }
 
 const ratingTemplatePrompt = "\n如日记明确评价了同一次体验的多项细节，ratingTemplate仅填最贴切的一个：dining餐饮、drinks茶饮、stay住宿、shopping购物、massage理疗、fitness健身、care就医、beauty美容、birth生育、travel出行游玩、fun娱乐、transport交通、swimming游泳、weight减重。其余填空字符串。"
+
+const organizeInspirationPrompt = "\ninspiration 的最终正文仅为输入 body。" + promptconfig.InspirationPrompt

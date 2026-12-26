@@ -37,6 +37,7 @@ func (c *FinalOrganizationContext) valid() bool {
 }
 
 type FinalOrganizationMetadata struct {
+	Inspiration                 *contracts.Inspiration                 `json:"inspiration,omitempty"`
 	Title                       string                                 `json:"title"`
 	AlternativeTitles           []string                               `json:"alternativeTitles"`
 	Tags                        []contracts.Tag                        `json:"tags"`
@@ -220,8 +221,13 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 	parameters.ReasoningEffort = "disabled"
 	// Reserve project spend for a full draft without constraining the response.
 	estimate := max(parameters.MaxOutputTokens, sourceRunes+16*number+2048)
+	schema := finalOrganizationSchema(redraft != "")
+	if !proofreading {
+		contracts.AddInspirationSchema(schema)
+		instructions += "\n顶层 inspiration 只参考本次输出 groups 中 paragraphs 的 text，与 suggestLibrary 和 suggestIllustration 无关。" + promptconfig.InspirationPrompt
+	}
 	payload := map[string]any{"store": false, "input": string(input), "instructions": instructions,
-		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_full_recording", "strict": true, "schema": finalOrganizationSchema(redraft != "")}}}
+		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "journal_voice_full_recording", "strict": true, "schema": schema}}}
 	parameters.ApplyJournalText(payload, false)
 	body, err := json.Marshal(payload)
 	return PreparedRewrite{Body: body, Parameters: parameters, Version: version, TimeoutSeconds: organizationTimeoutSeconds, EstimatedOutputTokens: estimate}, err
@@ -341,33 +347,19 @@ func finalTargetNumber(id string) int {
 }
 
 func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, selected map[string][]PolishOmission) (*FinalOrganizationResult, error) {
-	var output struct {
-		Groups                      []json.RawMessage                 `json:"groups"`
-		Title                       json.RawMessage                   `json:"title"`
-		AlternativeTitles           []json.RawMessage                 `json:"alternativeTitles"`
-		Tags                        []json.RawMessage                 `json:"tags"`
-		ExistingBookRecommendations []json.RawMessage                 `json:"existingBookRecommendations"`
-		NewBookSuggestions          []json.RawMessage                 `json:"newBookSuggestions"`
-		IllustrationSuggestions     contracts.IllustrationSuggestions `json:"illustrationSuggestions"`
-	}
 	// Decode suggestion fields separately so malformed metadata cannot discard an edit.
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(text), &fields) != nil {
 		return nil, polishInvalid("final_output_not_json")
 	}
-	if json.Unmarshal(fields["groups"], &output.Groups) != nil || len(output.Groups) == 0 {
+	var rawGroups []json.RawMessage
+	if json.Unmarshal(fields["groups"], &rawGroups) != nil || len(rawGroups) == 0 {
 		return nil, polishInvalid("final_output_missing_groups")
 	}
-	output.Title = fields["title"]
-	_ = json.Unmarshal(fields["alternativeTitles"], &output.AlternativeTitles)
-	_ = json.Unmarshal(fields["tags"], &output.Tags)
-	_ = json.Unmarshal(fields["existingBookRecommendations"], &output.ExistingBookRecommendations)
-	_ = json.Unmarshal(fields["newBookSuggestions"], &output.NewBookSuggestions)
-	_ = json.Unmarshal(fields["illustrationSuggestions"], &output.IllustrationSuggestions)
 	written := plan.Source == writtenOrganizationSource
 	groups := make(map[int]finalOrganizationGroup)
 	previous := 0
-	for _, raw := range output.Groups {
+	for _, raw := range rawGroups {
 		var group finalOrganizationGroup
 		if json.Unmarshal(raw, &group) != nil {
 			continue
@@ -394,14 +386,23 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	if len(groups) == 0 {
 		return nil, polishInvalid("final_output_invalid_target_ids")
 	}
-	if written && len(output.Groups) != len(finalTargetRanges(plan.Sections[0].Polish.Targets, true)) {
+	if written && len(rawGroups) != len(finalTargetRanges(plan.Sections[0].Polish.Targets, true)) {
 		return nil, polishInvalid("final_output_invalid_written_group_count")
 	}
 	result := &FinalOrganizationResult{Version: FinalOrganizationVersion}
 	sourceSections := map[string]int{}
 	splitByManualContent := map[string]bool{}
+	var speakers []string
 	for index, section := range plan.Sections {
+		if narrator := section.Polish.Narrator; narrator != nil {
+			speakers = append(speakers, narrator.Name)
+		}
 		for _, target := range section.Polish.Targets {
+			for _, turn := range target.Turns {
+				if turn.Person != "" {
+					speakers = append(speakers, turn.Person)
+				}
+			}
 			for _, id := range target.SourceIDs {
 				if prior, found := sourceSections[id]; found && prior != index {
 					splitByManualContent[id] = true
@@ -561,8 +562,10 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	if len(body) == 0 || result.PreservedSource && (!hasDraft || !changed) {
 		return nil, polishInvalid("final_output_no_verified_groups")
 	}
-	result.Metadata = finalMetadata(plan.Metadata, output.Title, output.AlternativeTitles, output.Tags,
-		output.ExistingBookRecommendations, output.NewBookSuggestions, output.IllustrationSuggestions, body)
+	if written && plan.Sections[0].WritingStyle == writtenProofreadStyle {
+		delete(fields, "inspiration")
+	}
+	result.Metadata = finalMetadata(plan.Metadata, fields, body, speakers...)
 	return result, nil
 }
 
@@ -780,12 +783,20 @@ func finalRetainedText(target PolishTarget) string {
 	return ""
 }
 
-func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alternatives, tags, books, newBooks []json.RawMessage,
-	scenes contracts.IllustrationSuggestions, body []string) FinalOrganizationMetadata {
+func finalMetadata(context *FinalOrganizationContext, fields map[string]json.RawMessage, body []string, speakers ...string) FinalOrganizationMetadata {
 	m := FinalOrganizationMetadata{AlternativeTitles: []string{}, Tags: []contracts.Tag{},
 		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{}, NewBookSuggestions: []contracts.NewBookSuggestion{},
 		IllustrationSuggestions: contracts.IllustrationSuggestions{}}
-	_ = json.Unmarshal(title, &m.Title)
+	var alternatives, tags, books, newBooks []json.RawMessage
+	var scenes contracts.IllustrationSuggestions
+	var inspiration *contracts.Inspiration
+	_ = json.Unmarshal(fields["title"], &m.Title)
+	_ = json.Unmarshal(fields["alternativeTitles"], &alternatives)
+	_ = json.Unmarshal(fields["tags"], &tags)
+	_ = json.Unmarshal(fields["existingBookRecommendations"], &books)
+	_ = json.Unmarshal(fields["newBookSuggestions"], &newBooks)
+	_ = json.Unmarshal(fields["illustrationSuggestions"], &scenes)
+	_ = json.Unmarshal(fields["inspiration"], &inspiration)
 	if !contracts.ValidEntryTitle(m.Title) {
 		m.Title = ""
 	}
@@ -803,15 +814,16 @@ func finalMetadata(context *FinalOrganizationContext, title json.RawMessage, alt
 			}
 		}
 	}
-	if !context.SuggestLibrary {
-		return m
-	}
 	var validTags []contracts.Tag
 	for _, raw := range tags {
 		var tag contracts.Tag
 		if json.Unmarshal(raw, &tag) == nil && (contracts.ModelResult{Tags: []contracts.Tag{tag}}).Validate(nil) == nil {
 			validTags = append(validTags, tag)
 		}
+	}
+	m.Inspiration = inspiration.ForBody(body, validTags, speakers...)
+	if !context.SuggestLibrary {
+		return m
 	}
 	m.Tags = provider.CurateOrganizationTags(contracts.OrganizeRequest{
 		Body: strings.Join(body, "\n"), ExistingTags: context.ExistingTags, RejectedTagNames: context.RejectedTagNames,

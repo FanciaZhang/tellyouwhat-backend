@@ -157,7 +157,7 @@ func TestProviderReturnsCuratedCompatibleOutputAndKeepsUsage(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if payload["instructions"] != promptconfig.OrganizePrompt+"\n\n"+promptconfig.TagSelectionPrompt+ratingTemplatePrompt {
+		if payload["instructions"] != promptconfig.OrganizePrompt+"\n\n"+promptconfig.TagSelectionPrompt+ratingTemplatePrompt+organizeInspirationPrompt {
 			t.Error("provider did not receive the quality instructions")
 		}
 		schema := payload["text"].(map[string]any)["format"].(map[string]any)["schema"].(map[string]any)
@@ -204,5 +204,15 @@ func TestRatingSuggestionIsOptionalAndCannotInvalidateOrganization(t *testing.T)
 		if got := curateOrganization(contracts.OrganizeRequest{}, result); string(got.RatingTemplate) != tc.want {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestInspirationQualityChecksRetainRawEvidence(t *testing.T) {
+	input := contracts.OrganizeRequest{Body: "去海边看日落。"}
+	raw := contracts.ModelResult{Inspiration: &contracts.Inspiration{Highlights: []string{"去海边看日落。", "一只小狗。"}}}
+	curated := curateOrganization(input, raw)
+	if len(OrganizationQualityIssues(input, raw)) != 1 || len(OrganizationQualityIssues(input, curated)) != 0 ||
+		len(raw.Inspiration.Highlights) != 2 || curated.Inspiration == nil || len(curated.Inspiration.Highlights) != 1 {
+		t.Fatal("evaluation should distinguish invented source text from the curated result")
 	}
 }

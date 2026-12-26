@@ -16,6 +16,7 @@ const MaxOrganizationTags = 5
 // The wire contract stays compatible with existing Apps; generation is stricter.
 func organizationSchema() map[string]any {
 	schema := contracts.ResponseSchema()
+	contracts.AddInspirationSchema(schema)
 	properties := schema["properties"].(map[string]any)
 	schema["required"] = append(schema["required"].([]string), "ratingTemplate")
 	properties["ratingTemplate"] = map[string]any{"type": "string"}
@@ -104,6 +105,7 @@ func CurateOrganizationTags(request contracts.OrganizeRequest, tags []contracts.
 
 func curateOrganization(request contracts.OrganizeRequest, result contracts.ModelResult) contracts.ModelResult {
 	curated := contracts.ModelResult{
+		Inspiration:                 result.Inspiration.ForBody([]string{request.Body}, result.Tags),
 		Tags:                        CurateOrganizationTags(request, result.Tags),
 		ExistingBookRecommendations: []contracts.ExistingBookRecommendation{},
 		RatingTemplate:              result.RatingTemplate,
@@ -193,6 +195,11 @@ func conciseBookName(value string) string {
 func OrganizationQualityIssues(request contracts.OrganizeRequest, result contracts.ModelResult) []string {
 	issues := []string{}
 	curated := curateOrganization(request, result)
+	if raw := result.Inspiration; raw != nil && len(raw.Followups)+len(raw.Highlights) > 0 {
+		if safe := curated.Inspiration; safe == nil || len(safe.Followups) != len(raw.Followups) || len(safe.Highlights) != len(raw.Highlights) {
+			issues = append(issues, "灵感建议重复、缺少正文依据或不适合展示")
+		}
+	}
 	if len(curated.Tags) != len(result.Tags) {
 		issues = append(issues, "标签包含重复、空泛、被拒绝或原文未出现的实体")
 	}

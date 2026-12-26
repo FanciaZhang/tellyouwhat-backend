@@ -6,8 +6,8 @@ contracts and business behavior are outside this change.
 
 | Endpoint | Responsibility | Instruction owner |
 | --- | --- | --- |
-| `POST /v1/journal/organization` | Tags and book recommendations | Published Journal organize policy |
-| `POST /v1/journal/post-organization` | Optional title and scene from the completed manuscript | Published Journal title and illustration suggestion policies |
+| `POST /v1/journal/metadata-jobs` with `organization` | Tags, book recommendations and optional [inspiration](journal-organization-quality.md) | Published Journal organize policy and shared output rules |
+| `POST /v1/journal/metadata-jobs` with `postOrganization` | Optional title and scene from the completed manuscript | Published Journal title and illustration suggestion policies |
 | `POST /v1/journal/illustrations` | Image job from a confirmed brief | Published Journal illustration generation policy |
 | Journal voice session API | Existing voice workflow | Existing Journal voice policy and schemas |
 
@@ -49,7 +49,7 @@ Evidence is retained outside source control in
 
 ## Post-organization hook
 
-`POST /v1/journal/post-organization` receives the completed manuscript and explicit
+The `postOrganization` job receives the completed manuscript and explicit
 `generateTitle` / `illustrationSuggestionsEnabled` switches. One bounded model
 request returns the typed `title` and up to three grounded `illustrationSuggestions`. It does not
 rewrite prose, extract tags or recommend books. Intermediate voice cleanup does

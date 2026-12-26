@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/journal/contracts"
 	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 )
@@ -94,6 +97,7 @@ func checkRecordingDraftAfterReopen(t *testing.T, busy error) {
 			t.Fatal("changed source identity")
 		}
 		return RewriteResult{FinalOrganization: &FinalOrganizationResult{Version: FinalOrganizationVersion,
+			Metadata:  FinalOrganizationMetadata{Inspiration: &contracts.Inspiration{Followups: []contracts.InspirationFollowup{}, Highlights: []string{"我走到河边"}}},
 			Revisions: []PolishRevision{{Targets: targets, Paragraphs: []PolishParagraph{{Text: raw, TargetIDs: []string{sourceID}, Style: "body"}}}}}}, nil
 	})
 	e.AdmitDraft = func(_ context.Context, requester attestation.Principal, requestIP string) (func(), error) {
@@ -135,6 +139,11 @@ func checkRecordingDraftAfterReopen(t *testing.T, busy error) {
 	if len(got.Draft) == 0 || drafts != 1 || releases != wantReleases {
 		t.Fatal("draft did not settle once")
 	}
+	var draft FinalOrganizationResult
+	if json.Unmarshal(got.Draft, &draft) != nil || draft.Metadata.Inspiration == nil ||
+		len(draft.Metadata.Inspiration.Highlights) != 1 || draft.Metadata.Inspiration.Highlights[0] != "我走到河边" {
+		t.Fatal("encrypted recording draft lost inspiration")
+	}
 	if _, err := os.Stat(spool); !os.IsNotExist(err) {
 		t.Fatal("processed audio was not reclaimed", err)
 	}
@@ -144,5 +153,21 @@ func checkRecordingDraftAfterReopen(t *testing.T, busy error) {
 	got, err = e.Store.Get("owner", job.ID)
 	if err != nil || got.Result != nil || len(got.Draft) != 0 || got.principal != nil || got.ip != "" {
 		t.Fatal("cancel retained private payload", err)
+	}
+}
+
+func TestInspirationCannotDisplaceBoundedRecordingDraft(t *testing.T) {
+	draft := FinalOrganizationResult{Version: FinalOrganizationVersion,
+		Revisions: []PolishRevision{{Paragraphs: []PolishParagraph{{Text: "河边"}}}}}
+	small, _ := json.Marshal(draft)
+	draft.Revisions[0].Paragraphs[0].Text += strings.Repeat("a", (2<<20)-len(small))
+	draft.Metadata.Inspiration = &contracts.Inspiration{Highlights: []string{"河边"}}
+	got, err := encodeRecordingDraft(draft)
+	if err != nil || len(got) != 2<<20 || bytes.Contains(got, []byte(`"inspiration"`)) || draft.Metadata.Inspiration == nil {
+		t.Fatal("optional advice displaced an otherwise valid draft")
+	}
+	draft.Revisions[0].Paragraphs[0].Text += "a"
+	if _, err := encodeRecordingDraft(draft); err == nil {
+		t.Fatal("oversized manuscript bypassed the recording bound")
 	}
 }

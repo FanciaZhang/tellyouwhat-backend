@@ -10,7 +10,18 @@
 - 优先推荐匹配的已有书册，已收录的书册不再推荐。仅在有明确持续主题、没有适合的已有书册时建议一个新书册。
 - 新书册用简短主题名，例如“思考与复盘”“情侣出游”；不带“手记”，不添加“记录、合集”等冗余后缀。
 
-默认 Prompt 位于 `internal/promptconfig/defaults.go`。结构化生成限制位于 `organizationSchema`；公共 `journal-organize-v1` 响应契约保持不变，现有 App 可以接收。
+默认 Prompt 位于 `internal/promptconfig/defaults.go`。结构化生成限制位于 `organizationSchema`。公共 `journal-organize-v1` 请求不变，成功响应可包含 `inspiration`。
+
+## 后续提问和代表性摘句
+
+`POST /v1/journal/metadata-jobs` 的 `organization` 任务在现有标签与书册调用中同时提炼灵感。成功时从 `organization.inspiration` 读取。`postOrganization` 和单独配图请求没有此字段。队列把标题与配图选项一同纳入任务摘要并保存在加密载荷中，避免出队后错误地执行普通整理。缺失选项的历史待处理标题或配图任务以 `metadata_options_unavailable` 结束，需重新提交新任务。
+
+书面改写和录音终稿复用同一组规则，见[成稿任务](journal-voice-organization.md)。`promptconfig.InspirationPrompt` 与当前冻结的托管指令一起组装，无需覆盖已发布策略。没有新增请求、图片输入、数据库列或独立留存。模型的严格 Schema 使用可空的必填属性。公开结果只有在至少一条建议通过检查时才带 `inspiration`，其中两个数组始终存在。
+
+- `followups` 通常 0 或 1 条，最多 2 条。`sourceQuote` 是最终正文同一段内的连续原文，最多 80 字。`question` 须独立可读、语气温和，最多 60 字。`theme` 取 `nature`、`travel`、`home`、`hobby` 或 `life`。
+- `afterDays` 和 `untilDays` 为相对手记日期的整数天数，首尾均包含。范围为 `1 ≤ afterDays ≤ 365`、`afterDays ≤ untilDays ≤ 540`。
+- `highlights` 最多 2 条，每条是最多 120 字的连续正文原文。
+- 两组逐条解码、核对引用、去重。错误类型、越界值、缺少正文依据和明显敏感内容仅影响相关建议，不触发主任务重试。模型负责语境判断，服务端另行过滤人名标签、已知说话人姓名、明显联系方式及敏感关键词。客户端应用前仍须核对当前正文、展示授权和隐藏或保护状态。
 
 ## 返回结果筛选
 
@@ -26,6 +37,14 @@
 ## 验证与发布边界
 
 日常验证使用 provider、contracts、service、promptconfig、development、gateway 的相关测试与 `go vet`。
+
+普通整理的单次真实验收由操作者显式开启。仅发送固定的阳台柠檬籽合成段落。测试调用当前 `promptconfig.JournalTextModel`，要求返回同一模型、正数输入和输出 token 及通过过滤且指向该事件的有效追问。用量来自供应商响应，不代表已核对账单。
+
+```sh
+JOURNAL_INSPIRATION_LIVE_CHECK=1 go test ./internal/journal/provider -run '^TestLiveJournalInspiration$' -count=1 -v
+```
+
+沿用隔离测试环境的 `JOURNAL_ARK_BASE_URL`（默认方舟北京官方地址）和 `JOURNAL_ARK_API_KEY`。仅官方地址优先使用可选的 `JOURNAL_AUDIO_STORY_API_KEY`。可用 `JOURNAL_ORGANIZE_POLICY_FILE` 加载已发布的 Journal revision JSON，保留提示词及参数并绑定当前文本模型。设置 `JOURNAL_INSPIRATION_OUTPUT` 为新的绝对文件路径，可导出仅含 `followups` 与 `highlights` 的 JSON，权限为 `0600`。已有文件不会被覆盖。默认不写文件。
 
 `TestLiveJournalOrganizationQuality` 需显式设置 `JOURNAL_ORGANIZE_LIVE_CHECK=1`，使用真实配置的 Lite/Pro 模型和固定合成文本覆盖五种场景：持续复盘、情侣出游、一句短内容、复用带“手记”后缀的用户书册、已经收录且包含手动/拒绝标签。检查未经过筛选的模型输出，不能仅凭筛选后的结果判断 Prompt 合格。通过 `JOURNAL_ORGANIZE_EVIDENCE_DIR` 保留每次生成结果和失败诊断；不得使用私人手记替代合成素材。
 

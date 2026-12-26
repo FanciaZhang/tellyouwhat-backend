@@ -21,6 +21,16 @@ type writtenReader struct {
 }
 
 func (r writtenReader) value(depth int, key string) (any, bool, error) {
+	// Metadata never drives a preview. Leave it opaque until the manuscript
+	// is complete so malformed suggestions cannot fail the paragraph parser.
+	if depth == 1 && key == "metadata" {
+		var raw json.RawMessage
+		err := r.Decode(&raw)
+		if r.preview && (err == io.ErrUnexpectedEOF || err == io.EOF) {
+			return nil, false, nil
+		}
+		return raw, err == nil, err
+	}
 	if depth > 12 {
 		return nil, false, ErrInvalid
 	}
@@ -425,14 +435,10 @@ func decodeWritten(text string, plan OrganizationPlan, preview bool) (*WrittenRe
 	result.Summary = writtenString(root["summary"], 180)
 	if !preview {
 		result.Tags = writtenTags(root["changes"], 3)
-		var meta struct {
-			Title                                                                    json.RawMessage
-			AlternativeTitles, Tags, ExistingBookRecommendations, NewBookSuggestions []json.RawMessage
-		}
-		var raw struct{ Metadata json.RawMessage }
-		_ = json.Unmarshal([]byte(text), &raw)
-		_ = json.Unmarshal(raw.Metadata, &meta)
-		m := finalMetadata(plan.Metadata, meta.Title, meta.AlternativeTitles, meta.Tags, meta.ExistingBookRecommendations, meta.NewBookSuggestions, nil, body)
+		var meta map[string]json.RawMessage
+		raw, _ := root["metadata"].(json.RawMessage)
+		_ = json.Unmarshal(raw, &meta)
+		m := finalMetadata(plan.Metadata, meta, body)
 		result.Metadata = &m
 	}
 	return result, nil
