@@ -19,7 +19,20 @@ const (
 	maxUntilDays        = 540
 )
 
-var inspirationThemes = []string{"nature", "travel", "home", "hobby", "life"}
+// A compact subset of unambiguous IDs in JournalApp's CoverStudio catalog.
+// The provider sees only these names, never artwork or personal sticker data.
+var inspirationStickers = strings.Fields(`auto
+lemon seed newLeaf leaves flower bloom cactus dandelion autumn cherry
+peaks lake woodland island sunset lighthouse city balcony sail plane hike suitcase map
+sunny showers rainbow snow moon
+puppy cat bunny bird fish butterfly
+coffee tea toast noodles hotpot fruit scoop slice
+book journal camera music record paint craft chess movie
+run walk cycle yoga swim badminton picnic
+moving lamp laptop notes focus
+hands chat mail cheers familyHug story
+hopeful calmPerson happyPerson balance selfHug
+birthday present graduate fireworks lantern compass puzzle`)
 
 type Inspiration struct {
 	Followups  []InspirationFollowup `json:"followups"`
@@ -31,7 +44,7 @@ type InspirationFollowup struct {
 	Question    string `json:"question"`
 	AfterDays   int    `json:"afterDays"`
 	UntilDays   int    `json:"untilDays"`
-	Theme       string `json:"theme"`
+	StickerID   string `json:"stickerID,omitempty"`
 }
 
 // Decode the two lists and their items independently. An advisory type error
@@ -89,7 +102,7 @@ func inspirationText(text string, limit int, names map[string]bool) bool {
 
 func (f InspirationFollowup) valid(names map[string]bool) bool {
 	if f.AfterDays < 1 || f.AfterDays > maxAfterDays || f.UntilDays < f.AfterDays || f.UntilDays > maxUntilDays ||
-		!slices.Contains(inspirationThemes, f.Theme) || !inspirationText(f.Question, maxQuestionRunes, names) {
+		!inspirationText(f.Question, maxQuestionRunes, names) {
 		return false
 	}
 	switch strings.TrimRight(strings.ToLower(f.Question), " ?？。!！…") {
@@ -132,6 +145,10 @@ func (i *Inspiration) ForBody(paragraphs []string, tags []Tag, speakers ...strin
 		}) {
 			continue
 		}
+		// A missing or invented picture must never cost a valid question.
+		if f.StickerID == "auto" || !slices.Contains(inspirationStickers, f.StickerID) {
+			f.StickerID = ""
+		}
 		result.Followups = append(result.Followups, f)
 		if len(result.Followups) == maxInspirationItems {
 			break
@@ -159,13 +176,13 @@ func AddInspirationSchema(schema map[string]any) {
 	}
 	followup := map[string]any{
 		"type": "object", "additionalProperties": false,
-		"required": []string{"sourceQuote", "question", "afterDays", "untilDays", "theme"},
+		"required": []string{"sourceQuote", "question", "afterDays", "untilDays", "stickerID"},
 		"properties": map[string]any{
 			"sourceQuote": text(maxQuoteRunes),
 			"question":    text(maxQuestionRunes),
 			"afterDays":   map[string]any{"type": "integer", "minimum": 1, "maximum": maxAfterDays},
 			"untilDays":   map[string]any{"type": "integer", "minimum": 1, "maximum": maxUntilDays},
-			"theme":       map[string]any{"type": "string", "enum": inspirationThemes},
+			"stickerID":   map[string]any{"type": "string", "enum": inspirationStickers},
 		},
 	}
 	schema["required"] = append(schema["required"].([]string), "inspiration")

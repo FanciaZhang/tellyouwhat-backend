@@ -190,10 +190,13 @@ func journalOrganizeResponse(response journalcontracts.OrganizeResponse, request
 			Highlights: append([]string{}, i.Highlights...),
 		}
 		for _, f := range i.Followups {
-			output.Inspiration.Followups = append(output.Inspiration.Followups, journalhttpapi.InspirationFollowup{
+			followup := journalhttpapi.InspirationFollowup{
 				SourceQuote: f.SourceQuote, Question: f.Question, AfterDays: f.AfterDays, UntilDays: f.UntilDays,
-				Theme: journalhttpapi.InspirationFollowupTheme(f.Theme),
-			})
+			}
+			if f.StickerID != "" {
+				followup.StickerID = &f.StickerID
+			}
+			output.Inspiration.Followups = append(output.Inspiration.Followups, followup)
 		}
 	}
 	for _, tag := range response.Tags {

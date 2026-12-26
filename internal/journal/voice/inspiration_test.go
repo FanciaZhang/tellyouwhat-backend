@@ -75,7 +75,7 @@ func TestFinalInspirationProtectsKnownSpeakersWithoutLibraryTags(t *testing.T) {
 	p := finalOmissionPlan("小林想去海边。我在阳台种花。")
 	p.Sections[0].Polish.Targets[0].Turns[0].Person = "小林"
 	const output = `{"groups":[{"target":"T1","paragraphs":[{"text":"小林想去海边。我在阳台种花。"}]}],
-		"inspiration":{"followups":[{"sourceQuote":"想去海边","question":"小林去海边了吗？","afterDays":7,"untilDays":21,"theme":"travel"}],
+		"inspiration":{"followups":[{"sourceQuote":"想去海边","question":"小林去海边了吗？","afterDays":7,"untilDays":21,"stickerID":"sunset"}],
 		"highlights":["小林想去海边。","我在阳台种花。"]}}`
 	out, err := decodeFinalOrganization(output, p, false, nil)
 	if err != nil {

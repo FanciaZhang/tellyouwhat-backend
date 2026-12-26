@@ -116,7 +116,7 @@ struct JournalAPITransportTests {
 
         let suggestion = #"""
         {"followups":[{"sourceQuote":"阳台种下了柠檬籽。","question":"阳台的柠檬籽发芽了吗？",
-          "afterDays":14,"untilDays":45,"theme":"nature"}],"highlights":[]}
+          "afterDays":14,"untilDays":45,"stickerID":"lemon"}],"highlights":[]}
         """#
         let enriched = response.dropLast() + ",\"inspiration\":" + suggestion + "}"
         let result = try decoder.decode(Components.Schemas.OrganizeResponse.self, from: Data(enriched.utf8))
@@ -125,7 +125,7 @@ struct JournalAPITransportTests {
         #expect(followup.sourceQuote == "阳台种下了柠檬籽。")
         #expect(followup.question == "阳台的柠檬籽发芽了吗？")
         #expect(followup.afterDays == 14 && followup.untilDays == 45)
-        #expect(followup.theme.rawValue == "nature")
+        #expect(followup.stickerID == "lemon")
         #expect(inspiration.highlights.isEmpty)
     }
 

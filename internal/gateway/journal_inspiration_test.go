@@ -28,8 +28,8 @@ import (
 )
 
 const syntheticInspiration = `{"followups":[
-	{"sourceQuote":"我今天在阳台上种下了柠檬籽。","question":"原稿里的种子发芽了吗？","afterDays":14,"untilDays":45,"theme":"nature"},
-	{"sourceQuote":"阳台上种下了柠檬籽。","question":"阳台的柠檬籽发芽了吗？","afterDays":14,"untilDays":45,"theme":"nature"}
+	{"sourceQuote":"我今天在阳台上种下了柠檬籽。","question":"原稿里的种子发芽了吗？","afterDays":14,"untilDays":45,"stickerID":"lemon"},
+	{"sourceQuote":"阳台上种下了柠檬籽。","question":"阳台的柠檬籽发芽了吗？","afterDays":14,"untilDays":45,"stickerID":"lemon"}
 ],"highlights":["我今天在阳台上种下了柠檬籽。","种下了柠檬籽。"]}`
 
 type inspirationSchema struct {
@@ -115,7 +115,7 @@ func assertJournalInspiration(t *testing.T, i *journalhttpapi.Inspiration) {
 		t.Fatalf("unexpected surviving advice: %+v", i)
 	}
 	f := i.Followups[0]
-	if f.SourceQuote != "阳台上种下了柠檬籽。" || f.Question != "阳台的柠檬籽发芽了吗？" || f.AfterDays != 14 || f.UntilDays != 45 || f.Theme != "nature" {
+	if f.SourceQuote != "阳台上种下了柠檬籽。" || f.Question != "阳台的柠檬籽发芽了吗？" || f.AfterDays != 14 || f.UntilDays != 45 || f.StickerID == nil || *f.StickerID != "lemon" {
 		t.Fatalf("lost or changed final follow-up: %+v", f)
 	}
 }

@@ -9,7 +9,7 @@ import (
 
 func TestInspirationBoundsAndGrounding(t *testing.T) {
 	quote, highlight := strings.Repeat("柠", 80), strings.Repeat("橙", 120)
-	f := InspirationFollowup{SourceQuote: quote, Question: strings.Repeat("🌱", 56) + "发芽吗？", AfterDays: 365, UntilDays: 540, Theme: "nature"}
+	f := InspirationFollowup{SourceQuote: quote, Question: strings.Repeat("🌱", 56) + "发芽吗？", AfterDays: 365, UntilDays: 540, StickerID: "lemon"}
 	body := []string{quote + "。", highlight + "。"}
 	input := &Inspiration{Followups: []InspirationFollowup{f}, Highlights: []string{highlight, highlight + "。"}}
 	valid := input.ForBody(body, nil)
@@ -21,7 +21,6 @@ func TestInspirationBoundsAndGrounding(t *testing.T) {
 		func(v *InspirationFollowup) { v.AfterDays = 366 },
 		func(v *InspirationFollowup) { v.UntilDays = 364 },
 		func(v *InspirationFollowup) { v.UntilDays = 541 },
-		func(v *InspirationFollowup) { v.Theme = "other" },
 		func(v *InspirationFollowup) { v.Question += "？" },
 		func(v *InspirationFollowup) { v.Question = " " },
 		func(v *InspirationFollowup) { v.Question = "后来呢？" },
@@ -37,18 +36,26 @@ func TestInspirationBoundsAndGrounding(t *testing.T) {
 			t.Fatalf("invalid suggestion survived: %+v", bad)
 		}
 	}
-	for _, theme := range []string{"nature", "travel", "home", "hobby", "life"} {
-		f.Theme, f.AfterDays, f.UntilDays = theme, 1, 1
-		if got := (&Inspiration{Followups: []InspirationFollowup{f}}).ForBody(body, nil); got == nil || got.Highlights == nil {
-			t.Fatalf("one-day window or empty sibling list lost for %s", theme)
+	for _, id := range []string{"lemon", "peaks", "hopeful", "newLeaf", "auto", "", "../../photo.jpg"} {
+		f.StickerID, f.AfterDays, f.UntilDays = id, 1, 1
+		got := (&Inspiration{Followups: []InspirationFollowup{f}}).ForBody(body, nil)
+		if got == nil || len(got.Followups) != 1 || got.Highlights == nil {
+			t.Fatalf("one-day window or empty sibling list lost for %s", id)
+		}
+		expected := id
+		if id == "auto" || id == "../../photo.jpg" {
+			expected = ""
+		}
+		if got.Followups[0].StickerID != expected {
+			t.Errorf("sticker = %q, want %q", got.Followups[0].StickerID, expected)
 		}
 	}
 }
 
 func TestInspirationSalvagesIndividualItemsAndOmitsEmptyResults(t *testing.T) {
-	const valid = `{"sourceQuote":"种下柠檬籽","question":"柠檬籽发芽了吗？","afterDays":14,"untilDays":45,"theme":"nature"}`
-	const another = `{"sourceQuote":"开始学琴","question":"最近还在弹琴吗？","afterDays":30,"untilDays":60,"theme":"hobby"}`
-	const extra = `{"sourceQuote":"去面试","question":"那场面试怎么样了？","afterDays":3,"untilDays":7,"theme":"life"}`
+	const valid = `{"sourceQuote":"种下柠檬籽","question":"柠檬籽发芽了吗？","afterDays":14,"untilDays":45,"stickerID":"lemon"}`
+	const another = `{"sourceQuote":"开始学琴","question":"最近还在弹琴吗？","afterDays":30,"untilDays":60,"stickerID":"music"}`
+	const extra = `{"sourceQuote":"去面试","question":"那场面试怎么样了？","afterDays":3,"untilDays":7,"stickerID":"auto"}`
 	body := []string{"种下柠檬籽。开始学琴。去面试。"}
 	decode := func(value string) *Inspiration {
 		t.Helper()
@@ -67,7 +74,7 @@ func TestInspirationSalvagesIndividualItemsAndOmitsEmptyResults(t *testing.T) {
 	wrongType := strings.Replace(valid, "14", `"14"`, 1)
 	got := decode(`{"followups":[` + strings.Join([]string{unknown, wrongType, "false", valid, valid, another, extra}, ",") +
 		`],"highlights":[{},null,"开始学琴","开始学琴","种下柠檬籽","去面试"]}`)
-	if got == nil || len(got.Followups) != 2 || got.Followups[0].Theme != "nature" || got.Followups[1].Theme != "hobby" ||
+	if got == nil || len(got.Followups) != 2 || got.Followups[0].StickerID != "lemon" || got.Followups[1].StickerID != "music" ||
 		!slices.Equal(got.Highlights, []string{"开始学琴", "种下柠檬籽"}) {
 		t.Fatalf("failed to retain the first two distinct, valid candidates: %+v", got)
 	}
@@ -90,8 +97,8 @@ func TestInspirationRejectsExposedPersonalOrSensitiveMaterial(t *testing.T) {
 	} {
 		body := []string{text, "开始学琴"}
 		input := &Inspiration{Followups: []InspirationFollowup{
-			{SourceQuote: text, Question: "最近学琴还顺利吗？", AfterDays: 7, UntilDays: 10, Theme: "hobby"},
-			{SourceQuote: "开始学琴", Question: text + "怎么样了？", AfterDays: 7, UntilDays: 10, Theme: "hobby"},
+			{SourceQuote: text, Question: "最近学琴还顺利吗？", AfterDays: 7, UntilDays: 10, StickerID: "music"},
+			{SourceQuote: "开始学琴", Question: text + "怎么样了？", AfterDays: 7, UntilDays: 10, StickerID: "music"},
 		}, Highlights: []string{text, "开始学琴"}}
 		got := input.ForBody(body, tags)
 		if got == nil || len(got.Followups) != 0 || !slices.Equal(got.Highlights, []string{"开始学琴"}) {

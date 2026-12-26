@@ -1120,13 +1120,13 @@ components:
     InspirationFollowup:
       type: object
       additionalProperties: false
-      required: [sourceQuote, question, afterDays, untilDays, theme]
+      required: [sourceQuote, question, afterDays, untilDays]
       properties:
         sourceQuote: {type: string, minLength: 1, maxLength: 80, description: Verbatim excerpt from the final body.}
         question: {type: string, minLength: 1, maxLength: 60, description: Gentle question that stands on its own.}
         afterDays: {type: integer, minimum: 1, maximum: 365, description: First eligible day offset from the journal entry date.}
         untilDays: {type: integer, minimum: 1, maximum: 540, description: Last eligible day offset inclusive. Must be at least afterDays.}
-        theme: {type: string, enum: [nature, travel, home, hobby, life]}
+        stickerID: {type: string, minLength: 1, maxLength: 24, description: Optional built-in collage sticker identifier. Unknown or absent IDs use a neutral decoration.}
     Tag:
       type: object
       additionalProperties: false
