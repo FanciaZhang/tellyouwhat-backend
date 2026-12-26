@@ -52,6 +52,40 @@ func TestIndependentWriterAndRender(t *testing.T) {
 	}
 }
 
+func TestCondensedPassageUsesOnlyApprovedWordsAndKeepsSourceRange(t *testing.T) {
+	in := Input{
+		Phrases:    []string{"天黑了。", "我们聊了很多，", "有些私房话，", "只有彼此知道。", "这段时间真好。", "闹钟响了。"},
+		Paragraphs: []provider.AudioParagraph{{Through: 1}, {Through: 5}, {Through: 6}},
+	}
+	const spoken = "那晚能和他独处，真好。"
+	raw := provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{
+		{Through: 1},
+		{Through: 5, Rewrite: spoken, Direction: "平常口吻", AlternateDirection: "备选语气"},
+		{Through: 6, Action: "闹钟响了", Anchor: "响了", Sound: "两声铃响"},
+	}}}}
+	s, err := draft(in, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := confirm(*s, in.Phrases)
+	if err := approved.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := plan(*approved.Script, true, true)
+	if err != nil || len(parts) != 1 || len(parts[0].lines) != 3 {
+		t.Fatal("lost lines", err)
+	}
+	middle := parts[0].lines[1]
+	if middle.start != 1 || middle.end != 5 || middle.words != spoken || middle.sound != "" {
+		t.Fatal("condensed line should cover all four source phrases without adding a cue")
+	}
+	prompt := parts[0].prompt
+	if strings.Contains(prompt, "私房话") || strings.Contains(prompt, "备选语气") ||
+		strings.Count(prompt, spoken) != 1 || !strings.Contains(prompt, "两声铃响") {
+		t.Fatal("performance must contain only the approved rewrite and the adjacent sound")
+	}
+}
+
 func TestAudioInputIsDisjointAndBounded(t *testing.T) {
 	v := Voices()
 	m := map[string]bool{}

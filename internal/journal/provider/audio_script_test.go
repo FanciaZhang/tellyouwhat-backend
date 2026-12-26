@@ -43,7 +43,7 @@ func TestScriptSchemaOrdersTheCueBeforeTiming(t *testing.T) {
 	}
 	// A decoded map loses the order in which Ark sees the fields.
 	tail := string(data)
-	for _, key := range []string{"arcs", "beats", "scenes", "title", "ambience", "lines", "through", "action", "anchor", "sound", "direction", "alternateSound"} {
+	for _, key := range []string{"abridgements", "arcs", "beats", "scenes", "title", "ambience", "lines", "through", "action", "anchor", "sound", "direction", "alternateSound"} {
 		var found bool
 		_, tail, found = strings.Cut(tail, `"`+key+`":`)
 		if !found {
@@ -83,14 +83,14 @@ func TestAudioScriptRequest(t *testing.T) {
 			t.Error("script must omit thinking and reasoning and keep the 32000-token output budget")
 		}
 		schema := req.Text.Format.Schema
-		for i, key := range []string{"arcs", "beats"} {
+		for i, key := range []string{"abridgements", "arcs", "beats"} {
 			prop := schema.Properties[key]
 			if len(schema.Required) <= i || schema.Required[i] != key || prop.Type != "array" || prop.Items.Type != "string" {
 				t.Errorf("missing planning field %q before scene expansion", key)
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": AudioScriptModel, "usage": map[string]int{"input_tokens": 10, "output_tokens": 30},
-			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"arcs":[],"beats":["1-2 海边｜2 +按住 帽檐拍动"],"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
+			"output": []any{map[string]any{"content": []any{map[string]string{"type": "output_text", "text": `{"abridgements":["仅供编剧的替代台词"],"arcs":[],"beats":["1-2 海边｜2 +按住 帽檐拍动"],"declined":false,"voice":"刘飞","delivery":"自然","scenes":[{"ambience":"海风","lines":[{"through":2,"rewrite":"","direction":"放慢","sound":"帽檐在风中拍动"}]}]}`}}}}})
 	}))
 	defer server.Close()
 	c := New(Config{BaseURL: server.URL, APIKey: "synthetic", ProModel: "pro"}, nil)
@@ -98,7 +98,7 @@ func TestAudioScriptRequest(t *testing.T) {
 	if err != nil || len(v.Scenes) != 1 || v.Scenes[0].Lines[0].Through != 2 || v.Scenes[0].Lines[0].Sound != "帽檐在风中拍动" || u.InputTokens != 10 || u.OutputText != "" || u.ConfigVersion != AudioScriptVersion {
 		t.Fatal("bad script response")
 	}
-	if public, _ := json.Marshal(v); strings.Contains(string(public), "1-2 海边") {
+	if public, _ := json.Marshal(v); strings.Contains(string(public), "1-2 海边") || strings.Contains(string(public), "仅供编剧") {
 		t.Error("private planning notes leaked into the script")
 	}
 	for _, bad := range [][]string{nil, {" "}, {strings.Repeat("声", 241)}, make([]string, AudioScriptMaxPhrases+1)} {
