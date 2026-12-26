@@ -84,7 +84,7 @@ func (s *AccountSynthesizer) attempts(ctx context.Context, input Synthesis, emit
 			return emit(data)
 		})
 		// The project controller denied this particular call before dispatch.
-		if errors.Is(err, costcontrol.ErrBudgetExceeded) || errors.Is(err, costcontrol.ErrConcurrencyExceeded) ||
+		if errors.Is(err, costcontrol.ErrConcurrencyExceeded) ||
 			errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrPaused) {
 			usage = SynthesisUsage{UsageKnown: true}
 		}

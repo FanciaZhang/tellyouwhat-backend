@@ -29,11 +29,11 @@ func configuredReadAloud(t *testing.T) (*readaloud.MeteredSynthesizer, string) {
 	if _, err := os.Stat(ledgerPath); err != nil {
 		t.Fatal("existing cumulative ledger required")
 	}
-	ledger, err := NewFileCostStore(ledgerPath, 50*costcontrol.NanosPerCNY, time.Now())
+	ledger, err := NewFileCostStore(ledgerPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := costcontrol.New(ledger, costcontrol.Limits{MonthlyBudgetNanos: 50 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveLedger(ledger, ledger.memory, 50*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

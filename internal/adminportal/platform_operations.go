@@ -36,7 +36,7 @@ func (s *Server) operationsAccess(c *gin.Context, write bool) (adminauth.Authent
 func operationsFailure(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, platformops.ErrInvalid):
-		writeFailure(c.Writer, 422, "operations_invalid", "配置超出允许范围，请检查预算、额度与功能范围")
+		writeFailure(c.Writer, 422, "operations_invalid", "配置超出允许范围，请检查并发、用户额度和功能范围")
 	case errors.Is(err, platformops.ErrConflict):
 		writeFailure(c.Writer, 409, "operations_conflict", "配置已被修改或提交标识冲突，请刷新后重新预览")
 	case errors.Is(err, platformops.ErrNotFound):

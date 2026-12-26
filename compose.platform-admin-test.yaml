@@ -22,7 +22,6 @@ services:
       JOURNAL_TTS_WRITES_ENABLED: "true"
       JOURNAL_TTS_API_KEY_FILE: /journal-api-key.txt
       JOURNAL_TTS_PROBE_DAILY_CHARACTERS: "10000"
-      AI_PROJECT_MONTHLY_BUDGET_CNY: "10"
       DATABASE_DSN: "platform_test:${PLATFORM_TEST_MYSQL_PASSWORD:?Set the test password}@tcp(mysql:3306)/platform_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=true"
       REDIS_URL: "redis://:${PLATFORM_TEST_REDIS_PASSWORD:?Set the test Redis password}@redis:6379/1"
       GOMEMLIMIT: "96MiB"

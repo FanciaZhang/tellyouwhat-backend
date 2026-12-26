@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Opt-in loopback acceptance gives the App a bounded operator credential for
@@ -44,8 +45,8 @@ func TestConfiguredImportedAudioAppHarness(t *testing.T) {
 		(p["JOURNAL_VOICE_ASR_API_KEY"] == "" && (p["JOURNAL_VOICE_ASR_APP_KEY"] == "" || p["JOURNAL_VOICE_ASR_ACCESS_KEY"] == "")) {
 		t.Fatal("actual configured speech and narrative providers required")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{
-		MonthlyBudgetNanos: config.MaxCostNanos, MaxConcurrent: 2, LeaseDuration: 5 * time.Minute,
+	budget, err := costcontrol.New(testutil.LiveCalls(config.MaxCostNanos), costcontrol.Limits{
+		MaxConcurrent: 2, LeaseDuration: 5 * time.Minute,
 	}, time.Now)
 	if err != nil {
 		t.Fatal(err)

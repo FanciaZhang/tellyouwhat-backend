@@ -79,7 +79,7 @@ func (s Store) CheckAutomation(ctx context.Context, app, op string) error {
 }
 
 // ReserveAutomation is called under the shared cost-control lock. Its probe
-// claim rolls back if normal budget, concurrency, or persistence checks fail.
+// claim rolls back if normal concurrency or persistence checks fail.
 func ReserveAutomation(ctx context.Context, tx *sql.Tx, p Policy, a costcontrol.Attempt) error {
 	// TTS has no token transport gate; check its published pause under the reservation lock.
 	if a.AppID == "journal" && a.Operation == "journal.read_aloud" && p.Check(a.AppID, a.Operation) != nil {

@@ -409,8 +409,8 @@ func sessionProblem(err error) string {
 		return "voice_changed"
 	case errors.Is(err, ErrSubscriptionRequired):
 		return "subscription_required"
-	case errors.Is(err, costcontrol.ErrBudgetExceeded), errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
-		return "budget_protected"
+	case errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
+		return "service_protected"
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded), errors.Is(err, ErrSessionBusy):
 		return "service_busy"
 	case errors.As(err, &upstream) && (upstream.Code == "empty_text" || upstream.Code == "invalid_text"):

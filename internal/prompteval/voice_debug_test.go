@@ -79,7 +79,7 @@ func TestVoiceDebugExecutesValidatedPolishAndKeepsFailures(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "fixture-finalizer", "usage": map[string]int{"input_tokens": 20, "output_tokens": 30}, "output": []any{map[string]any{"content": []any{map[string]any{"type": "output_text", "text": string(value)}}}}})
 	}))
 	defer server.Close()
-	budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	engine := Engine{Provider: provider.Config{BaseURL: server.URL, APIKey: "fixture"}, Price: *candidate.Revision.Policy.Journal.Voice.Parameters.Price}
 	ctx := promptconfig.WithRevision(context.Background(), candidate.Revision)
 	out := engine.execute(ctx, budget, sample, candidate, 0)

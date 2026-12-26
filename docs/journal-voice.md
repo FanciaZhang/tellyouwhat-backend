@@ -398,7 +398,9 @@ The next `PolishRequest.confirmedDetails` carries at most 32 confirmed facts fro
 
 Client and backend must be delivered together for the new choices to be generated. This source change alone does not publish prompt configuration, deploy a service or update installed apps.
 
-### Budget rejection classification (2026-11-14)
+### Historical budget rejection classification (2026-11-14)
+
+The following release record predates the removal of monthly spending limits. New calls use service protection, concurrency and subscription checks. Cost reservations are retained for reporting.
 
 Speech open/send/receive and narrative failures preserve project budget, protection and configuration denials. Budget exhaustion emits `voice_service_budget_exhausted` and closes the stream instead of producing a retryable ASR or polish error. Temporary concurrency remains retryable. Durable organization admission and model failures retain the same problem codes, stop exhausted jobs and preserve their inputs for explicit retry. Existing App error codes and the voice protocol are unchanged. Synthetic socket tests cover all three speech stages, dictation and durable admission/model paths; focused race checks and positive socket/clarification regressions pass. No private recording was used. The implementation was tested before deployment; the separately approved shared-test management budget was published as CNY 50 without clearing used or unknown amounts.
 

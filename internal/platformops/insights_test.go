@@ -80,7 +80,7 @@ func TestObservedCostAttributionConversionAndDeletion(t *testing.T) {
 		}
 		pay(key, original, env, price, start, mature.Add(2*time.Hour), revoked)
 	}
-	limits := costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 10, LeaseDuration: time.Minute}
+	limits := costcontrol.Limits{MaxConcurrent: 10, LeaseDuration: time.Minute}
 	controller, err := costcontrol.New(mysqlstore.NewCostControlStore(db), limits, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)

@@ -75,11 +75,9 @@ func rewriteClientCode(err error) string {
 
 func serviceClientCode(err error) string {
 	switch {
-	case errors.Is(err, costcontrol.ErrBudgetExceeded):
-		return "voice_service_budget_exhausted"
 	case errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
 		return "voice_service_protected"
-	case errors.Is(err, costcontrol.ErrConfigurationConflict), errors.Is(err, costcontrol.ErrInvalidAttempt):
+	case errors.Is(err, costcontrol.ErrInvalidAttempt):
 		return "voice_service_configuration_error"
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		return "voice_session_busy"
@@ -158,9 +156,8 @@ func errorClass(err error) string {
 	for code, target := range map[string]error{
 		"context_canceled": context.Canceled, "deadline_exceeded": context.DeadlineExceeded,
 		"invalid_result": ErrInvalid, "revision_conflict": ErrConflict,
-		"budget_exceeded": costcontrol.ErrBudgetExceeded, "concurrency_exceeded": costcontrol.ErrConcurrencyExceeded,
-		"budget_configuration_conflict": costcontrol.ErrConfigurationConflict,
-		"speech_context_too_large":      errRecognitionContext, "speech_empty_utterance_after_text": errEmptyCompletedUtterance,
+		"concurrency_exceeded":     costcontrol.ErrConcurrencyExceeded,
+		"speech_context_too_large": errRecognitionContext, "speech_empty_utterance_after_text": errEmptyCompletedUtterance,
 	} {
 		if errors.Is(err, target) {
 			return code

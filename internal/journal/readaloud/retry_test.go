@@ -56,7 +56,7 @@ func TestRetryClassifiesOnlyDefiniteTransientRejections(t *testing.T) {
 		}
 	}
 	for _, err := range []error{ErrIncomplete, ErrProvider, errProviderTimeout, context.Canceled, context.DeadlineExceeded,
-		errors.Join(&ProviderError{Status: 503}, ErrSettlement), costcontrol.ErrProtectionActive, costcontrol.ErrPaused, costcontrol.ErrBudgetExceeded} {
+		errors.Join(&ProviderError{Status: 503}, ErrSettlement), costcontrol.ErrProtectionActive, costcontrol.ErrPaused} {
 		if _, ok := transientFailure(err); ok {
 			t.Errorf("retriable %v", err)
 		}
@@ -133,7 +133,7 @@ func TestJournalSpeechRetryRechecksAccessAndChargesOneCustomerClaim(t *testing.T
 	ctx := context.Background()
 	f := newSessionFixture(t)
 	costs := &attemptCosts{}
-	controller, err := costcontrol.New(costs, costcontrol.Limits{MonthlyBudgetNanos: costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	controller, err := costcontrol.New(costs, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestRetryDoesNotDuplicatePartialAudioOrTimingOrReplaceUnknownResults(t *tes
 					}
 				case "protected":
 					if calls == 2 {
-						return SynthesisUsage{}, costcontrol.ErrBudgetExceeded
+						return SynthesisUsage{}, costcontrol.ErrProtectionActive
 					}
 				}
 				return usage, err

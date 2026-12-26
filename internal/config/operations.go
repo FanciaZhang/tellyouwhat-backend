@@ -13,7 +13,7 @@ func LoadOperationsDefaults() (platformops.Policy, error) {
 	if err != nil {
 		return platformops.Policy{}, err
 	}
-	p := platformops.Policy{MonthlyBudgetNanos: cost.Limits.MonthlyBudgetNanos, MaxConcurrent: cost.Limits.MaxConcurrent, BudgetWarningPercent: 80, ErrorWarningPercent: 20, SlowWarningMilliseconds: 60000, MinimumSamples: 20, Apps: map[string]platformops.AppPolicy{}}
+	p := platformops.Policy{MaxConcurrent: cost.Limits.MaxConcurrent, ErrorWarningPercent: 20, SlowWarningMilliseconds: 60000, MinimumSamples: 20, Apps: map[string]platformops.AppPolicy{}}
 	for _, entry := range []struct{ id, prefix string }{{"health", "HEALTH"}, {"journal", "JOURNAL"}} {
 		limits, err := loadPrefixedQuota(entry.prefix)
 		if err != nil {

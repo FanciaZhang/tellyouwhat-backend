@@ -66,15 +66,11 @@ func run() error {
 	if stateDir == "" {
 		return errors.New("missing persistent development state directory")
 	}
-	monthlyCNY, err := strconv.ParseInt(os.Getenv("JOURNAL_DEVELOPMENT_MONTHLY_BUDGET_CNY"), 10, 64)
-	if err != nil || monthlyCNY < 1 || monthlyCNY > 1000 {
-		return errors.New("invalid development monthly budget")
-	}
-	store, err := development.NewFileCostStore(filepath.Join(stateDir, "cost-events.json"), monthlyCNY*costcontrol.NanosPerCNY, time.Now())
+	store, err := development.NewFileCostStore(filepath.Join(stateDir, "cost-events.json"))
 	if err != nil {
 		return err
 	}
-	budget, err := costcontrol.New(store, costcontrol.Limits{MonthlyBudgetNanos: monthlyCNY * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(store, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		return err
 	}

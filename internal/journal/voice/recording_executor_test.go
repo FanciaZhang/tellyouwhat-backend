@@ -24,7 +24,7 @@ func (p recordingProviderStub) Query(ctx context.Context, id string, ms int) (Re
 	return p.query(ctx, id, ms)
 }
 
-func recordingExecutorFixture(t *testing.T, limit int64) (*RecordingExecutor, RecordingJob) {
+func recordingExecutorFixture(t *testing.T) (*RecordingExecutor, RecordingJob) {
 	t.Helper()
 	store, err := NewRecordingJobStore(t.TempDir(), nil)
 	if err != nil {
@@ -35,7 +35,7 @@ func recordingExecutorFixture(t *testing.T, limit int64) (*RecordingExecutor, Re
 		t.Fatal(err)
 	}
 	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{
-		MonthlyBudgetNanos: limit, MaxConcurrent: 2, LeaseDuration: time.Minute,
+		MaxConcurrent: 2, LeaseDuration: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func recordingExecutorFixture(t *testing.T, limit int64) (*RecordingExecutor, Re
 }
 
 func TestRecordingExecutorLostSubmitResponseRecoversWithoutResubmission(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1) // Exactly one recording submission fits.
+	e, job := recordingExecutorFixture(t)
 	submits, queries := 0, 0
 	e.Provider = recordingProviderStub{
 		submit: func(ctx context.Context, id, path string) error {
@@ -87,19 +87,27 @@ func TestRecordingExecutorLostSubmitResponseRecoversWithoutResubmission(t *testi
 	if got.State != RecordingCompleted || got.Result == nil || submits != 1 || queries != 2 {
 		t.Fatal(got, submits, queries)
 	}
-	// Completion's repeated poll neither spends the exhausted budget nor calls ASR.
+	// Repeated polling must not submit another request.
 	path, _ := recovered.prefix("owner", job.ID)
 	if _, err = os.Stat(path + ".wav"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("temporary source retained", err)
 	}
 }
 
-func TestRecordingExecutorBudgetDenialLeavesAudioReadyForRetry(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1)
-	e.Price.NanosPerHour = 7200
+func TestRecordingExecutorConcurrencyDenialLeavesAudioReadyForRetry(t *testing.T) {
+	e, job := recordingExecutorFixture(t)
+	busy, err := e.Budget.Reserve(t.Context(), "journal", "rewrite", "ark", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Settle(t.Context(), 0, true)
+	other, err := e.Budget.Reserve(t.Context(), "health", "text", "ark", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.Provider = recordingProviderStub{submit: func(context.Context, string, string) error { t.Fatal("called before admission"); return nil }}
 	got, err := e.Process(context.Background(), "owner", job.ID)
-	if !errors.Is(err, costcontrol.ErrBudgetExceeded) || got.State != RecordingUploaded {
+	if !errors.Is(err, costcontrol.ErrConcurrencyExceeded) || got.State != RecordingUploaded {
 		t.Fatal(got, err)
 	}
 	path, err := e.Store.AudioPath("owner", job.ID)
@@ -109,7 +117,9 @@ func TestRecordingExecutorBudgetDenialLeavesAudioReadyForRetry(t *testing.T) {
 	if _, err = os.Stat(path); err != nil {
 		t.Fatal("admission deleted source", err)
 	}
-	e.Price.NanosPerHour = 3600
+	if err = other.Settle(t.Context(), 0, true); err != nil {
+		t.Fatal(err)
+	}
 	e.Provider = recordingProviderStub{submit: func(context.Context, string, string) error { return nil }}
 	got, err = e.Process(context.Background(), "owner", job.ID)
 	if err != nil || got.State != RecordingProcessing || got.ProviderTaskID != job.ProviderTaskID {
@@ -118,7 +128,7 @@ func TestRecordingExecutorBudgetDenialLeavesAudioReadyForRetry(t *testing.T) {
 }
 
 func TestRecordingExecutorFencesConcurrentCallsAndLateCompletion(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1)
+	e, job := recordingExecutorFixture(t)
 	job, err := e.Store.Advance("owner", job.ID, job.Revision, RecordingSubmitting, nil, "")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +164,7 @@ func TestRecordingExecutorFencesConcurrentCallsAndLateCompletion(t *testing.T) {
 }
 
 func TestRecordingExecutorInvalidProviderResultFailsWithoutInventingData(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1)
+	e, job := recordingExecutorFixture(t)
 	job, err := e.Store.Advance("owner", job.ID, job.Revision, RecordingSubmitting, nil, "")
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +179,7 @@ func TestRecordingExecutorInvalidProviderResultFailsWithoutInventingData(t *test
 }
 
 func TestRecordingMissingSubmissionRequiresExplicitFencedRetry(t *testing.T) {
-	e, original := recordingExecutorFixture(t, 2)
+	e, original := recordingExecutorFixture(t)
 	now := time.Now()
 	e.Store.now = func() time.Time { return now }
 	submits, queries := 0, 0
@@ -244,7 +254,7 @@ func TestRecordingMissingSubmissionRequiresExplicitFencedRetry(t *testing.T) {
 func TestRecordingRetryFindsLateAcceptedTaskWithoutNewSubmission(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "completed", true: "pending"}[pending], func(t *testing.T) {
-			e, job := recordingExecutorFixture(t, 1)
+			e, job := recordingExecutorFixture(t)
 			job, _ = e.Store.Advance("owner", job.ID, job.Revision, RecordingFailed, nil, "analysis_submission_missing")
 			e.Provider = recordingProviderStub{
 				submit: func(context.Context, string, string) error { t.Fatal("resubmitted existing task"); return nil },
@@ -268,7 +278,7 @@ func TestRecordingRetryFindsLateAcceptedTaskWithoutNewSubmission(t *testing.T) {
 }
 
 func TestRecordingAcknowledgedTaskMissingIsNotResubmitted(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1)
+	e, job := recordingExecutorFixture(t)
 	submits, queries := 0, 0
 	e.Provider = recordingProviderStub{
 		submit: func(context.Context, string, string) error { submits++; return nil },

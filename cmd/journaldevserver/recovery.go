@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strconv"
 	"time"
 
-	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/journal/development"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
@@ -19,15 +17,11 @@ func verifyRecovery() error {
 		os.Getenv("JOURNAL_DEVELOPMENT_TOKEN") != "" || os.Getenv("DATABASE_DSN") != "" || os.Getenv("REDIS_URL") != "" || os.Getenv("JOURNAL_PROMPT_DATABASE_DSN") != "" {
 		return errors.New("recovery verification requires an isolated copy without connection credentials")
 	}
-	budget, err := strconv.ParseInt(os.Getenv("JOURNAL_DEVELOPMENT_MONTHLY_BUDGET_CNY"), 10, 64)
-	if err != nil || budget < 1 || budget > 1000 {
-		return errors.New("invalid recovery budget")
-	}
 	cache := promptconfig.NewJournalCache(journalPromptFile{path: "/restore/config/prompt.json"})
 	if err := cache.Refresh(context.Background(), time.Now()); err != nil {
 		return errors.New("invalid recovered Journal Prompt")
 	}
-	if _, err := development.NewFileCostStore("/restore/state/cost-events.json", budget*costcontrol.NanosPerCNY, time.Now()); err != nil {
+	if _, err := development.NewFileCostStore("/restore/state/cost-events.json"); err != nil {
 		return errors.New("invalid recovered Journal cost ledger")
 	}
 	revision, _ := cache.Current("journal")

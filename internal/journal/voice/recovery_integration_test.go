@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Explicit real-model checks use synthetic hesitant speech, never user audio.
@@ -25,7 +26,7 @@ func TestConfiguredHesitantNarrativeRecovery(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &config) != nil || config["JOURNAL_ARK_API_KEY"] == "" {
 		t.Fatal("private configuration required")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 200 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(200*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

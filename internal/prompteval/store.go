@@ -182,7 +182,7 @@ func (s Store) StartInput(ctx context.Context, plan Plan, m aiconfig.Mutation, s
 	if err = mysqlstore.ReserveCostAttempt(ctx, tx, attempt, s.Limits); err != nil {
 		return Run{}, err
 	}
-	// The hold consumes budget, while individual calls acquire the ordinary concurrency slots.
+	// Allocate the approved amount to this run. Individual calls acquire concurrency slots.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM ai_cost_attempts WHERE id=?`, run.ID); err != nil {
 		return Run{}, err
 	}
@@ -316,7 +316,9 @@ func releaseHold(ctx context.Context, tx *sql.Tx, id string, now time.Time) erro
 	return err
 }
 
-// BatchBudget transfers pre-reserved budget into ordinary per-call ledger entries.
+var errRunReservation = errors.New("evaluation reservation unavailable")
+
+// BatchBudget transfers the approved amount for this run into per-call ledger entries.
 type BatchBudget struct {
 	Store Store
 	RunID string
@@ -338,7 +340,7 @@ func (b BatchBudget) Reserve(ctx context.Context, a costcontrol.Attempt, limits 
 		return err
 	}
 	if status != "running" || !a.CreatedAt.Before(expires) || !a.MonthStart.Equal(month) || remaining < a.ReservedNanos {
-		return costcontrol.ErrBudgetExceeded
+		return errRunReservation
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE prompt_eval_budget_holds SET remaining_nanos=remaining_nanos-? WHERE run_id=?`, a.ReservedNanos, b.RunID); err != nil {
 		return err

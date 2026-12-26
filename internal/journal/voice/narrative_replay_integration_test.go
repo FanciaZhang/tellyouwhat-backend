@@ -10,6 +10,7 @@ import (
 
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Only an explicitly supplied synthetic App request can enable this check.
@@ -49,7 +50,7 @@ func TestConfiguredNarrativeReplayFromSyntheticApp(t *testing.T) {
 	if config.MaxCostNanos < 0 || config.MaxCostNanos > costcontrol.NanosPerCNY {
 		t.Fatal("bounded replay budget required")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: config.MaxCostNanos, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(config.MaxCostNanos), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

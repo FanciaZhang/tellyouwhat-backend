@@ -39,17 +39,17 @@ func TestRecordingConfigurationKeepsRetentionWhenDisabledAndRejectsWrongEnvironm
 	}
 }
 
-func TestRecordingRuntimeRejectsMissingVoiceDurabilityOrBudget(t *testing.T) {
-	for _, missing := range []string{"voice", "mysql", "budget"} {
+func TestRecordingRuntimeRejectsMissingVoiceDurabilityOrPricing(t *testing.T) {
+	for _, missing := range []string{"voice", "mysql", "pricing"} {
 		t.Run(missing, func(t *testing.T) {
-			c := PlatformConfig{Environment: "development", StorageMode: "mysql", DatabaseDSN: "journal_test:synthetic@tcp(localhost:3306)/platform_test", RedisURL: "redis://localhost", PayloadEncryptionKey: "synthetic", AppAttestRootPEMPath: "fixture.pem", WorkerSecret: "synthetic", WorkerAsyncURL: "http://worker", JobCapabilitySecret: strings.Repeat("s", 32), TOS: media.TOSConfig{Bucket: "journal-test", AccessKey: "synthetic", SecretKey: "synthetic"}, Apps: []AppConfig{{Registry: appregistry.App{ID: appregistry.Journal}, JournalRecording: &JournalRecordingConfig{Enabled: true}, VoiceEnabled: true}}, AICost: AICostConfig{Limits: costcontrol.Limits{MonthlyBudgetNanos: 100, MaxConcurrent: 1, LeaseDuration: time.Minute}, HealthArk: costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}, JournalArk: costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}, JournalSpeech: costcontrol.DurationPrice{NanosPerHour: 1}}}
+			c := PlatformConfig{Environment: "development", StorageMode: "mysql", DatabaseDSN: "journal_test:synthetic@tcp(localhost:3306)/platform_test", RedisURL: "redis://localhost", PayloadEncryptionKey: "synthetic", AppAttestRootPEMPath: "fixture.pem", WorkerSecret: "synthetic", WorkerAsyncURL: "http://worker", JobCapabilitySecret: strings.Repeat("s", 32), TOS: media.TOSConfig{Bucket: "journal-test", AccessKey: "synthetic", SecretKey: "synthetic"}, Apps: []AppConfig{{Registry: appregistry.App{ID: appregistry.Journal}, JournalRecording: &JournalRecordingConfig{Enabled: true}, VoiceEnabled: true}}, AICost: AICostConfig{Limits: costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: time.Minute}, HealthArk: costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}, JournalArk: costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1}, JournalSpeech: costcontrol.DurationPrice{NanosPerHour: 1}}}
 			switch missing {
 			case "voice":
 				c.Apps[0].VoiceEnabled = false
 			case "mysql":
 				c.StorageMode = "memory"
-			case "budget":
-				c.AICost.Limits.MonthlyBudgetNanos = 0
+			case "pricing":
+				c.AICost.JournalSpeech.NanosPerHour = 0
 			}
 			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "Journal recordings require") {
 				t.Fatal("wrong admission result", err)
@@ -68,8 +68,8 @@ func TestWorkerDoesNotRequireGatewayRecordingStorage(t *testing.T) {
 		"APP_ATTEST_ROOT_PEM_PATH": "fixture.pem", "WORKER_INTERNAL_SECRET": "synthetic",
 		"WORKER_ASYNC_URL": "http://worker", "JOB_CAPABILITY_SECRET": strings.Repeat("s", 32),
 		"TOS_BUCKET": "journal-test", "TOS_ACCESS_KEY": "synthetic", "TOS_SECRET_KEY": "synthetic",
-		"AI_PROJECT_MONTHLY_BUDGET_CNY": "10", "JOURNAL_ALLOWED_APP_BUILDS": "20",
-		"JOURNAL_ARK_API_KEY": "synthetic", "JOURNAL_ARK_LITE_MODEL_ID": "lite", "JOURNAL_ARK_PRO_MODEL_ID": "pro",
+		"JOURNAL_ALLOWED_APP_BUILDS": "20",
+		"JOURNAL_ARK_API_KEY":        "synthetic", "JOURNAL_ARK_LITE_MODEL_ID": "lite", "JOURNAL_ARK_PRO_MODEL_ID": "pro",
 		"JOURNAL_VOICE_ENABLED": "true", "JOURNAL_RECORDING_ENABLED": "true", "JOURNAL_RECORDING_ROOT": "",
 	} {
 		t.Setenv(key, value)

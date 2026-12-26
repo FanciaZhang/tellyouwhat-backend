@@ -169,8 +169,6 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest st
 			status, code = 422, "recording_invalid"
 		case errors.Is(err, voice.ErrConflict):
 			status, code = 409, "recording_conflict"
-		case errors.Is(err, costcontrol.ErrBudgetExceeded):
-			status, code = 429, "recording_budget_exceeded"
 		case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 			status, code = 429, "recording_busy"
 		}

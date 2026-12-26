@@ -33,7 +33,7 @@ func (store *CostControlStore) Reserve(ctx context.Context, attempt costcontrol.
 	return tx.Commit()
 }
 
-// ReserveCostAttempt shares the project budget lock with durable administrative job admission.
+// ReserveCostAttempt shares the concurrency and ledger lock with durable administrative job admission.
 func ReserveCostAttempt(ctx context.Context, tx *sql.Tx, attempt costcontrol.Attempt, limits costcontrol.Limits) error {
 	if !attempt.Valid() || !limits.Valid() {
 		return costcontrol.ErrInvalidAttempt
@@ -50,29 +50,11 @@ func ReserveCostAttempt(ctx context.Context, tx *sql.Tx, attempt costcontrol.Att
 		if err = platformops.ReserveAutomation(ctx, tx, current.Policy, attempt); err != nil {
 			return err
 		}
-		limits.MonthlyBudgetNanos = current.Policy.MonthlyBudgetNanos
 		limits.MaxConcurrent = current.Policy.MaxConcurrent
 	}
-	app, ok := current.Policy.Apps[attempt.AppID]
+	_, ok := current.Policy.Apps[attempt.AppID]
 	if !ok && policyErr == nil {
 		return costcontrol.ErrInvalidAttempt
-	}
-	if app.MonthlyBudgetNanos > 0 {
-		var used int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN status='settled' THEN actual_nanos ELSE reserved_nanos END),0) FROM ai_cost_attempts WHERE app_id=? AND month_start=?`, attempt.AppID, attempt.MonthStart.UTC().Format("2006-01-02")).Scan(&used); err != nil {
-			return err
-		}
-		var held int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(remaining_nanos),0) FROM prompt_eval_budget_holds WHERE app_id=? AND month_start=?`, attempt.AppID, attempt.MonthStart.UTC().Format("2006-01-02")).Scan(&held); err != nil {
-			return err
-		}
-		if held > math.MaxInt64-used {
-			return costcontrol.ErrInvalidAttempt
-		}
-		used += held
-		if used > app.MonthlyBudgetNanos || attempt.ReservedNanos > app.MonthlyBudgetNanos-used {
-			return costcontrol.ErrBudgetExceeded
-		}
 	}
 	if _, err = tx.ExecContext(ctx, `
 		UPDATE ai_cost_attempts
@@ -81,27 +63,20 @@ func ReserveCostAttempt(ctx context.Context, tx *sql.Tx, attempt costcontrol.Att
 		return err
 	}
 	month := attempt.MonthStart.UTC().Format("2006-01-02")
+	// The original schema requires budget_nanos. Never overwrite its historical value.
 	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO ai_cost_months (month_start, budget_nanos, charged_nanos, updated_at)
-		VALUES (?, ?, 0, ?)
+		VALUES (?, 0, 0, ?)
 		ON DUPLICATE KEY UPDATE updated_at = VALUES(updated_at)`,
-		month, limits.MonthlyBudgetNanos, attempt.CreatedAt); err != nil {
+		month, attempt.CreatedAt); err != nil {
 		return err
 	}
-	var budget, charged int64
-	if err = tx.QueryRowContext(ctx, `SELECT budget_nanos, charged_nanos FROM ai_cost_months WHERE month_start = ? FOR UPDATE`, month).Scan(&budget, &charged); err != nil {
+	var charged int64
+	if err = tx.QueryRowContext(ctx, `SELECT charged_nanos FROM ai_cost_months WHERE month_start = ? FOR UPDATE`, month).Scan(&charged); err != nil {
 		return err
 	}
-	if budget != limits.MonthlyBudgetNanos {
-		if policyErr != nil {
-			return costcontrol.ErrConfigurationConflict
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE ai_cost_months SET budget_nanos=? WHERE month_start=?`, limits.MonthlyBudgetNanos, month); err != nil {
-			return err
-		}
-	}
-	if charged < 0 || charged > limits.MonthlyBudgetNanos || attempt.ReservedNanos > limits.MonthlyBudgetNanos-charged {
-		return costcontrol.ErrBudgetExceeded
+	if charged < 0 || attempt.ReservedNanos > math.MaxInt64-charged {
+		return costcontrol.ErrInvalidAttempt
 	}
 	var concurrent int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_cost_attempts WHERE status = 'pending'`).Scan(&concurrent); err != nil {

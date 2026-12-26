@@ -51,7 +51,7 @@ func (stub *providerStub) Stream(_ context.Context, _ contracts.Request, yield f
 func TestBudgetedProviderReservesBeforeCallAndSettlesUsage(t *testing.T) {
 	store := &providerBudgetStore{}
 	controller, err := costcontrol.New(store, costcontrol.Limits{
-		MonthlyBudgetNanos: 1_000_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute,
+		MaxConcurrent: 2, LeaseDuration: time.Minute,
 	}, func() time.Time { return time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC) })
 	if err != nil {
 		t.Fatal(err)
@@ -70,12 +70,12 @@ func TestBudgetedProviderReservesBeforeCallAndSettlesUsage(t *testing.T) {
 		t.Fatalf("calls=%d attempt=%+v actual=%d known=%v", next.calls, store.attempt, store.actual, store.known)
 	}
 
-	store.deny = costcontrol.ErrBudgetExceeded
-	if _, err := client.Complete(context.Background(), request); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("budget error = %v", err)
+	store.deny = costcontrol.ErrProtectionActive
+	if _, err := client.Complete(context.Background(), request); !errors.Is(err, costcontrol.ErrProtectionActive) {
+		t.Fatalf("service protection error = %v", err)
 	}
 	if next.calls != 1 {
-		t.Fatal("provider was called after the project budget rejected admission")
+		t.Fatal("provider was called while service protection was active")
 	}
 }
 
@@ -83,7 +83,7 @@ var _ Client = (*providerStub)(nil)
 
 func TestBudgetedProviderFreezesAttemptPriceAndKeepsUnknownModelReservation(t *testing.T) {
 	store := &providerBudgetStore{}
-	controller, err := costcontrol.New(store, costcontrol.Limits{MonthlyBudgetNanos: 1_000_000_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	controller, err := costcontrol.New(store, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

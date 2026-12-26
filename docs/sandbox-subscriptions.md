@@ -7,7 +7,7 @@
 | 健康 | 6824089036 | health.premium.subscription.monthly.dev / annual.dev；买断 health.premium.lifetime.dev 只解锁本地高级功能和自行配置 |
 | 手记 | 6824089154 | journal.ai.subscription.monthly.dev / annual.dev |
 
-正式商品 ID 不变。测试后端不根据客户端自报权益发放权限。原有 App Attest、隐私授权、预算、配额和付费功能检查继续生效。
+正式商品 ID 不变。测试后端不根据客户端自报权益发放权限。原有 App Attest、隐私授权、并发、配额和付费功能检查继续生效。
 
 健康/手记的当前权益投影仍跟随最近验证的购买环境；新增 `managed_entitlement_environments` 按设备和购买环境保存两份记录。通知仅更新对应交易和环境。迁移保留现有记录；注销通过外键一并清除设备记录。历史购买绑定限制继续生效。
 

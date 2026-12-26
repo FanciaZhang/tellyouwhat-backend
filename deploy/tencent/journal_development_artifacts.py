@@ -232,7 +232,6 @@ def verify_runtime_recovery(runtime, directory, filename):
                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--memory', '192m', '--pids-limit', '64',
                 '--user', '65532:65532', '--env', 'JOURNAL_PROMPT_FILE=/restore/config/prompt.json',
                 '--env', 'JOURNAL_DEVELOPMENT_STATE_DIR=/restore/state',
-                '--env', 'JOURNAL_DEVELOPMENT_MONTHLY_BUDGET_CNY=' + str(selected['monthly_budget_cny']),
                 '--mount', 'type=bind,source=' + str(root / 'journaldevserver') + ',target=/journaldevserver,readonly',
                 '--mount', 'type=bind,source=' + str(config) + ',target=/restore/config,readonly',
                 '--mount', 'type=bind,source=' + str(state) + ',target=/restore/state',

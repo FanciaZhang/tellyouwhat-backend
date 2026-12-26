@@ -93,7 +93,7 @@ func (e *Engine) Process(parent context.Context, claim Claim) {
 	controller, err := costcontrol.New(BatchBudget{Store: e.Store, RunID: claim.Run.ID}, e.Store.Limits, time.Now)
 	result := ItemResult{Outputs: []Output{}, Judgment: Judgment{Status: "incomplete", Rubric: RubricVersion, Scores: []Score{}}}
 	if err != nil {
-		result.Error = "budget_unavailable"
+		result.Error = "configuration_unavailable"
 		e.finish(claim, result)
 		return
 	}
@@ -316,8 +316,8 @@ func (e *Engine) execute(ctx context.Context, controller *costcontrol.Controller
 }
 func errorCode(err error) string {
 	switch {
-	case errors.Is(err, costcontrol.ErrBudgetExceeded):
-		return "budget_unavailable"
+	case errors.Is(err, errRunReservation):
+		return "reservation_unavailable"
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		return "concurrency_unavailable"
 	case errors.Is(err, context.Canceled):

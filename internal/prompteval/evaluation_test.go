@@ -47,7 +47,7 @@ func testStore(t *testing.T) (Store, aiconfig.Mutation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: 1000e9, MaxConcurrent: 4, LeaseDuration: time.Hour}}, m
+	return Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MaxConcurrent: 4, LeaseDuration: time.Hour}}, m
 }
 func TestSyntheticSamplesAndFrozenProductionRequests(t *testing.T) {
 	p := testPlan(t)
@@ -96,23 +96,20 @@ func TestMySQLBudgetReplayCancellationAndRetention(t *testing.T) {
 	if charged != p.ReservedNanos {
 		t.Fatal("hold not charged", charged)
 	}
-	tooLarge := p
-	tooLarge.ReservedNanos = s.Limits.MonthlyBudgetNanos
-	next := m
-	next.Key = uuid.NewString()
-	if _, err = s.Start(ctx, tooLarge, next, now); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatal("budget admission", err)
+	controller, _ := costcontrol.New(mysqlstore.NewCostControlStore(s.DB), s.Limits, func() time.Time { return now })
+	lease, err := controller.Reserve(ctx, "journal", "user_operation", "ark", 500*costcontrol.NanosPerCNY)
+	if err != nil {
+		t.Fatal("a batch hold must not prevent ordinary calls", err)
 	}
-	controller, _ := costcontrol.New(mysqlstore.NewCostControlStore(s.DB), s.Limits, time.Now)
-	if _, err = controller.Reserve(ctx, "journal", "user_operation", "ark", s.Limits.MonthlyBudgetNanos); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatal("ordinary calls must include holds", err)
+	if err = lease.Settle(ctx, 7, true); err != nil {
+		t.Fatal(err)
 	}
 	if err = s.Cancel(ctx, run.ID, now); err != nil {
 		t.Fatal(err)
 	}
 	s.DB.QueryRow(`SELECT charged_nanos FROM ai_cost_months`).Scan(&charged)
-	if charged != 0 {
-		t.Fatal("cancel did not return unused budget", charged)
+	if charged != 7 {
+		t.Fatal("cancel must release only the batch hold", charged)
 	}
 	if err = s.Cancel(ctx, run.ID, now); err != nil {
 		t.Fatal(err)
@@ -325,7 +322,7 @@ func TestRawBookFailureCannotBecomePassingEvaluationAfterCuration(t *testing.T) 
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "lite", "output": []any{map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": text}}}}, "usage": map[string]int{"input_tokens": 100, "output_tokens": 100}})
 	}))
 	defer server.Close()
-	budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	e := Engine{Provider: provider.Config{BaseURL: server.URL, APIKey: "test", LiteModel: "lite", ProModel: "pro"}, Price: price}
 	out := e.execute(promptconfig.WithRevision(context.Background(), revision), budget, sample, Candidate{Revision: revision}, 0)
 	if out.Error != "" {

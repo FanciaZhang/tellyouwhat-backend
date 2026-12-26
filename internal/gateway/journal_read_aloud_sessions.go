@@ -41,8 +41,8 @@ func speechFailure(err error, id string) *apiFailure {
 		return newAPIFailure(429, "read_aloud_quota_exceeded", "Cloud read-aloud character allowance exhausted", id)
 	case errors.Is(err, readaloud.ErrSessionBusy), errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		return newAPIFailure(429, "read_aloud_busy", "Read-aloud service is busy", id)
-	case errors.Is(err, costcontrol.ErrBudgetExceeded), errors.Is(err, costcontrol.ErrProtectionActive):
-		return newAPIFailure(503, "read_aloud_budget_protected", "Cloud read-aloud spending protection is active", id)
+	case errors.Is(err, costcontrol.ErrProtectionActive):
+		return newAPIFailure(503, "read_aloud_service_protected", "Cloud read-aloud service protection is active", id)
 	case errors.Is(err, readaloud.ErrUnreadableText):
 		return newAPIFailure(422, "read_aloud_no_readable_text", "No readable text for speech synthesis", id)
 	case errors.Is(err, readaloud.ErrInput):

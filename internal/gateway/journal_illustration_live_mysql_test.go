@@ -123,7 +123,7 @@ func TestLiveJournalIllustrationConsentGenerationAndResultWithMySQL(t *testing.T
 		t.Fatal("a bounded image cost is required")
 	}
 	budget, err := costcontrol.New(mysqlstore.NewCostControlStore(db), costcontrol.Limits{
-		MonthlyBudgetNanos: maximum, MaxConcurrent: 1, LeaseDuration: 5 * time.Minute}, time.Now)
+		MaxConcurrent: 1, LeaseDuration: 5 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

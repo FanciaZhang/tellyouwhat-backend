@@ -35,15 +35,14 @@ func (s deniedSpeechConnection) Send([]byte, bool) error {
 func (s deniedSpeechConnection) Receive() (Transcript, error) { return Transcript{}, s.failure }
 func (deniedSpeechConnection) Close() error                   { return nil }
 
-func TestSpeechServiceFailuresPreserveBudgetProtectionAndConcurrency(t *testing.T) {
+func TestSpeechServiceFailuresPreserveProtectionAndConcurrency(t *testing.T) {
 	cases := []struct {
 		failure error
 		code    string
 	}{
-		{costcontrol.ErrBudgetExceeded, "voice_service_budget_exhausted"},
 		{costcontrol.ErrProtectionActive, "voice_service_protected"},
 		{costcontrol.ErrPaused, "voice_service_protected"},
-		{costcontrol.ErrConfigurationConflict, "voice_service_configuration_error"},
+		{costcontrol.ErrInvalidAttempt, "voice_service_configuration_error"},
 		{costcontrol.ErrConcurrencyExceeded, "voice_session_busy"},
 	}
 	for _, stage := range []string{"open", "send", "receive"} {
@@ -77,8 +76,8 @@ func (m deniedRewriter) Rewrite(context.Context, Snapshot, int) (RewriteResult, 
 	return RewriteResult{}, m.failure
 }
 
-func TestDictationBudgetFailureStopsStreamInsteadOfPolishRetry(t *testing.T) {
-	service := &Service{Store: NewMemoryStore(), Model: deniedRewriter{costcontrol.ErrBudgetExceeded}, Secret: make([]byte, 32)}
+func TestDictationProtectionFailureStopsStreamInsteadOfPolishRetry(t *testing.T) {
+	service := &Service{Store: NewMemoryStore(), Model: deniedRewriter{costcontrol.ErrProtectionActive}, Secret: make([]byte, 32)}
 	ws := voiceLifecycleSocket(t, service, Identity{Owner: uuid.NewString(), Anchor: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}, uuid.NewString())
 	defer ws.Close()
 	snapshot, _, _ := clarificationFixture()
@@ -92,10 +91,10 @@ func TestDictationBudgetFailureStopsStreamInsteadOfPolishRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		if event.Type == "rewrite_error" {
-			t.Fatal("budget rejection remained an automatic polish retry")
+			t.Fatal("service protection remained an automatic polish retry")
 		}
 		if event.Type == "error" {
-			if event.Code != "voice_service_budget_exhausted" {
+			if event.Code != "voice_service_protected" {
 				t.Fatal(event.Code)
 			}
 			return
@@ -122,15 +121,14 @@ func (s *singleOrganizationJob) Save(_ context.Context, job OrganizationJob, rev
 	return nil
 }
 
-func TestDurableOrganizationBudgetFailureRequiresExplicitRetry(t *testing.T) {
+func TestDurableOrganizationProtectionFailureRequiresExplicitRetry(t *testing.T) {
 	for _, stage := range []string{"admission", "model"} {
 		for _, item := range []struct {
 			failure     error
 			state, code string
 		}{
-			{costcontrol.ErrBudgetExceeded, "failed", "voice_service_budget_exhausted"},
 			{costcontrol.ErrProtectionActive, "failed", "voice_service_protected"},
-			{costcontrol.ErrConfigurationConflict, "failed", "voice_service_configuration_error"},
+			{costcontrol.ErrInvalidAttempt, "failed", "voice_service_configuration_error"},
 			{costcontrol.ErrConcurrencyExceeded, "queued", ""},
 		} {
 			t.Run(stage+"/"+item.failure.Error(), func(t *testing.T) {
@@ -151,7 +149,7 @@ func TestDurableOrganizationBudgetFailureRequiresExplicitRetry(t *testing.T) {
 					t.Fatal(err)
 				}
 				if store.job.State != item.state || !store.job.LeaseUntil.IsZero() {
-					t.Fatal("failed budget admission remained automatic work", store.job.State)
+					t.Fatal("failed admission remained automatic work", store.job.State)
 				}
 				if item.code != "" && store.job.Problem != item.code {
 					t.Fatal(store.job.Problem)

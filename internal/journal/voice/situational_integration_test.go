@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/testutil"
 	"os"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestConfiguredSituationalNarrativeSelection(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &config) != nil || config["JOURNAL_ARK_API_KEY"] == "" || config["JOURNAL_VOICE_MODEL"] == "" {
 		t.Fatal("private actual-model configuration required")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 200 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(200*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

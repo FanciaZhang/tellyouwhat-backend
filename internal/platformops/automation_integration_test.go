@@ -18,7 +18,7 @@ import (
 
 func automationController(t *testing.T, s platformops.Store, now func() time.Time) *costcontrol.Controller {
 	t.Helper()
-	c, err := costcontrol.New(mysqlstore.NewCostControlStore(s.DB), costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 50, LeaseDuration: time.Minute}, now)
+	c, err := costcontrol.New(mysqlstore.NewCostControlStore(s.DB), costcontrol.Limits{MaxConcurrent: 50, LeaseDuration: time.Minute}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestAutomationMySQLProtectionSingleProbeAndRecovery(t *testing.T) {
 	}
 }
 
-func TestAutomationMySQLProbeBudgetRollbackExpiryAndObserveMode(t *testing.T) {
+func TestAutomationMySQLProbeConcurrencyRollbackExpiryAndObserveMode(t *testing.T) {
 	s, actor, _ := fixture(t)
 	ctx := context.Background()
 	now := tripAutomation(t, s)
@@ -175,15 +175,21 @@ func TestAutomationMySQLProbeBudgetRollbackExpiryAndObserveMode(t *testing.T) {
 	if err := s.Patrol(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	publish(t, s, actor, func(p *platformops.Policy) { a := p.Apps["health"]; a.MonthlyBudgetNanos = 1; p.Apps["health"] = a })
+	publish(t, s, actor, func(p *platformops.Policy) { p.MaxConcurrent = 1 })
 	c := automationController(t, s, func() time.Time { return now })
-	if _, err := c.Reserve(ctx, "health", "meal_text_capture", "ark", 100); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("budget bypass: %v", err)
+	busy, err := c.Reserve(ctx, "journal", "journal.organize.pro", "ark", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Reserve(ctx, "health", "meal_text_capture", "ark", 100); !errors.Is(err, costcontrol.ErrConcurrencyExceeded) {
+		t.Fatalf("concurrency bypass: %v", err)
 	}
 	if got := automationCircuit(t, s, now); got.ProbeOccupied {
-		t.Fatal("denied budget consumed probe permit")
+		t.Fatal("denied call consumed probe permit")
 	}
-	publish(t, s, actor, func(p *platformops.Policy) { a := p.Apps["health"]; a.MonthlyBudgetNanos = 0; p.Apps["health"] = a })
+	if err := busy.Settle(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
 	lease, err := c.Reserve(ctx, "health", "meal_text_capture", "ark", 100)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +322,7 @@ func TestAutomationMySQLBlueGreenHostEvidence(t *testing.T) {
 }
 
 func TestAutomationMySQLWarningsRecoverWithoutDiscardingUnknownCost(t *testing.T) {
-	s, actor, _ := fixture(t)
+	s, _, _ := fixture(t)
 	ctx := context.Background()
 	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
 	clock := now.Add(-time.Hour)
@@ -357,19 +363,27 @@ func TestAutomationMySQLWarningsRecoverWithoutDiscardingUnknownCost(t *testing.T
 		}
 		return n
 	}
-	for _, rule := range []string{"budget", "queue_backlog", "unknown_cost"} {
+	for _, rule := range []string{"queue_backlog", "unknown_cost"} {
 		if counts(rule, true) != 1 {
 			t.Fatalf("missing/doubled %s", rule)
 		}
 	}
-	publish(t, s, actor, func(p *platformops.Policy) { p.MonthlyBudgetNanos = 200e9 })
+	if counts("budget", true) != 0 {
+		t.Fatal("a retired alert was created")
+	}
+	if _, err = s.DB.Exec(`INSERT INTO platform_ops_incidents(id,active_key,app_id,operation,rule_name,opened_at,last_seen_at,last_observed_at,evidence) VALUES('old-alert','budget:health:','health','','budget',?,?,?,JSON_OBJECT())`, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Initialize(ctx, policy(), now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = s.DB.Exec(`UPDATE ai_jobs SET status='succeeded' WHERE owner_key_id='automation-fixture'`); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Patrol(ctx, now.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if counts("budget", true) != 1 || counts("queue_backlog", true) != 1 {
+	if counts("budget", true) != 0 || counts("queue_backlog", true) != 1 {
 		t.Fatal("resolved before two healthy checks")
 	}
 	if err = s.Patrol(ctx, now.Add(4*time.Minute)); err != nil {

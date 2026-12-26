@@ -75,7 +75,7 @@ func TestLiveVoiceDebugBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	cipher, _ := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	store := prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: maximum, MaxConcurrent: 2, LeaseDuration: time.Minute}}
+	store := prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}}
 	sessions := adminauth.NewMemoryStateStore(time.Now)
 	repo := &aiAuthFixture{user: adminauth.User{ID: actor, Role: adminauth.RoleOperator, Status: adminauth.UserStatusActive, AppIDs: []string{"journal"}}}
 	router := gin.New()

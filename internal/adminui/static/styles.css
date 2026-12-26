@@ -250,13 +250,12 @@ small { line-height: 1.5; }
 
 /* Service operations */
 .ops-small { font-size: 13px; margin: 16px 0; }
-.ops-two, .ops-app-budgets { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
+.ops-two { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
 .ops-two > *, .ops-function > div { min-width: 0; }
-.ops-budget-head, .ops-setting, .ops-function { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.ops-budget-head h3 { margin-bottom: 10px; }
-.ops-budget-head span { text-align: right; }
+.ops-card-head, .ops-setting, .ops-function { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.ops-card-head h3 { margin-bottom: 10px; }
+.ops-card-head span { text-align: right; }
 #platform-view progress { width: 100%; height: 8px; margin-top: 16px; accent-color: var(--green); }
-.ops-app-budgets { border-top: 1px solid var(--line); padding-top: 22px; margin-top: 22px; }
 .ops-setting { margin-bottom: 20px; }
 .ops-setting p { margin-bottom: 0; }
 .ops-facts { margin: 24px 0; }
@@ -284,7 +283,7 @@ small { line-height: 1.5; }
 .ops-differences del { color: var(--muted); }
 .ops-differences span { overflow-wrap: anywhere; }
 @media(max-width:700px) {
- .ops-two, .ops-app-budgets { grid-template-columns: 1fr; }
+ .ops-two { grid-template-columns: 1fr; }
  .ops-setting { align-items: flex-start; flex-direction: column; }
  .ops-differences > div { flex-direction: column; gap: 8px; }
  #platform-view .section-head { align-items: flex-start; }
@@ -313,9 +312,12 @@ small { line-height: 1.5; }
 .insight-bill-values strong { font-size:40px; font-weight:550; letter-spacing:-.045em; }
 .insight-bill-values b { font-size:24px; font-weight:500; }
 .insight-note { font-size:12px; line-height:1.8; margin-bottom:0; }
-.insight-budget h3 { margin:10px 0 20px; }
-.insight-budget .secondary { margin-top:12px; }
-.insight-budget-app { padding:12px 0; }
+.insight-costs h3 { margin:10px 0 16px; }
+.insight-costs h4 { margin:18px 0 4px; }
+.insight-costs .ops-facts { margin:0; }
+.insight-costs .ops-facts div { padding:7px 0; }
+.insight-costs .insight-details { margin:16px 0 12px; }
+.insight-costs dd { overflow-wrap:anywhere; }
 .insight-details { margin-top:18px; font-size:13px; }
 .insight-details summary { cursor:pointer; padding:10px 0; color:var(--muted); }
 .insight-section-title { margin-top:36px; }

@@ -24,7 +24,6 @@ import (
 )
 
 func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
-	t.Setenv("AI_PROJECT_MONTHLY_BUDGET_CNY", "100")
 	db := testutil.MySQL(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -53,7 +52,7 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cipher, _ := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	evaluations := &prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Hour}}
+	evaluations := &prompteval.Store{DB: db, Cipher: cipher, Limits: costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Hour}}
 	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{Prompts: store, Evaluations: evaluations, EvaluationTextPrice: costcontrol.TokenPrice{InputNanosPerMillionTokens: 9600000000, OutputNanosPerMillionTokens: 48000000000}, EvaluationSpeechPrice: costcontrol.DurationPrice{NanosPerHour: 4500000000}, AI: &AIConfig{WritesEnabled: true, Inventory: evalInventory{}}, PreviewSigningKey: bytes.Repeat([]byte{1}, 32)}}
 	router := gin.New()
 	router.Use(limitAdminRequestBody())

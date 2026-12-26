@@ -64,6 +64,7 @@ func recordingWAV(ms int) []byte {
 }
 
 type recordingFixture struct {
+	costs                           *costcontrol.Controller
 	t                               *testing.T
 	h                               http.Handler
 	provider                        *recordingProvider
@@ -71,17 +72,18 @@ type recordingFixture struct {
 	now                             time.Time
 }
 
-func newRecordingFixture(t *testing.T, budgetLimit int64, rewriters ...voice.Rewriter) *recordingFixture {
+func newRecordingFixture(t *testing.T, rewriters ...voice.Rewriter) *recordingFixture {
 	t.Helper()
 	f := &recordingFixture{t: t, root: t.TempDir(), token: strings.Repeat("r", 43), installation: uuid.NewString(), mode: "forced", now: time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC), provider: &recordingProvider{}}
 	store, err := voice.NewRecordingJobStore(f.root, func() time.Time { return f.now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: budgetLimit, MaxConcurrent: 2, LeaseDuration: time.Minute}, func() time.Time { return f.now })
+	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, func() time.Time { return f.now })
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.costs = budget
 	var rewriter voice.Rewriter = voice.ArkRewriter{}
 	if len(rewriters) > 0 {
 		rewriter = rewriters[0]
@@ -129,7 +131,7 @@ type unreadableAudio struct{ reads int }
 func (r *unreadableAudio) Read([]byte) (int, error) { r.reads++; return 0, io.EOF }
 
 func TestRecordingRouteAuthorizesBeforeReadingAudio(t *testing.T) {
-	f := newRecordingFixture(t, 100)
+	f := newRecordingFixture(t)
 	before, err := os.ReadDir(f.root)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +166,7 @@ func TestRecordingRouteAuthorizesBeforeReadingAudio(t *testing.T) {
 }
 
 func TestRecordingRouteStreamsLargeUploadAndDeduplicatesWithOwnerIsolation(t *testing.T) {
-	f := newRecordingFixture(t, 201)
+	f := newRecordingFixture(t)
 	f.grant()
 	path := recordinghttp.Prefix + uuid.NewString()
 	audio := recordingWAV(200_000) // Exceeds ordinary gateway JSON limits.
@@ -206,7 +208,7 @@ func TestRecordingRouteStreamsLargeUploadAndDeduplicatesWithOwnerIsolation(t *te
 }
 
 func TestRecordingRouteRejectsMalformedAndExpiredResults(t *testing.T) {
-	f := newRecordingFixture(t, 100)
+	f := newRecordingFixture(t)
 	f.grant()
 	path := recordinghttp.Prefix + uuid.NewString()
 	if w := f.request("PUT", path, "audio/mpeg", strings.NewReader("bad")); w.Code != 415 {
@@ -237,20 +239,27 @@ func TestRecordingRouteRejectsMalformedAndExpiredResults(t *testing.T) {
 	}
 }
 
-func TestRecordingRouteBudgetRejectsProviderCall(t *testing.T) {
-	f := newRecordingFixture(t, 1)
+func TestRecordingRouteBusyRejectsProviderCall(t *testing.T) {
+	f := newRecordingFixture(t)
 	f.grant()
+	for range 2 {
+		busy, err := f.costs.Reserve(t.Context(), "journal", "rewrite", "ark", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer busy.Settle(t.Context(), 0, true)
+	}
 	path := recordinghttp.Prefix + uuid.NewString()
 	jobFrom(t, f.request("PUT", path, "audio/wav", bytes.NewReader(recordingWAV(2000))), 202)
-	if w := f.request("POST", path+"/process", "", nil); w.Code != 429 || !strings.Contains(w.Body.String(), "recording_budget_exceeded") {
+	if w := f.request("POST", path+"/process", "", nil); w.Code != 429 || !strings.Contains(w.Body.String(), "recording_busy") {
 		t.Fatal(w.Code, w.Body)
 	}
 	if f.provider.submissions != 0 {
-		t.Fatal("provider called without budget")
+		t.Fatal("provider called without a free slot")
 	}
 	files, _ := filepath.Glob(filepath.Join(f.root, "*.wav"))
 	if len(files) != 1 {
-		t.Fatal("budget rejection discarded retry input")
+		t.Fatal("concurrency rejection discarded retry input")
 	}
 }
 
@@ -274,7 +283,7 @@ func (p *previewRewriter) Rewrite(_ context.Context, s voice.Snapshot, revision 
 }
 func TestRecordingPreviewUsesOwnedSourceAndReusesSameRequest(t *testing.T) {
 	model := &previewRewriter{}
-	f := newRecordingFixture(t, 100, model)
+	f := newRecordingFixture(t, model)
 	f.grant()
 	id := uuid.NewString()
 	path := recordinghttp.Prefix + id
@@ -329,7 +338,7 @@ func TestRecordingPreviewUsesOwnedSourceAndReusesSameRequest(t *testing.T) {
 }
 
 func TestRecordingHTTPMissingSubmissionRetryKeepsIdentityAndAuthorization(t *testing.T) {
-	f := newRecordingFixture(t, 2)
+	f := newRecordingFixture(t)
 	f.grant()
 	id := uuid.NewString()
 	path := recordinghttp.Prefix + id

@@ -37,7 +37,7 @@ func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 
 func checkRecordingDraftAfterReopen(t *testing.T, busy error) {
 	t.Helper()
-	e, _ := recordingExecutorFixture(t, 50)
+	e, _ := recordingExecutorFixture(t)
 	cipher, err := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{11}, 32)))
 	if err != nil {
 		t.Fatal(err)

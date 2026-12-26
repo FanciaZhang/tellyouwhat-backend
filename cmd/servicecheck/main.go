@@ -270,8 +270,8 @@ func safeProviderError(err error) error {
 	if _, scanErr := fmt.Sscanf(err.Error(), "provider status %d", &status); scanErr == nil {
 		return fmt.Errorf("provider returned HTTP %d", status)
 	}
-	if errors.Is(err, costcontrol.ErrBudgetExceeded) || errors.Is(err, costcontrol.ErrConcurrencyExceeded) || errors.Is(err, costcontrol.ErrConfigurationConflict) {
-		return errors.New("project AI cost control rejected the provider call")
+	if errors.Is(err, costcontrol.ErrConcurrencyExceeded) {
+		return errors.New("project AI concurrency limit reached")
 	}
 	return errors.New("provider transport or structured response validation failed")
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Explicit real-provider checks use synthetic sources and the configured policy.
@@ -50,7 +51,7 @@ func TestLivePolishFidelity(t *testing.T) {
 		}
 	}
 	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 10_000_000_000, OutputNanosPerMillionTokens: 100_000_000_000}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 2 * costcontrol.NanosPerCNY, MaxConcurrent: 1, LeaseDuration: 2 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(2*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: 2 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

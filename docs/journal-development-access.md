@@ -33,16 +33,12 @@ so a locked phone does not lose its provisioning step. Provider keys remain on
 the server. Debug and Release both require HTTPS and the client rejects credential
 redirects.
 
-Voice uses the regular 120-minute monthly allowance. The old 10-minute/CNY 1
-session limits are removed. A separate CNY 200 calendar-month estimated spend
-ceiling is configured by the launcher; the command reads
-`JOURNAL_DEVELOPMENT_MONTHLY_BUDGET_CNY`. The normal budget accounting implementation
-is backed by an atomic, private operation history in `JOURNAL_DEVELOPMENT_STATE_DIR`.
-This persists reservations and settlements across restart/credential rotation,
-conservatively retains unsettled costs, and never stores prompts, audio or output.
+Voice uses the regular 120-minute monthly allowance. An atomic, private
+operation history in `JOURNAL_DEVELOPMENT_STATE_DIR` tracks costs across restarts
+and credential rotations. No monthly spending cap applies. Unsettled costs
+retain their estimated amounts. The history contains no prompts, audio or output.
 Provider billing remains authoritative. Temporary voice sessions, receipts and
-ordinary quota counters remain in memory; these development counters rebuild on
-restart, whereas the spending ceiling cannot be reset by restarting.
+ordinary quota counters remain in memory and reset on restart.
 
 The container runs non-root, read-only except its own state mount, drops all
 capabilities, and has CPU/memory/pid limits. `unless-stopped` restores it after
@@ -54,7 +50,7 @@ Focused tests: `go test -race ./cmd/journaldevserver ./internal/journal/developm
 ./internal/entitlement ./internal/costcontrol`. Tests cover invalid credentials,
 forbidden routes, missing consent, one-time tickets, forced access beyond 24
 hours, expired monthly access, clamped month boundaries, service restart,
-persistent/reserved costs and calendar-month budget renewal. Live acceptance uses
+cost reconciliation and recovery of pending calls across months. Live acceptance uses
 only synthetic audio unless the user explicitly tests their own recording.
 
 ## 服务协议与重启恢复

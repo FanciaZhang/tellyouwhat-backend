@@ -259,7 +259,7 @@ func runReadAloudHTTPAccounting(t *testing.T, simulatorIdentity bool) {
 		t.Fatal(err)
 	}
 	provider := &speechHTTPProvider{started: make(chan string, 8)}
-	costs, err := costcontrol.New(mysqlstore.NewCostControlStore(db), costcontrol.Limits{MonthlyBudgetNanos: 10 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	costs, err := costcontrol.New(mysqlstore.NewCostControlStore(db), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

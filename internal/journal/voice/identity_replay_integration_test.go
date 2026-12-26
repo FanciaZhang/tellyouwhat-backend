@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Replay only explicitly supplied synthetic App evidence. No private recording
@@ -36,7 +37,7 @@ func TestConfiguredIdentityReplayFromSyntheticApp(t *testing.T) {
 	if json.Unmarshal(data, &request) != nil || request.Validate() != nil {
 		t.Fatal("invalid captured identity request")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 200 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(200*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,12 +19,11 @@ type FileCostStore struct {
 	mu     sync.Mutex
 	path   string
 	memory *costcontrol.MemoryStore
-	events []costEvent
+	events []json.RawMessage
 	failed error
 }
 type costEvent struct {
 	Reserve *costcontrol.Attempt `json:"reserve,omitempty"`
-	Budget  *monthlyBudgetChange `json:"budget,omitempty"`
 	Limits  costcontrol.Limits   `json:"limits,omitempty"`
 	ID      string               `json:"id,omitempty"`
 	Actual  int64                `json:"actual,omitempty"`
@@ -32,160 +31,86 @@ type costEvent struct {
 	Now     time.Time            `json:"now"`
 }
 
-type monthlyBudgetChange struct {
-	MonthStart         time.Time `json:"month_start"`
-	MonthlyBudgetNanos int64     `json:"monthly_budget_nanos"`
-}
-
-func NewFileCostStore(path string, configuredMonthlyBudgetNanos int64, now time.Time) (*FileCostStore, error) {
-	if configuredMonthlyBudgetNanos <= 0 || now.IsZero() {
-		return nil, costcontrol.ErrInvalidAttempt
-	}
+func NewFileCostStore(path string) (*FileCostStore, error) {
 	s := &FileCostStore{path: path, memory: costcontrol.NewMemoryStore()}
 	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	if errors.Is(err, os.ErrNotExist) {
-		if err = s.persist(); err != nil {
+		if err := s.persist(); err != nil {
 			return nil, err
 		}
 		return s, nil
 	}
-	if err == nil {
-		if err = json.Unmarshal(data, &s.events); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	// Keep the ledger append-only, including metadata from prior revisions.
+	if err := json.Unmarshal(data, &s.events); err != nil {
+		return nil, err
+	}
+	pending := make(map[string]bool)
+	for _, raw := range s.events {
+		var e struct {
+			costEvent
+			RetiredSetting json.RawMessage `json:"budget"`
+		}
+		if err := json.Unmarshal(raw, &e); err != nil {
 			return nil, err
 		}
-		budgets, err := budgetHistory(s.events)
-		if err != nil {
+		if len(e.RetiredSetting) != 0 && e.Reserve == nil && e.ID == "" {
+			continue
+		}
+		if err := s.apply(context.Background(), e.costEvent); err != nil {
 			return nil, err
 		}
-		changed := false
-		monthStart := calendarMonth(now)
-		month := monthKey(monthStart)
-		if existing, exists := budgets[month]; exists {
-			if configuredMonthlyBudgetNanos < existing {
-				return nil, costcontrol.ErrConfigurationConflict
-			}
-			if configuredMonthlyBudgetNanos > existing {
-				s.events = append(s.events, costEvent{
-					Budget: &monthlyBudgetChange{
-						MonthStart:         monthStart,
-						MonthlyBudgetNanos: configuredMonthlyBudgetNanos,
-					},
-					Now: now.UTC(),
-				})
-				budgets[month] = configuredMonthlyBudgetNanos
-				changed = true
-			}
+		if e.Reserve != nil {
+			pending[e.Reserve.ID] = true
+		} else {
+			delete(pending, e.ID)
 		}
-		pending := map[string]bool{}
-		for _, e := range s.events {
-			if err = s.applyReplay(context.Background(), e, budgets); err != nil {
+	}
+	// A restarted private service has no calls in flight. Mark open
+	// reservations unknown so their cost survives but the slots are free.
+	if len(pending) > 0 {
+		for id := range pending {
+			if err := s.appendEvent(context.Background(), costEvent{ID: id, Now: time.Now().UTC()}); err != nil {
 				return nil, err
 			}
-			if e.Reserve != nil {
-				pending[e.Reserve.ID] = true
-			} else if e.Budget == nil {
-				delete(pending, e.ID)
-			}
 		}
-		// This store belongs to the single private service process. After a
-		// restart none of its old calls can still run. Keep their reservations
-		// charged as unknown, but release the dead concurrency slots immediately.
-		if len(pending) > 0 {
-			for id := range pending {
-				e := costEvent{ID: id, Now: time.Now()}
-				if err = s.apply(context.Background(), e); err != nil {
-					return nil, err
-				}
-				s.events = append(s.events, e)
-			}
-			changed = true
-		}
-		if changed {
-			if err = s.persist(); err != nil {
-				return nil, err
-			}
+		if err := s.persist(); err != nil {
+			return nil, err
 		}
 	}
 	return s, nil
-}
-
-func budgetHistory(events []costEvent) (map[string]int64, error) {
-	budgets := map[string]int64{}
-	for _, e := range events {
-		if e.Reserve != nil {
-			month := monthKey(e.Reserve.MonthStart)
-			if month == "" || e.Limits.MonthlyBudgetNanos <= 0 {
-				return nil, costcontrol.ErrInvalidAttempt
-			}
-			if existing, exists := budgets[month]; exists && existing != e.Limits.MonthlyBudgetNanos {
-				return nil, costcontrol.ErrConfigurationConflict
-			}
-			budgets[month] = e.Limits.MonthlyBudgetNanos
-			continue
-		}
-		if e.Budget == nil {
-			continue
-		}
-		month := monthKey(e.Budget.MonthStart)
-		if month == "" || !e.Budget.MonthStart.Equal(calendarMonth(e.Budget.MonthStart)) || e.Budget.MonthlyBudgetNanos <= 0 {
-			return nil, costcontrol.ErrInvalidAttempt
-		}
-		if existing, exists := budgets[month]; exists && e.Budget.MonthlyBudgetNanos <= existing {
-			return nil, costcontrol.ErrConfigurationConflict
-		}
-		budgets[month] = e.Budget.MonthlyBudgetNanos
-	}
-	return budgets, nil
-}
-
-func calendarMonth(now time.Time) time.Time {
-	now = now.UTC()
-	return time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-}
-
-func monthKey(monthStart time.Time) string {
-	if monthStart.IsZero() {
-		return ""
-	}
-	return calendarMonth(monthStart).Format("2006-01-02")
-}
-
-func (s *FileCostStore) applyReplay(ctx context.Context, e costEvent, budgets map[string]int64) error {
-	if e.Reserve != nil {
-		limits := e.Limits
-		if budget, exists := budgets[monthKey(e.Reserve.MonthStart)]; exists {
-			limits.MonthlyBudgetNanos = budget
-		}
-		return s.memory.Reserve(ctx, *e.Reserve, limits)
-	}
-	if e.Budget != nil {
-		return nil
-	}
-	return s.memory.Settle(ctx, e.ID, e.Actual, e.Known, e.Now)
 }
 
 func (s *FileCostStore) apply(ctx context.Context, e costEvent) error {
 	if e.Reserve != nil {
 		return s.memory.Reserve(ctx, *e.Reserve, e.Limits)
 	}
-	if e.Budget != nil {
-		return nil
-	}
 	return s.memory.Settle(ctx, e.ID, e.Actual, e.Known, e.Now)
 }
+
+func (s *FileCostStore) appendEvent(ctx context.Context, e costEvent) error {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err = s.apply(ctx, e); err != nil {
+		return err
+	}
+	s.events = append(s.events, raw)
+	return nil
+}
+
 func (s *FileCostStore) write(ctx context.Context, e costEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failed != nil {
 		return s.failed
 	}
-	if err := s.apply(ctx, e); err != nil {
+	if err := s.appendEvent(ctx, e); err != nil {
 		return err
 	}
-	s.events = append(s.events, e)
 	// A failed persistence write closes the store to subsequent spending. On
 	// restart, unsettled reservations remain conservatively charged.
 	s.failed = s.persist()

@@ -91,11 +91,11 @@ func TestConfiguredSyntheticVoiceAppServer(t *testing.T) {
 	if err := prompts.Refresh(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := NewFileCostStore(filepath.Join(c.OutputDirectory, "cost-events.json"), c.BudgetCNY*costcontrol.NanosPerCNY, time.Now())
+	ledger, err := NewFileCostStore(filepath.Join(c.OutputDirectory, "cost-events.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := costcontrol.New(ledger, costcontrol.Limits{MonthlyBudgetNanos: c.BudgetCNY * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveLedger(ledger, ledger.memory, c.BudgetCNY*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/journal/illustration"
 	"github.com/tellyouwhat/backend/internal/journal/provider"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 type qualityLiveTransport func(*http.Request) (*http.Response, error)
@@ -70,7 +71,7 @@ func TestLiveJournalRequiredQualitySamples(t *testing.T) {
 	}
 	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 9_600_000_000, OutputNanosPerMillionTokens: 48_000_000_000}
 	engine := Engine{Provider: provider.Config{BaseURL: base, LiteModel: revision.Policy.Journal.Organize.Lite.Model, ProModel: revision.Policy.Journal.Organize.Pro.Model}, Price: price, Images: images, ImageCostNanos: ImageReservationNanos}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 30e9, MaxConcurrent: 2, LeaseDuration: 10 * time.Minute}, time.Now)
+	budget, err := costcontrol.New(testutil.LiveCalls(30e9), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 10 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

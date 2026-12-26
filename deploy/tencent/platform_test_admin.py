@@ -10,7 +10,8 @@ from ops_common import OperationError, read_environment
 import platform_test_journal as journal
 
 OVERLAY = 'compose.platform-admin-test.yaml'
-OVERLAY_SHA256 = '51bd6a314d43ee078e9c166fa11d31aa330d3d808cbfb9c5e896bd131e5e45fe'
+OVERLAY_SHA256 = 'eecacf9a3267dea2f9852abfca7096bd8e307ef1b7239e681debabbde3d9d9a2'
+LEGACY_UNIFIED_SHA256 = '51bd6a314d43ee078e9c166fa11d31aa330d3d808cbfb9c5e896bd131e5e45fe'
 PREVIOUS_OVERLAY_SHA256 = 'b56b568f325e3cb31d4b3a35da74e88d2715f9d7290ecfc3ada0575b1985b887'
 ROLLBACK_OVERLAY_SHA256 = 'd8b51b450846c7b28553ee05d98b0afcc8c607627e7b50b7d4dfab706683d51e'
 HOST = 'admin-test.tellyouwhat.cn'
@@ -23,15 +24,16 @@ FIXED = {'APP_ENV': 'development', 'ADMIN_PORT': '8082', 'ADMIN_APPS': 'health,j
          'HEALTH_APP_STORE_CONNECT_ENABLED': 'false',
          'JOURNAL_APP_STORE_CONNECT_ENABLED': 'false',
          'JOURNAL_TTS_WRITES_ENABLED': 'true', 'JOURNAL_TTS_API_KEY_FILE': KEY_FILE,
-         'JOURNAL_TTS_PROBE_DAILY_CHARACTERS': '10000', 'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
+         'JOURNAL_TTS_PROBE_DAILY_CHARACTERS': '10000'}
 
 
-# The exact previous recipe remains readable for matched rollback and backup.
-ROLLBACK_FIXED = {k: v for k, v in {**FIXED, 'ADMIN_APPS': 'journal',
+# Historical overlays can only be verified, backed up or rolled back with their own binary.
+LEGACY_UNIFIED = {**FIXED, 'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
+ROLLBACK_FIXED = {k: v for k, v in {**LEGACY_UNIFIED, 'ADMIN_APPS': 'journal',
     'ADMIN_RP_ID': journal.HOST, 'ADMIN_ORIGIN': 'https://' + journal.HOST,
     'ADMIN_WRITES_ENABLED': 'false'}.items() if k not in {
         'PLATFORM_OPERATIONS_WRITES_ENABLED', 'HEALTH_APP_STORE_CONNECT_ENABLED'}}
-OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
+OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, LEGACY_UNIFIED_SHA256: LEGACY_UNIFIED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
 
 
 def previous(folder):
@@ -44,7 +46,7 @@ def settings(folder):
         apps = read_environment(folder / 'runtime.env')['PLATFORM_APPS']
         if not re.fullmatch(r'health,journal,[a-z]+', apps) or ('ADMIN_APPS: ' + apps) not in [line.strip() for line in (folder / OVERLAY).read_text().splitlines()]:
             raise OperationError('previous admin selection does not match its reviewed application list')
-        return {**FIXED, 'ADMIN_APPS': apps, apps.split(',')[-1].upper() + '_APP_STORE_CONNECT_ENABLED': 'false'}
+        return {**LEGACY_UNIFIED, 'ADMIN_APPS': apps, apps.split(',')[-1].upper() + '_APP_STORE_CONNECT_ENABLED': 'false'}
     result = OVERLAY_SETTINGS.get(hashlib.sha256((folder / OVERLAY).read_bytes()).hexdigest())
     if result is None:
         raise OperationError('test admin overlay differs from its reviewed source')

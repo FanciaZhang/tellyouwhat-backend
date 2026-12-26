@@ -182,16 +182,7 @@ func (s Store) Patrol(ctx context.Context, now time.Time) error {
 			}
 		}
 	}
-	month := now.Format("2006-01") + "-01"
-	var total int64
 	for _, app := range []string{"health", "journal"} {
-		var used int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN status='settled' THEN actual_nanos ELSE reserved_nanos END),0) FROM ai_cost_attempts WHERE app_id=? AND month_start=?`, app, month).Scan(&used); err != nil {
-			return err
-		}
-		total += used
-		budget := r.Policy.Apps[app].MonthlyBudgetNanos
-		conditions = append(conditions, condition{app, "", "budget", true, budget > 0 && used >= (budget*int64(r.Policy.BudgetWarningPercent)+99)/100, now, map[string]any{"usedNanos": used, "budgetNanos": budget, "month": month}})
 		for _, op := range Operations(app) {
 			var count, oldest int64
 			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MAX(TIMESTAMPDIFF(SECOND,created_at,?)),0) FROM (SELECT app_id,operation,status,created_at,expires_at FROM ai_jobs UNION ALL SELECT 'journal','journal.illustration',state,created_at,expires_at FROM journal_illustration_jobs UNION ALL SELECT 'journal','journal.voice.rewrite',state,created_at,expires_at FROM journal_voice_organization_jobs UNION ALL SELECT 'journal','journal.audio_story',state,created_at,expires_at FROM journal_audio_stories) jobs WHERE app_id=? AND operation=? AND status='queued' AND expires_at>?`, now, app, op, now).Scan(&count, &oldest); err != nil {
@@ -205,7 +196,6 @@ func (s Store) Patrol(ctx context.Context, now time.Time) error {
 		}
 		conditions = append(conditions, condition{app, "", "unknown_cost", true, unknown > 0, now, map[string]any{"attempts": unknown, "thresholdMinutes": p.UnknownReservationMinutes}})
 	}
-	conditions = append(conditions, condition{"", "", "budget", true, total >= (r.Policy.MonthlyBudgetNanos*int64(r.Policy.BudgetWarningPercent)+99)/100, now, map[string]any{"usedNanos": total, "budgetNanos": r.Policy.MonthlyBudgetNanos, "month": month}})
 	var host HostHealth
 	hostKnown := len(hostRaw) > 0 && json.Unmarshal(hostRaw, &host) == nil && now.Sub(host.CheckedAt) >= 0 && now.Sub(host.CheckedAt) <= 3*time.Minute
 	conditions = append(conditions, condition{"", "", "host_patrol_stale", true, !hostKnown, now, map[string]any{"lastCheckedAt": host.CheckedAt}})

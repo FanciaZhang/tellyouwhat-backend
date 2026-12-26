@@ -41,13 +41,11 @@ func postOrganizationResponse(input journalcontracts.OrganizeRequest, response j
 // Only classify errors that the cost controller returns before dispatch.
 func journalReservationFailure(err error, requestID string) *apiFailure {
 	switch {
-	case errors.Is(err, costcontrol.ErrBudgetExceeded):
-		return newAPIFailure(http.StatusTooManyRequests, "project_budget_exceeded", "managed AI project budget exhausted", requestID)
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		return newAPIFailure(http.StatusTooManyRequests, "concurrency_limit_exceeded", "managed AI requests are already in progress", requestID)
 	case errors.Is(err, costcontrol.ErrProtectionActive), errors.Is(err, costcontrol.ErrPaused):
 		return newAPIFailure(http.StatusServiceUnavailable, "ai_paused", "managed AI service is paused", requestID)
-	case errors.Is(err, costcontrol.ErrConfigurationConflict), errors.Is(err, costcontrol.ErrInvalidAttempt):
+	case errors.Is(err, costcontrol.ErrInvalidAttempt):
 		return newAPIFailure(http.StatusServiceUnavailable, "ai_config_unavailable", "AI configuration unavailable", requestID)
 	default:
 		return nil

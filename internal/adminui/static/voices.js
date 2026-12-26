@@ -292,7 +292,7 @@ function voiceBatch(){
  const available=voices.edit.voices.filter(v=>['unreviewed','standard'].includes(v.billingClass)&&!voiceProof(v)&&!sessionStorage.getItem(voicePendingKey(v))).sort((a,b)=>a.rank-b.rank);
  const candidates=()=>available.filter(v=>v.enabled||include.checked);
  const checked=()=>available.filter(v=>!v.enabled&&v.billingClass==='standard'&&voiceProof(v));
- aiFrame('批量验证候选','逐个真实合成，沿用项目预算和每日字符额度。失败项保留原请求，不会自动重新购买验证，也不会自动启用或发布。',
+ aiFrame('批量验证候选','逐个真实合成，计入每日字符用量。失败项保留原请求，不会自动重新购买验证，也不会自动启用或发布。',
   '<form id="voice-batch-form" class="card prompt-form"><label class="prompt-check '+(available.every(v=>v.enabled)?'hidden':'')+'"><input type="checkbox" id="voice-batch-include">同时验证未启用的候选（'+available.filter(v=>!v.enabled).length+' 个）</label><p>本次可验证 <span id="voice-batch-count"></span> 个声音。尚待核对的历史请求请进入单个声音管理页检查。</p><label class="prompt-check"><input type="checkbox" id="voice-batch-price" required>我已核对这些候选属于标准公共音色，不包含复刻槽位或需单独授权的声音</label><div class="ai-actions"><button id="voice-batch-start" class="primary">确认计费并开始验证</button><button id="voice-batch-stop" type="button" class="hidden">停止后续验证</button></div><p id="voice-batch-status" role="status">尚未开始</p><ul id="voice-batch-errors"></ul></form><div class="ai-foot"><button id="voice-batch-enable">启用本轮验证通过的音色</button><button id="voice-batch-back">返回音色目录</button></div>',voiceList);
  const form=$('#voice-batch-form'),start=$('#voice-batch-start'),stop=$('#voice-batch-stop'),price=$('#voice-batch-price'),status=$('#voice-batch-status'),errors=$('#voice-batch-errors'),enable=$('#voice-batch-enable');
  const include=$('#voice-batch-include');
@@ -327,7 +327,7 @@ function voiceBatch(){
      voiceRememberProof(result.voice);voicePersist();sessionStorage.removeItem(key);success++;consecutive=0;
     }catch(error){
      consecutive++;const item=document.createElement('li');item.textContent=v.name+'：'+error.message+'（保留原请求待核对）';errors.append(item);
-     if(error.status===401||error.status===403||['voice_probe_quota_exceeded','voice_budget_protected','voice_service_busy',
+     if(error.status===401||error.status===403||['voice_probe_quota_exceeded','voice_service_protected','voice_service_busy',
       'voice_provider_access_denied','voice_provider_credits_exhausted'].includes(error.code))stopped=true;
     }
     processed++;status.textContent='已处理 '+processed+' / '+batch.length+'，成功 '+success+'，待核对 '+(processed-success)+'。';

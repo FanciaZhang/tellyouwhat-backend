@@ -14,7 +14,7 @@ import (
 )
 
 func TestRecordingDeletionFencesLateProviderAndPreservesOtherOwner(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 100)
+	e, job := recordingExecutorFixture(t)
 	other, err := e.Store.Upload(context.Background(), "other", uuid.NewString(), bytes.NewReader(jobWAV(1000)))
 	if err != nil {
 		t.Fatal(err)

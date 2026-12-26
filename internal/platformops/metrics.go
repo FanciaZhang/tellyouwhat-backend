@@ -60,7 +60,7 @@ func (s Store) RecordRejection(ctx context.Context, app, operation, reason strin
 		return ErrInvalid
 	}
 	switch reason {
-	case "paused", "quota", "budget", "concurrency", "automatic_protection":
+	case "paused", "quota", "concurrency", "automatic_protection":
 	default:
 		return ErrInvalid
 	}

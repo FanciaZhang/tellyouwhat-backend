@@ -19,7 +19,6 @@ import (
 )
 
 func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
-	t.Setenv("AI_PROJECT_MONTHLY_BUDGET_CNY", "100")
 	db := testutil.MySQL(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -92,7 +91,7 @@ func TestOperationsHTTPPublicationLifecycle(t *testing.T) {
 	if err = json.Unmarshal(call("GET", root+"/config", nil, true, false, "").Body.Bytes(), &configuration); err != nil || configuration.AutomationRules != platformops.DefaultAutomationPolicy() {
 		t.Fatal("effective automation defaults missing", err)
 	}
-	policy.MonthlyBudgetNanos *= 2
+	policy.MaxConcurrent++
 	rules := platformops.DefaultAutomationPolicy()
 	rules.Mode = "observe"
 	rules.CooldownSeconds = 300

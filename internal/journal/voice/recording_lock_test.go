@@ -53,7 +53,7 @@ func TestRecordingStoreMultipleInstancesClaimOneRevision(t *testing.T) {
 }
 
 func TestRecordingStoreCrossProcessExecutionAndCrashRecovery(t *testing.T) {
-	e, job := recordingExecutorFixture(t, 1)
+	e, job := recordingExecutorFixture(t)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestRecordingStoreProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 1, MaxConcurrent: 1, LeaseDuration: time.Minute}, nil)
+	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

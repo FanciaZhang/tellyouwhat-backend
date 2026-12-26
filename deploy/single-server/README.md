@@ -73,7 +73,7 @@ docker compose --env-file .env.production -f compose.production.yaml run --rm ma
 
 `.env.production`、`.p8`、备份文件和 registry credential 均不得进入源码仓库。
 
-`AI_PROJECT_MONTHLY_BUDGET_CNY` 是 Health 与 Journal 共用的 UTC 自然月供应商现金上限。每次 Ark、手记整理、语音整理和语音识别都会先按保守价格预留，再按供应商返回的已知用量结算；未知结果保留预留金额。`AI_PROJECT_MAX_CONCURRENT` 同样跨 App、gateway、worker 和服务验收进程生效。成本账本只保存 App、操作、计量类型、金额和时间，不保存用户标识、提示词、回复或媒体。生产配置缺少预算会阻止服务启动。
+Health 与 Journal 共享 `AI_PROJECT_MAX_CONCURRENT`，涵盖 gateway、worker 和服务验收进程。账本以 UTC 自然月汇总，每次调用按估价登记，供应商返回用量后结算，待核对的金额单列。月金额不影响请求准入。账本不保存用户标识、提示词、回复或媒体。
 
 同一个 UTC 月内更改预算时，先在停机维护窗口更新 `ai_cost_months.budget_nanos`，再用完全相同的新值部署所有进程。运行中的不同预算会被拒绝，避免旧副本重新放大上限。新月份会自动使用当前生产配置。
 

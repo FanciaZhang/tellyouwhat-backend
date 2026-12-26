@@ -48,7 +48,7 @@ func (p *spendingProvider) Synthesize(_ context.Context, _ Synthesis, emit func(
 }
 func metered(t *testing.T, store *spendStore, provider Synthesizer) *MeteredSynthesizer {
 	t.Helper()
-	c, err := costcontrol.New(store, costcontrol.Limits{MonthlyBudgetNanos: costcontrol.NanosPerCNY * 10, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	c, err := costcontrol.New(store, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestMeteredSpeechCountsUnicodeAndSettlesProviderUsage(t *testing.T) {
 	}
 }
 func TestMeteredSpeechDeniesSpendingBeforeCallingProvider(t *testing.T) {
-	for _, denied := range []error{costcontrol.ErrBudgetExceeded, costcontrol.ErrConcurrencyExceeded, costcontrol.ErrProtectionActive, costcontrol.ErrPaused} {
+	for _, denied := range []error{costcontrol.ErrConcurrencyExceeded, costcontrol.ErrProtectionActive, costcontrol.ErrPaused} {
 		store := &spendStore{reserveError: denied}
 		p := &spendingProvider{}
 		_, err := metered(t, store, p).Synthesize(context.Background(), validSynthesis(), func([]byte) error { return nil })

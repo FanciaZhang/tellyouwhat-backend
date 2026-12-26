@@ -2,6 +2,7 @@ package costcontrol
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 )
@@ -14,13 +15,27 @@ type memoryAttempt struct {
 
 type MemoryStore struct {
 	mu       sync.Mutex
-	budgets  map[string]int64
 	charged  map[string]int64
 	attempts map[string]*memoryAttempt
 }
 
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{budgets: map[string]int64{}, charged: map[string]int64{}, attempts: map[string]*memoryAttempt{}}
+	return &MemoryStore{charged: map[string]int64{}, attempts: map[string]*memoryAttempt{}}
+}
+
+// RecordedNanos includes actual costs and the reservations for both pending
+// and unknown outcomes across the lifetime of this ledger.
+func (store *MemoryStore) RecordedNanos() int64 {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	var n int64
+	for _, amount := range store.charged {
+		if amount > math.MaxInt64-n {
+			return math.MaxInt64
+		}
+		n += amount
+	}
+	return n
 }
 
 func (store *MemoryStore) Reserve(_ context.Context, attempt Attempt, limits Limits) error {
@@ -44,13 +59,9 @@ func (store *MemoryStore) Reserve(_ context.Context, attempt Attempt, limits Lim
 		return ErrConcurrencyExceeded
 	}
 	month := attempt.MonthStart.Format("2006-01-02")
-	if budget, exists := store.budgets[month]; exists && budget != limits.MonthlyBudgetNanos {
-		return ErrConfigurationConflict
-	}
-	store.budgets[month] = limits.MonthlyBudgetNanos
 	used := store.charged[month]
-	if attempt.ReservedNanos > limits.MonthlyBudgetNanos-used {
-		return ErrBudgetExceeded
+	if attempt.ReservedNanos > math.MaxInt64-used {
+		return ErrInvalidAttempt
 	}
 	if _, exists := store.attempts[attempt.ID]; exists {
 		return ErrInvalidAttempt
@@ -78,7 +89,7 @@ func (store *MemoryStore) Settle(_ context.Context, attemptID string, actualNano
 		return nil
 	}
 	month := attempt.MonthStart.Format("2006-01-02")
-	if actualNanos > int64(^uint64(0)>>1)-(store.charged[month]-attempt.ReservedNanos) {
+	if actualNanos > math.MaxInt64-(store.charged[month]-attempt.ReservedNanos) {
 		return ErrInvalidAttempt
 	}
 	store.charged[month] = store.charged[month] - attempt.ReservedNanos + actualNanos

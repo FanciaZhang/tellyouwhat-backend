@@ -31,7 +31,7 @@ func TestHealthStorageBucketCannotCrossEnvironments(t *testing.T) {
 			if tc.environment == "production" {
 				config.StorageMode, config.DatabaseDSN, config.RedisURL, config.PayloadEncryptionKey = "mysql", "application:fixture@tcp(localhost:3306)/tellyouwhat?parseTime=true", "redis://fixture", "fixture"
 				config.WorkerAsyncURL = "http://worker:8081/internal/jobs/process"
-				config.AICost = AICostConfig{Limits: costcontrol.Limits{MonthlyBudgetNanos: 10, MaxConcurrent: 1, LeaseDuration: time.Minute},
+				config.AICost = AICostConfig{Limits: costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: time.Minute},
 					HealthArk:     costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1},
 					JournalArk:    costcontrol.TokenPrice{InputNanosPerMillionTokens: 1, OutputNanosPerMillionTokens: 1},
 					JournalSpeech: costcontrol.DurationPrice{NanosPerHour: 1}}

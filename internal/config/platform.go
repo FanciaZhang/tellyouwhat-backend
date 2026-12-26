@@ -327,7 +327,7 @@ func (config PlatformConfig) Validate() error {
 		return errors.New("APP_ENV must be development or production")
 	}
 	if config.Environment == "production" && !config.AICost.Valid() {
-		return errors.New("AI_PROJECT_MONTHLY_BUDGET_CNY and valid provider cost settings are required in production")
+		return errors.New("valid provider pricing and concurrency settings are required in production")
 	}
 	if config.StorageMode != "memory" && config.StorageMode != "mysql" {
 		return errors.New("STORAGE_MODE must be memory or mysql")
@@ -597,10 +597,6 @@ func prefixedInt64Optional(prefix, key string) (int64, error) {
 }
 
 func loadAICostConfig() (AICostConfig, error) {
-	budget, err := parseOptionalCNYNanos("AI_PROJECT_MONTHLY_BUDGET_CNY", strings.TrimSpace(os.Getenv("AI_PROJECT_MONTHLY_BUDGET_CNY")))
-	if err != nil {
-		return AICostConfig{}, err
-	}
 	concurrent, err := positiveInt("AI_PROJECT_MAX_CONCURRENT", value("AI_PROJECT_MAX_CONCURRENT", "4"))
 	if err != nil {
 		return AICostConfig{}, err
@@ -628,7 +624,7 @@ func loadAICostConfig() (AICostConfig, error) {
 	}
 	return AICostConfig{
 		Limits: costcontrol.Limits{
-			MonthlyBudgetNanos: budget, MaxConcurrent: concurrent,
+			MaxConcurrent: concurrent,
 			LeaseDuration: time.Duration(leaseSeconds) * time.Second,
 		},
 		HealthArk: costcontrol.TokenPrice{

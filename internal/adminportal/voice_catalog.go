@@ -41,8 +41,8 @@ func voiceCatalogFailure(c *gin.Context, err error) {
 		writeFailure(c.Writer, 409, "voice_catalog_conflict", "配置已变化或验证请求已经开始，请刷新检查原结果；重新验证需要主动再次提交")
 	case errors.Is(err, readaloud.ErrQuotaExceeded):
 		writeFailure(c.Writer, 429, "voice_probe_quota_exceeded", "本日音色验证字符额度已用尽")
-	case errors.Is(err, costcontrol.ErrBudgetExceeded), errors.Is(err, costcontrol.ErrProtectionActive):
-		writeFailure(c.Writer, 503, "voice_budget_protected", "项目费用保护已生效，未提交新的合成")
+	case errors.Is(err, costcontrol.ErrProtectionActive):
+		writeFailure(c.Writer, 503, "voice_service_protected", "服务暂时受保护，未提交新的合成")
 	case errors.Is(err, costcontrol.ErrConcurrencyExceeded):
 		writeFailure(c.Writer, 429, "voice_service_busy", "服务正在处理其他请求，请稍后主动重试")
 	case upstream != nil && upstream.Code == "insufficient_credits":

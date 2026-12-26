@@ -49,7 +49,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         (self.runtime.state / 'blue-green.json').write_text('{"phase":"STABLE","current":{"path":"production"}}')
         for name in ('operations', 'deployment'):
             (self.runtime.state / (name + '.lock')).touch(mode=0o600)
-        self.app = {'AI_PROJECT_MONTHLY_BUDGET_CNY': '10'}
+        self.app = {}
         self.app['PAYLOAD_ENCRYPTION_KEY'] = base64.b64encode(b'p' * 32).decode()
         self.compose = {'PLATFORM_TEST_ENV_FILE': str(self.folder / 'runtime.env'), 'PLATFORM_TEST_IMAGE_TAG': self.source,
                         'PLATFORM_TEST_API_PORT': '18790', 'PLATFORM_TEST_NETWORK_CIDR': '172.29.93.0/24',
@@ -264,7 +264,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         self.assertEqual(dev.selection(self.runtime, self.source)[2], ['0001_example.sql'])
         for target, key, value in [(self.app, 'HEALTH_APPLE_BUNDLE_ID', 'cn.tellyouwhat.healthapp'),
                                    (self.app, 'HEALTH_APP_ATTEST_ENV', 'development'),
-                                   (self.app, 'AI_PROJECT_MONTHLY_BUDGET_CNY', '400'),
+                                   (self.app, 'ARK_MANAGEMENT_API_KEY', 'unexpected'),
                                    (self.app, 'TOS_BUCKET', 'production'),
                                    (self.app, 'DATABASE_DSN', 'production'),
                                    (self.compose, 'PLATFORM_TEST_NETWORK_CIDR', '172.29.92.0/24')]:
@@ -555,6 +555,24 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         with patch.object(schema, 'hashes', side_effect=[{current:'a', retired:'b'}, {current:'a'}]):
             with self.assertRaisesRegex(OperationError, 'cannot be removed'):
                 schema.plan(self.folder, self.folder)
+
+    def test_previous_unified_admin_is_readable_only_for_recovery(self):
+        self.enable_journal()
+        self.enable_read_aloud()
+        self.enable_admin()
+        overlay = self.folder / dev.admin.OVERLAY
+        current = overlay.read_bytes()
+        self.assertEqual(dev.admin.settings(self.folder), dev.admin.FIXED)
+        self.assertNotIn('AI_PROJECT_MONTHLY_BUDGET_CNY', dev.admin.FIXED)
+        marker = b'      JOURNAL_TTS_PROBE_DAILY_CHARACTERS: "10000"\n'
+        self.assertIn(marker, current)
+        prior = current.replace(marker, marker + b'      AI_PROJECT_MONTHLY_BUDGET_CNY: "10"\n')
+        overlay.write_bytes(prior)
+        self.assertEqual(dev.admin.settings(self.folder), dev.admin.LEGACY_UNIFIED)
+        self.assertNotEqual(dev.admin.settings(self.folder), dev.admin.FIXED)
+        overlay.write_bytes(prior.replace(b'BUDGET_CNY: "10"', b'BUDGET_CNY: "99"'))
+        with self.assertRaises(OperationError):
+            dev.admin.settings(self.folder)
 
     def test_previous_admin_scope_can_only_shrink_to_the_pinned_current_recipe(self):
         self.enable_journal()

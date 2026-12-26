@@ -1,4 +1,4 @@
-// Package costcontrol enforces one provider-spend ceiling across all apps and
+// Package costcontrol meters provider usage and limits concurrency across apps and
 // processes without storing prompts, responses, media, or user identifiers.
 package costcontrol
 
@@ -14,22 +14,19 @@ import (
 const NanosPerCNY int64 = 1_000_000_000
 
 var (
-	ErrProtectionActive      = errors.New("automatic service protection is active")
-	ErrPaused                = errors.New("service is paused")
-	ErrBudgetExceeded        = errors.New("project AI monthly budget exceeded")
-	ErrConcurrencyExceeded   = errors.New("project AI concurrency exceeded")
-	ErrConfigurationConflict = errors.New("project AI budget configuration conflicts with the active month")
-	ErrInvalidAttempt        = errors.New("invalid AI cost attempt")
+	ErrProtectionActive    = errors.New("automatic service protection is active")
+	ErrPaused              = errors.New("service is paused")
+	ErrConcurrencyExceeded = errors.New("project AI concurrency exceeded")
+	ErrInvalidAttempt      = errors.New("invalid AI cost attempt")
 )
 
 type Limits struct {
-	MonthlyBudgetNanos int64
-	MaxConcurrent      int
-	LeaseDuration      time.Duration
+	MaxConcurrent int
+	LeaseDuration time.Duration
 }
 
 func (limits Limits) Valid() bool {
-	return limits.MonthlyBudgetNanos > 0 && limits.MaxConcurrent > 0 &&
+	return limits.MaxConcurrent > 0 &&
 		limits.LeaseDuration >= time.Minute && limits.LeaseDuration <= time.Hour
 }
 
@@ -103,9 +100,7 @@ func (controller *Controller) Reserve(ctx context.Context, appID, operation, met
 	if err := controller.store.Reserve(ctx, attempt, controller.limits); err != nil {
 		if recorder, ok := controller.store.(RejectionRecorder); ok {
 			reason := ""
-			if errors.Is(err, ErrBudgetExceeded) {
-				reason = "budget"
-			} else if errors.Is(err, ErrPaused) {
+			if errors.Is(err, ErrPaused) {
 				reason = "paused"
 			} else if errors.Is(err, ErrConcurrencyExceeded) {
 				reason = "concurrency"

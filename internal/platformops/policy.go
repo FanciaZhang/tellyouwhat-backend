@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/contracts"
-	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/quota"
 )
 
@@ -20,7 +19,6 @@ var (
 )
 
 type AppPolicy struct {
-	MonthlyBudgetNanos int64    `json:"monthlyBudgetNanos"`
 	DailyTokens        int      `json:"dailyTokens"`
 	MonthlyTokens      int      `json:"monthlyTokens"`
 	FreeDailyTokens    int      `json:"freeDailyTokens"`
@@ -33,9 +31,7 @@ type AppPolicy struct {
 
 type Policy struct {
 	Automation              *AutomationPolicy    `json:"automation,omitempty"`
-	MonthlyBudgetNanos      int64                `json:"monthlyBudgetNanos"`
 	MaxConcurrent           int                  `json:"maxConcurrent"`
-	BudgetWarningPercent    int                  `json:"budgetWarningPercent"`
 	ErrorWarningPercent     int                  `json:"errorWarningPercent"`
 	SlowWarningMilliseconds int                  `json:"slowWarningMilliseconds"`
 	MinimumSamples          int                  `json:"minimumSamples"`
@@ -88,15 +84,14 @@ func (p Policy) Validate() error {
 	if err := p.AutomationRules().Validate(); err != nil {
 		return err
 	}
-	const maxBudget = 1_000_000 * costcontrol.NanosPerCNY
-	if p.MonthlyBudgetNanos <= 0 || p.MonthlyBudgetNanos > maxBudget || p.MaxConcurrent < 1 || p.MaxConcurrent > 100 ||
-		p.BudgetWarningPercent < 1 || p.BudgetWarningPercent > 100 || p.ErrorWarningPercent < 1 || p.ErrorWarningPercent > 100 ||
+	if p.MaxConcurrent < 1 || p.MaxConcurrent > 100 ||
+		p.ErrorWarningPercent < 1 || p.ErrorWarningPercent > 100 ||
 		p.SlowWarningMilliseconds < 100 || p.SlowWarningMilliseconds > 840_000 || p.MinimumSamples < 10 || p.MinimumSamples > 10000 || len(p.Apps) != 2 {
 		return ErrInvalid
 	}
 	for _, app := range []string{"health", "journal"} {
 		a, ok := p.Apps[app]
-		if !ok || a.MonthlyBudgetNanos < 0 || a.MonthlyBudgetNanos > maxBudget || a.DailyTokens < 1 || a.MonthlyTokens < a.DailyTokens || a.MonthlyTokens > 1_000_000_000_000 {
+		if !ok || a.DailyTokens < 1 || a.MonthlyTokens < a.DailyTokens || a.MonthlyTokens > 1_000_000_000_000 {
 			return ErrInvalid
 		}
 		if app == "health" {

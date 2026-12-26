@@ -858,9 +858,8 @@ components:
     OperationsAppPolicy:
       type: object
       additionalProperties: false
-      required: [monthlyBudgetNanos, dailyTokens, monthlyTokens, freeDailyTokens, freeMonthlyTokens, freeDailySessions, voicePeriodMinutes, paused, pausedOperations]
+      required: [dailyTokens, monthlyTokens, freeDailyTokens, freeMonthlyTokens, freeDailySessions, voicePeriodMinutes, paused, pausedOperations]
       properties:
-        monthlyBudgetNanos: { type: integer, format: int64, minimum: 0, maximum: 1000000000000000 }
         dailyTokens: { type: integer, minimum: 1, maximum: 1000000000000 }
         monthlyTokens: { type: integer, minimum: 1, maximum: 1000000000000 }
         freeDailyTokens: { type: integer, minimum: 0, maximum: 1000000000000 }
@@ -872,11 +871,9 @@ components:
     OperationsPolicy:
       type: object
       additionalProperties: false
-      required: [monthlyBudgetNanos, maxConcurrent, budgetWarningPercent, errorWarningPercent, slowWarningMilliseconds, minimumSamples, apps]
+      required: [maxConcurrent, errorWarningPercent, slowWarningMilliseconds, minimumSamples, apps]
       properties:
-        monthlyBudgetNanos: { type: integer, format: int64, minimum: 1, maximum: 1000000000000000 }
         maxConcurrent: { type: integer, minimum: 1, maximum: 100 }
-        budgetWarningPercent: { type: integer, minimum: 1, maximum: 100 }
         errorWarningPercent: { type: integer, minimum: 1, maximum: 100 }
         slowWarningMilliseconds: { type: integer, minimum: 100, maximum: 840000 }
         minimumSamples: { type: integer, minimum: 10, maximum: 10000 }

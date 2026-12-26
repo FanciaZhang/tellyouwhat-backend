@@ -64,6 +64,12 @@ func (s Store) Initialize(ctx context.Context, p Policy, now time.Time) error {
 		return err
 	}
 	if _, err = CurrentFrom(ctx, tx); err == nil {
+		// Retire open alerts from older policies once, preserving the incident history.
+		for _, app := range []string{"", "health", "journal"} {
+			if err := resolveIncident(ctx, tx, app, "", "budget", now.UTC()); err != nil {
+				return err
+			}
+		}
 		return tx.Commit()
 	} else if !errors.Is(err, ErrNotFound) {
 		return err
@@ -206,12 +212,6 @@ func (s Store) Publish(ctx context.Context, input Publication, m Mutation, now t
 			return r, err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE platform_ops_current SET revision_id=? WHERE singleton_id=1`, r.ID)
-		if err != nil {
-			return r, err
-		}
-		// Existing spend and pending reservations remain intact, including when
-		// the new ceiling is below the amount already charged.
-		_, err = tx.ExecContext(ctx, `UPDATE ai_cost_months SET budget_nanos=?,updated_at=? WHERE month_start=?`, r.Policy.MonthlyBudgetNanos, now.UTC(), now.UTC().Format("2006-01")+"-01")
 		if err != nil {
 			return r, err
 		}

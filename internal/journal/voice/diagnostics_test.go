@@ -21,10 +21,10 @@ func TestRewriteRecoverySeparatesInvalidResultsFromTransientFailures(t *testing.
 			t.Fatalf("%s must preserve the input and wait for explicit recovery", stage)
 		}
 	}
-	for _, code := range []string{"voice_rewrite_unavailable", "voice_rewrite_timeout", "voice_service_budget_exhausted"} {
+	for _, code := range []string{"voice_rewrite_unavailable", "voice_rewrite_timeout", "voice_service_protected"} {
 		_, err := failedRewrite(RewriteResult{}, code, "http_transport", context.DeadlineExceeded, time.Now())
 		if rewriteClientCode(err) != code {
-			t.Fatal("transient or budget failure was misclassified", code)
+			t.Fatal("transient or service protection failure was misclassified", code)
 		}
 	}
 }

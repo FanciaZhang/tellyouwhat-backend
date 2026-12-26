@@ -255,7 +255,7 @@ func TestMySQLPersistencePaths(t *testing.T) {
 func testProjectAICostControl(t *testing.T, ctx context.Context, database *sql.DB, now time.Time) {
 	t.Helper()
 	store := mysqlstore.NewCostControlStore(database)
-	limits := costcontrol.Limits{MonthlyBudgetNanos: 100, MaxConcurrent: 1, LeaseDuration: time.Minute}
+	limits := costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: time.Minute}
 	first := costcontrol.Attempt{
 		ID: "20000000-0000-4000-8000-000000000001", AppID: "health", Operation: "meal_photo_capture", Meter: "ark",
 		MonthStart:    time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC),
@@ -275,11 +275,10 @@ func testProjectAICostControl(t *testing.T, ctx context.Context, database *sql.D
 	if err := store.Settle(ctx, first.ID, 30, true, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	second.ReservedNanos = 71
-	if err := store.Reserve(ctx, second, limits); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("cross-App monthly budget was not enforced: %v", err)
+	if _, err := database.ExecContext(ctx, `UPDATE ai_cost_months SET budget_nanos=1`); err != nil {
+		t.Fatal(err)
 	}
-	second.ReservedNanos = 70
+	second.ReservedNanos = 71
 	if err := store.Reserve(ctx, second, limits); err != nil {
 		t.Fatal(err)
 	}
@@ -289,8 +288,11 @@ func testProjectAICostControl(t *testing.T, ctx context.Context, database *sql.D
 	third := second
 	third.ID = "20000000-0000-4000-8000-000000000003"
 	third.ReservedNanos = 1
-	if err := store.Reserve(ctx, third, limits); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("unknown cost reservation was refunded: %v", err)
+	if err := store.Reserve(ctx, third, limits); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Settle(ctx, third.ID, 5, true, now.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
 	}
 	var attempts, charged int
 	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_cost_attempts`).Scan(&attempts); err != nil {
@@ -299,14 +301,12 @@ func testProjectAICostControl(t *testing.T, ctx context.Context, database *sql.D
 	if err := database.QueryRowContext(ctx, `SELECT charged_nanos FROM ai_cost_months WHERE month_start = ?`, first.MonthStart.Format("2006-01-02")).Scan(&charged); err != nil {
 		t.Fatal(err)
 	}
-	if attempts != 2 || charged != 100 {
+	if attempts != 3 || charged != 106 {
 		t.Fatalf("attempts=%d charged=%d", attempts, charged)
 	}
-	conflicting := limits
-	conflicting.MonthlyBudgetNanos = 101
-	third.ReservedNanos = 1
-	if err := store.Reserve(ctx, third, conflicting); !errors.Is(err, costcontrol.ErrConfigurationConflict) {
-		t.Fatalf("conflicting replica budget was accepted: %v", err)
+	var prior int
+	if err := database.QueryRowContext(ctx, `SELECT budget_nanos FROM ai_cost_months WHERE month_start=?`, first.MonthStart).Scan(&prior); err != nil || prior != 1 {
+		t.Fatalf("historical amount changed: %d %v", prior, err)
 	}
 }
 

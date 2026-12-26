@@ -9,10 +9,10 @@ import (
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 )
 
-func TestReadAloudServicesAreExplicitAndBudgeted(t *testing.T) {
+func TestReadAloudServicesAreExplicitAndMetered(t *testing.T) {
 	t.Setenv("JOURNAL_TTS_API_KEY_FILE", "")
 	t.Setenv("JOURNAL_TTS_PROBE_DAILY_CHARACTERS", "")
-	limits := costcontrol.Limits{MonthlyBudgetNanos: costcontrol.NanosPerCNY * 10, MaxConcurrent: 2, LeaseDuration: time.Minute}
+	limits := costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}
 	d, p, err := readAloudServices(nil, limits)
 	if err != nil || d == nil || p != nil {
 		t.Fatal("public listing unavailable or paid provider enabled without credentials", err)
@@ -24,7 +24,7 @@ func TestReadAloudServicesAreExplicitAndBudgeted(t *testing.T) {
 	t.Setenv("JOURNAL_TTS_API_KEY_FILE", file)
 	d, p, err = readAloudServices(nil, limits)
 	if err != nil || d == nil || p == nil || p.Provider == nil || p.Quotas == nil || p.DailyCharacters != 33333 {
-		t.Fatal("missing budgeted probe wiring", err)
+		t.Fatal("missing metered probe wiring", err)
 	}
 	t.Setenv("JOURNAL_TTS_PROBE_DAILY_CHARACTERS", "-1")
 	if _, _, err := readAloudServices(nil, limits); err == nil {
@@ -32,6 +32,6 @@ func TestReadAloudServicesAreExplicitAndBudgeted(t *testing.T) {
 	}
 	t.Setenv("JOURNAL_TTS_PROBE_DAILY_CHARACTERS", "1000")
 	if _, _, err := readAloudServices(nil, costcontrol.Limits{}); err == nil {
-		t.Fatal("provider enabled without project budget")
+		t.Fatal("provider enabled without valid concurrency settings")
 	}
 }

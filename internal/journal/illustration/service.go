@@ -215,7 +215,7 @@ func (s *Service) process(ctx context.Context, owner, id string) error {
 }
 
 func FailureProblem(failure error) string {
-	if errors.Is(failure, costcontrol.ErrBudgetExceeded) || errors.Is(failure, costcontrol.ErrConcurrencyExceeded) {
+	if errors.Is(failure, costcontrol.ErrConcurrencyExceeded) {
 		return "quota"
 	}
 	var rejected Rejected

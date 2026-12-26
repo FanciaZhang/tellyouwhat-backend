@@ -63,7 +63,7 @@ func (u *metadataUsage) Record(_ context.Context, record usage.Record) error {
 
 func metadataAccountingServer(t *testing.T, costs *metadataCosts, model *metadataModel, ledger usage.Recorder) *Server {
 	t.Helper()
-	controller, err := costcontrol.New(costs, costcontrol.Limits{MonthlyBudgetNanos: 1_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	controller, err := costcontrol.New(costs, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +89,9 @@ func TestJournalMetadataReservationFailures(t *testing.T) {
 		err     error
 		problem string
 	}{
-		{"budget", costcontrol.ErrBudgetExceeded, "project_budget_exceeded"},
 		{"concurrency", costcontrol.ErrConcurrencyExceeded, "concurrency_limit_exceeded"},
 		{"protection", costcontrol.ErrProtectionActive, "ai_paused"},
 		{"paused", costcontrol.ErrPaused, "ai_paused"},
-		{"configuration", costcontrol.ErrConfigurationConflict, "ai_config_unavailable"},
 		{"invalid", costcontrol.ErrInvalidAttempt, "ai_config_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,7 +122,7 @@ func TestJournalMetadataReservationFailures(t *testing.T) {
 }
 
 func TestJournalMetadataRejectedRetryRetainsLiteUsage(t *testing.T) {
-	for _, denial := range []error{costcontrol.ErrBudgetExceeded, costcontrol.ErrConcurrencyExceeded, costcontrol.ErrProtectionActive} {
+	for _, denial := range []error{costcontrol.ErrConcurrencyExceeded, costcontrol.ErrProtectionActive} {
 		t.Run(denial.Error(), func(t *testing.T) {
 			costs := &metadataCosts{denyFrom: 2, denial: denial}
 			model, ledger := &metadataModel{}, &metadataUsage{}

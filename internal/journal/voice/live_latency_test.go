@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/testutil"
 	"golang.org/x/net/websocket"
 	"io"
 	"net/http"
@@ -147,10 +148,9 @@ func TestLiveStreamingDiaryLatency(t *testing.T) {
 	if model == "" {
 		model = os.Getenv("JOURNAL_ARK_PRO_MODEL_ID")
 	}
-	// Include the real cost/concurrency wrappers; a direct provider-only check
-	// cannot detect a local budget gate blocking otherwise healthy providers.
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{
-		MonthlyBudgetNanos: 100 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute,
+	// Include metering and concurrency checks in the latency measurement.
+	budget, err := costcontrol.New(testutil.LiveCalls(100*costcontrol.NanosPerCNY), costcontrol.Limits{
+		MaxConcurrent: 2, LeaseDuration: 15 * time.Minute,
 	}, time.Now)
 	if err != nil {
 		t.Fatal(err)

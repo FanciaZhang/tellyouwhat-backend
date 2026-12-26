@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // Explicit operator integration: synthetic text only, one attempt per cell and
@@ -35,8 +36,8 @@ func TestConfiguredVoiceOrganizationModelComparison(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &config) != nil || config.APIKey == "" || len(config.Candidates) == 0 || len(config.Candidates) > 6 {
 		t.Fatal("bounded private comparison configuration required")
 	}
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{
-		MonthlyBudgetNanos: 5 * costcontrol.NanosPerCNY, MaxConcurrent: 1, LeaseDuration: 2 * time.Minute,
+	budget, err := costcontrol.New(testutil.LiveCalls(5*costcontrol.NanosPerCNY), costcontrol.Limits{
+		MaxConcurrent: 1, LeaseDuration: 2 * time.Minute,
 	}, time.Now)
 	if err != nil {
 		t.Fatal("comparison budget unavailable")

@@ -62,7 +62,7 @@ func TestJudgeAnonymousMappingAndMalformedScores(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": "actual-judge", "usage": map[string]int{"input_tokens": usage, "output_tokens": 100}, "output": []any{map[string]any{"content": []any{map[string]any{"type": kind, "text": string(raw)}}}}})
 			}))
 			defer server.Close()
-			budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 100e9, MaxConcurrent: 2, LeaseDuration: time.Hour}, time.Now)
+			budget, _ := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Hour}, time.Now)
 			e := Engine{Provider: provider.Config{BaseURL: server.URL}}
 			result := e.judge(context.Background(), budget, p, p.Samples[0], outputs)
 			if (mode == "missing_score" || mode == "duplicate") && result.DiagnosticOutput == "" {

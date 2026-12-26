@@ -18,7 +18,7 @@ import (
 
 func policy() platformops.Policy {
 	free := 6 * contracts.MaxFreeRecognitionSessionReservationTokens
-	return platformops.Policy{MonthlyBudgetNanos: 100 * costcontrol.NanosPerCNY, MaxConcurrent: 50, BudgetWarningPercent: 80, ErrorWarningPercent: 20, SlowWarningMilliseconds: 60000, MinimumSamples: 20, Apps: map[string]platformops.AppPolicy{
+	return platformops.Policy{MaxConcurrent: 50, ErrorWarningPercent: 20, SlowWarningMilliseconds: 60000, MinimumSamples: 20, Apps: map[string]platformops.AppPolicy{
 		"health":  {DailyTokens: 100000, MonthlyTokens: 1000000, FreeDailyTokens: free, FreeMonthlyTokens: free * 31, FreeDailySessions: 3, PausedOperations: []string{}},
 		"journal": {DailyTokens: 100000, MonthlyTokens: 1000000, VoicePeriodMinutes: 120, PausedOperations: []string{}},
 	}}
@@ -202,7 +202,7 @@ func fixture(t *testing.T) (platformops.Store, string, *costcontrol.Controller) 
 	if err := s.Initialize(context.Background(), policy(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	c, err := costcontrol.New(mysqlstore.NewCostControlStore(db), costcontrol.Limits{MonthlyBudgetNanos: 100 * costcontrol.NanosPerCNY, MaxConcurrent: 50, LeaseDuration: time.Minute}, time.Now)
+	c, err := costcontrol.New(mysqlstore.NewCostControlStore(db), costcontrol.Limits{MaxConcurrent: 50, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func publish(t *testing.T, s platformops.Store, actor string, edit func(*platfor
 	}
 	return out
 }
-func TestLiveBudgetChangesPreserveSpendAndSettlement(t *testing.T) {
+func TestRetiredMonthlyAmountsNeverBlockCallsOrResetSpend(t *testing.T) {
 	s, actor, c := fixture(t)
 	ctx := context.Background()
 	unit := costcontrol.NanosPerCNY
@@ -241,24 +241,21 @@ func TestLiveBudgetChangesPreserveSpendAndSettlement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish(t, s, actor, func(p *platformops.Policy) {
-		p.MonthlyBudgetNanos = 40 * unit
-		a := p.Apps["health"]
-		a.MonthlyBudgetNanos = 15 * unit
-		p.Apps["health"] = a
-	})
-	if _, err = c.Reserve(ctx, "health", "meal_text_capture", "ark", 6*unit); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("app ceiling: %v", err)
+	// Administrators may still have revisions that predate the removal of cash ceilings.
+	_, err = s.DB.Exec(`UPDATE platform_ops_revisions SET document=JSON_SET(document,'$.policy.monthlyBudgetNanos',1,'$.policy.budgetWarningPercent',80,'$.policy.apps.health.monthlyBudgetNanos',1,'$.policy.apps.journal.monthlyBudgetNanos',1)`)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err = health.Finish(ctx, 4*unit, true, costcontrol.Outcome{Success: true, InputTokens: 100, OutputTokens: 10, Model: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = c.Reserve(ctx, "health", "meal_text_capture", "ark", 10*unit); err != nil {
-		t.Fatalf("settled headroom: %v", err)
+		t.Fatalf("legacy monthly amounts blocked an ordinary call: %v", err)
 	}
-	r := publish(t, s, actor, func(p *platformops.Policy) { p.MonthlyBudgetNanos = unit })
-	if _, err = c.Reserve(ctx, "journal", "journal.organize.pro", "ark", 1); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("lowered ceiling: %v", err)
+	r := publish(t, s, actor, func(p *platformops.Policy) { p.MaxConcurrent = 3 })
+	var retired int
+	if err := s.DB.QueryRow(`SELECT JSON_CONTAINS_PATH(document,'one','$.policy.monthlyBudgetNanos','$.policy.budgetWarningPercent','$.policy.apps.health.monthlyBudgetNanos','$.policy.apps.journal.monthlyBudgetNanos') FROM platform_ops_revisions WHERE id=?`, r.ID).Scan(&retired); err != nil || retired != 0 {
+		t.Fatalf("legacy settings republished: %d %v", retired, err)
 	}
 	if err = journal.Finish(ctx, 2*unit, true, costcontrol.Outcome{Success: false}); err != nil {
 		t.Fatal(err)
@@ -300,7 +297,7 @@ func TestPublicationConflictReplayAndConcurrentReservation(t *testing.T) {
 	drafts := []platformops.Revision{}
 	for i := 0; i < 2; i++ {
 		p := base.Policy
-		p.MonthlyBudgetNanos = 3 * costcontrol.NanosPerCNY
+		p.MaxConcurrent = 3
 		d, err := s.Draft(ctx, platformops.DraftInput{BaseVersion: base.ID, Policy: p}, mutation(actor), time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -357,12 +354,12 @@ func TestPublicationConflictReplayAndConcurrentReservation(t *testing.T) {
 		err := <-admissions
 		if err == nil {
 			accepted++
-		} else if !errors.Is(err, costcontrol.ErrBudgetExceeded) {
+		} else if !errors.Is(err, costcontrol.ErrConcurrencyExceeded) {
 			t.Fatal(err)
 		}
 	}
 	if accepted != 3 {
-		t.Fatalf("concurrent budget admitted %d requests", accepted)
+		t.Fatalf("concurrency policy admitted %d requests", accepted)
 	}
 	var audits int
 	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM admin_audit_events WHERE action='operations.publish'`).Scan(&audits); err != nil || audits != 1 {

@@ -31,7 +31,7 @@ class JournalRecoveryTests(unittest.TestCase):
         self.binary = self.app / 'bin' / ('journaldevserver-' + journal.digest(self.program)[:16])
         self.binary.write_bytes(self.program)
         self.image = 'ghcr.io/fanciazhang/tellyouwhat-ai-gateway@sha256:' + 'a' * 64
-        self.state = {'source': 'b' * 40, 'binary': str(self.binary), 'image': self.image, 'monthly_budget_cny': 200}
+        self.state = {'source': 'b' * 40, 'binary': str(self.binary), 'image': self.image}
         self.save(self.runtime.state / 'journal-development.json', self.state)
         self.owner = {'current': {'source': self.state['source'], 'source_run': 'test:binary-sha256:' + journal.digest(self.program),
                                  'images': ['sha256:pinned'], 'paths': [str(self.binary)]}}

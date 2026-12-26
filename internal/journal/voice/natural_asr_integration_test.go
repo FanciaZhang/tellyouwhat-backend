@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 // A separate provider probe proves that a continuous connection can expose
@@ -56,7 +57,7 @@ func testConfiguredNaturalASR(t *testing.T, minimumMilliseconds int) {
 		if config["JOURNAL_ARK_API_KEY"] == "" || config["JOURNAL_ARK_BASE_URL"] == "" || config["JOURNAL_VOICE_MODEL"] == "" {
 			t.Fatal("continuous integration also requires the actual configured AI")
 		}
-		budget, err = costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 200 * costcontrol.NanosPerCNY, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+		budget, err = costcontrol.New(testutil.LiveCalls(200*costcontrol.NanosPerCNY), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}

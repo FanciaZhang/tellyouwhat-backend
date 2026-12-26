@@ -18,7 +18,6 @@ import (
 )
 
 func TestPromptHTTPPublicationLifecycle(t *testing.T) {
-	t.Setenv("AI_PROJECT_MONTHLY_BUDGET_CNY", "100")
 	db := testutil.MySQL(t)
 	ctx := context.Background()
 	now := time.Now().UTC()

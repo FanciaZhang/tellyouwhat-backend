@@ -36,7 +36,7 @@ https://api.journal.tellyouwhat.cn/v1/app-store/notifications
 
 `.github/workflows/backend.yml` 是唯一生产发布入口。GitHub `production` Environment 需要：
 
-生产环境文件还必须明确设置跨 Health 与 Journal 的 `AI_PROJECT_MONTHLY_BUDGET_CNY`。缺少预算、价格参数无效，或同一 UTC 月存在不同副本预算时，服务会拒绝启动或拒绝新的供应商调用。预算到达上限只暂停新的云端 AI 调用；本地数据和非 AI 功能继续可用。
+Health 与 Journal 共用供应商计价和并发配置。服务启动时校验单价、并发数和租约时长。每次调用按预估费用登记，收到用量后结算，未知结果单列为待核对。项目和 App 不设月金额上限。旧配置里的月金额不会参与准入。
 
 Repository variable:
 
@@ -66,7 +66,7 @@ Journal 云端朗读由 `JOURNAL_TTS_ENABLED=true` 启用，并明确配置每�
 `JOURNAL_TTS_MONTHLY_CHARACTERS` 和每日试听的 `JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS`。
 production Environment 可用同名变量 `JOURNAL_TTS_MONTHLY_CHARACTERS` 覆盖受保护环境文件中的每周期额度；留空时沿用环境文件。配置变更在下次正式发布后生效，已用额度不重置。
 音色管理另需 `JOURNAL_TTS_WRITES_ENABLED=true`，真实验证受
-`JOURNAL_TTS_PROBE_DAILY_CHARACTERS` 和已有项目费用保护共同限制。
+`JOURNAL_TTS_PROBE_DAILY_CHARACTERS` 和共享并发限制。
 部署器将受保护 Secret 写为 `.journal-read-aloud/<版本>.txt`，所有者为 UID 65532、权限 0600，
 只读挂载给 gateway 和 admin；配置自动记录主机与容器路径，不把密钥值写进运行环境。
 版本文件保留给活动槽和失败恢复，不作为缓存删除；失败、取消和重试清理本次暂存副本。

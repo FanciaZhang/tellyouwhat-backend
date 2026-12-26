@@ -9,18 +9,19 @@ import (
 	"time"
 )
 
-func imageBudgetController(t *testing.T, store costcontrol.Store, limit int64) *costcontrol.Controller {
+func imageBudgetController(t *testing.T, store costcontrol.Store) *costcontrol.Controller {
 	t.Helper()
-	c, err := costcontrol.New(store, costcontrol.Limits{MonthlyBudgetNanos: limit, MaxConcurrent: 1, LeaseDuration: time.Minute}, func() time.Time { return time.Unix(1000, 0) })
+	c, err := costcontrol.New(store, costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: time.Minute}, func() time.Time { return time.Unix(1000, 0) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func TestImageBudgetPreservesCostForSuccessAndUnknown(t *testing.T) {
+func TestImageMeteringReleasesConcurrencyForSuccessAndUnknown(t *testing.T) {
 	for _, failure := range []error{nil, ErrOutcomeUnknown, Rejected{Status: 429}} {
-		c := imageBudgetController(t, costcontrol.NewMemoryStore(), 15)
+		store := costcontrol.NewMemoryStore()
+		c := imageBudgetController(t, store)
 		ctx, cancel := context.WithCancel(context.Background())
 		next := &workerGenerator{run: func(context.Context, Input) (Result, error) {
 			cancel()
@@ -31,9 +32,8 @@ func TestImageBudgetPreservesCostForSuccessAndUnknown(t *testing.T) {
 		if !errors.Is(err, failure) || len(result.Image) == 0 || next.calls.Load() != 1 {
 			t.Fatalf("result lost: %v", err)
 		}
-		// Same shared ceiling, including requests from Health; no isolated budget.
-		if _, err := c.Reserve(context.Background(), "health", "text", "ark", 6); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-			t.Fatalf("image charge forgiven or concurrency leaked: %v", err)
+		if got := store.RecordedNanos(); got != g.MaxCostNanos {
+			t.Fatalf("missing conservative image charge, got %d", got)
 		}
 		lease, err := c.Reserve(context.Background(), "health", "text", "ark", 5)
 		if err != nil {
@@ -45,15 +45,20 @@ func TestImageBudgetPreservesCostForSuccessAndUnknown(t *testing.T) {
 	}
 }
 
-func TestImageBudgetDenialDoesNotInvokeProvider(t *testing.T) {
+func TestImageConcurrencyDenialDoesNotInvokeProvider(t *testing.T) {
 	next := &workerGenerator{run: func(context.Context, Input) (Result, error) {
-		t.Fatal("unbudgeted provider invocation")
+		t.Fatal("provider called without a free slot")
 		return Result{}, nil
 	}}
-	g := &BudgetedGenerator{Next: next, Controller: imageBudgetController(t, costcontrol.NewMemoryStore(), 5), MaxCostNanos: 10}
-	_, err := g.Generate(context.Background(), Input{Prompt: "scene"})
+	g := &BudgetedGenerator{Next: next, Controller: imageBudgetController(t, costcontrol.NewMemoryStore()), MaxCostNanos: 10}
+	busy, err := g.Controller.Reserve(t.Context(), "health", "text", "ark", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Settle(t.Context(), 0, true)
+	_, err = g.Generate(context.Background(), Input{Prompt: "scene"})
 	var undispatched NotDispatched
-	if !errors.As(err, &undispatched) || !errors.Is(err, costcontrol.ErrBudgetExceeded) || next.calls.Load() != 0 {
+	if !errors.As(err, &undispatched) || !errors.Is(err, costcontrol.ErrConcurrencyExceeded) || next.calls.Load() != 0 {
 		t.Fatalf("unsafe denial: %v", err)
 	}
 }
@@ -76,7 +81,7 @@ func (s failingSettlementStore) Settle(context.Context, string, int64, bool, tim
 }
 func TestImageBudgetSettlementFailureKeepsSuccessfulImage(t *testing.T) {
 	base := costcontrol.NewMemoryStore()
-	c := imageBudgetController(t, failingSettlementStore{base}, 10)
+	c := imageBudgetController(t, failingSettlementStore{base})
 	reported := 0
 	g := &BudgetedGenerator{Next: &workerGenerator{run: func(context.Context, Input) (Result, error) { return Result{Image: []byte("image")}, nil }}, Controller: c, MaxCostNanos: 10, SettlementFailed: func() { reported++ }}
 	result, err := g.Generate(context.Background(), Input{})
@@ -100,7 +105,7 @@ func (s *imageOutcomeStore) RecordOutcome(_ context.Context, _ string, outcome c
 func TestImageBudgetRecordsObservedOutcomeWithoutInventingTokenUsage(t *testing.T) {
 	store := &imageOutcomeStore{Store: costcontrol.NewMemoryStore()}
 	next := &workerGenerator{run: func(context.Context, Input) (Result, error) { return Result{Image: []byte("image")}, nil }}
-	generator := &BudgetedGenerator{Next: next, Controller: imageBudgetController(t, store, 15), MaxCostNanos: 10}
+	generator := &BudgetedGenerator{Next: next, Controller: imageBudgetController(t, store), MaxCostNanos: 10}
 	if _, err := generator.Generate(context.Background(), Input{Prompt: "scene"}); err != nil {
 		t.Fatal(err)
 	}

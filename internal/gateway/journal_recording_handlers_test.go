@@ -97,7 +97,7 @@ func recordingGatewayFixture(t *testing.T) (*Server, *voice.RecordingExecutor, *
 		t.Fatal(err)
 	}
 	store.UseCipher(cipher)
-	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 1_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	budget, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

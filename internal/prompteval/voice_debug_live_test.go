@@ -77,7 +77,6 @@ func TestLiveVoiceDebug(t *testing.T) {
 		t.Fatal(err)
 	}
 	store, mutation := testStore(t)
-	store.Limits.MonthlyBudgetNanos = maximum
 	engine := Engine{Store: store, Provider: provider.Config{BaseURL: settings["JOURNAL_ARK_BASE_URL"], APIKey: settings["JOURNAL_ARK_API_KEY"]}, ASR: voice.ASRConfig{URL: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", APIKey: settings["JOURNAL_SPEECH_API_KEY"], AppKey: settings["JOURNAL_SPEECH_APP_KEY"], AccessKey: settings["JOURNAL_SPEECH_ACCESS_KEY"], ResourceID: "volc.seedasr.sauc.duration", StreamInsights: true}, Price: price, SpeechPrice: speechPrice}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -94,6 +93,7 @@ func TestLiveVoiceDebug(t *testing.T) {
 		}
 		t.Logf("accounted or conservatively reserved cost %.6f CNY", float64(accounted)/1e9)
 	}()
+	remaining := maximum
 	runSample := func(sample Sample) Output {
 		t.Helper()
 		if err := store.SaveSample(ctx, sample, mutation.Actor, time.Now()); err != nil {
@@ -103,10 +103,15 @@ func TestLiveVoiceDebug(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The actual ASR transcript may change the second preview.
+		if plan.ReservedNanos <= 0 || plan.ReservedNanos > remaining {
+			t.Fatal("live plan exceeds the amount authorized for this test")
+		}
+		remaining -= plan.ReservedNanos
 		mutation.Key = uuid.NewString()
 		run, err := store.Start(ctx, plan, mutation, time.Now())
 		if err != nil {
-			t.Fatal("budget admission failed before provider call", err)
+			t.Fatal("failed to start the approved evaluation", err)
 		}
 		claim, err := store.Claim(ctx, time.Now())
 		if err != nil {

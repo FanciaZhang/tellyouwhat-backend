@@ -113,11 +113,10 @@ def selection(runtime, source):
     if any(not re.fullmatch('[a-f0-9]{64}', p) for p in passwords) or len(set(passwords)) != 3:
         raise OperationError('independent platform test database and Redis credentials are required')
     app = read_environment(folder / 'runtime.env')
-    if (app.get('AI_PROJECT_MONTHLY_BUDGET_CNY') != '10'
-            or any(k.startswith('ARK_MANAGEMENT_') for k in app)
+    if (any(k.startswith('ARK_MANAGEMENT_') for k in app)
             or any(k in app for k in ('DATABASE_DSN', 'REDIS_URL', 'MYSQL_ROOT_PASSWORD'))
             or any(p in v for p in passwords for v in app.values())):
-        raise OperationError('platform test identity, cost limit or credential boundary is invalid')
+        raise OperationError('platform test identity or credential boundary is invalid')
     with tarfile.open(folder / 'source.tar') as archive:
         members = archive.getmembers()
         if (sum(m.size for m in members) > 128 * 1024**2 or any(

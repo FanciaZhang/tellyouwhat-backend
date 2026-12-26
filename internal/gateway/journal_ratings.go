@@ -163,7 +163,7 @@ func (s *Server) ratingAttempt(request context.Context, identity quota.Identity,
 		return nil, newAPIFailure(503, "quota_unavailable", "quota service unavailable", key), nil
 	}
 	rows, result, err := s.journalRatings.RatingItems(costcontrol.WithAccess(request, keyID, true), input)
-	if errors.Is(err, costcontrol.ErrProtectionActive) || errors.Is(err, costcontrol.ErrBudgetExceeded) {
+	if errors.Is(err, costcontrol.ErrProtectionActive) {
 		lease.Release(0)
 		return nil, newAPIFailure(503, "ai_paused", "service protection active", key), nil
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // Access substitutes only the explicitly provisioned test subscription source.
-// Consent, character accounting, provider calls and project budgets stay real.
+// Consent, character accounting, provider calls and cost tracking stay real.
 type Access struct {
 	Simulator *Service
 	Normal    *readaloud.Access

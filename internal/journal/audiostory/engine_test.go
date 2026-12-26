@@ -287,7 +287,7 @@ func reply(code int, b []byte) *http.Response {
 }
 func budget(t *testing.T) *costcontrol.Controller {
 	t.Helper()
-	control, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MonthlyBudgetNanos: 100 * costcontrol.NanosPerCNY, MaxConcurrent: 1, LeaseDuration: 15 * time.Minute}, time.Now)
+	control, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

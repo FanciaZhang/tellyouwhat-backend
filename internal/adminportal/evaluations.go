@@ -63,7 +63,7 @@ func evaluationFailure(c *gin.Context, err error) {
 	case errors.Is(err, prompteval.ErrConflict):
 		writeFailure(c.Writer, 409, "evaluation_conflict", "提交标识已用于其他内容，请重新预览")
 	default:
-		writeFailure(c.Writer, 503, "evaluation_unavailable", "评测暂时无法执行，请检查项目预算或稍后重试")
+		writeFailure(c.Writer, 503, "evaluation_unavailable", "评测暂时无法执行，请稍后重试")
 	}
 }
 func builtinSample(id string) (prompteval.Sample, bool) {

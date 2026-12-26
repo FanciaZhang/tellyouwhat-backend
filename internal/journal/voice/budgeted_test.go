@@ -34,7 +34,7 @@ func (store *voiceBudgetStore) Settle(_ context.Context, _ string, actual int64,
 func voiceCostController(t *testing.T, store costcontrol.Store) *costcontrol.Controller {
 	t.Helper()
 	controller, err := costcontrol.New(store, costcontrol.Limits{
-		MonthlyBudgetNanos: 1_000_000_000, MaxConcurrent: 2, LeaseDuration: time.Minute,
+		MaxConcurrent: 2, LeaseDuration: time.Minute,
 	}, func() time.Time { return time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC) })
 	if err != nil {
 		t.Fatal(err)
@@ -66,12 +66,12 @@ func TestBudgetedRewriteSettlesMeteredFailureAndBlocksBeforeProvider(t *testing.
 	if next.calls != 1 || store.attempt.Operation != "journal.voice.rewrite" || !store.known || store.actual != wantActual || store.actual <= store.attempt.ReservedNanos {
 		t.Fatalf("calls=%d attempt=%+v actual=%d known=%v", next.calls, store.attempt, store.actual, store.known)
 	}
-	store.deny = costcontrol.ErrBudgetExceeded
-	if _, err := rewriter.Rewrite(context.Background(), snapshot, 1); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("budget error = %v", err)
+	store.deny = costcontrol.ErrProtectionActive
+	if _, err := rewriter.Rewrite(context.Background(), snapshot, 1); !errors.Is(err, costcontrol.ErrProtectionActive) {
+		t.Fatalf("admission error = %v", err)
 	}
 	if next.calls != 1 {
-		t.Fatal("rewrite provider was called after budget rejection")
+		t.Fatal("rewrite provider was called after protection rejection")
 	}
 }
 
@@ -135,16 +135,17 @@ func TestBudgetedSpeechReservesSegmentAndSettlesSentDuration(t *testing.T) {
 		t.Fatal("speech connection close was not idempotent")
 	}
 
-	store.deny = costcontrol.ErrBudgetExceeded
-	if _, err := speech.Open(context.Background(), nil); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatalf("budget error = %v", err)
+	store.deny = costcontrol.ErrProtectionActive
+	if _, err := speech.Open(context.Background(), nil); !errors.Is(err, costcontrol.ErrProtectionActive) {
+		t.Fatalf("admission error = %v", err)
 	}
 	if next.opens != 1 {
-		t.Fatal("speech provider was opened after budget rejection")
+		t.Fatal("speech provider was opened after protection rejection")
 	}
 }
 
 type continuousSpeechCostStore struct {
+	denyNext bool
 	*costcontrol.MemoryStore
 	mu            sync.Mutex
 	operations    map[string]string
@@ -154,6 +155,9 @@ type continuousSpeechCostStore struct {
 }
 
 func (s *continuousSpeechCostStore) Reserve(ctx context.Context, attempt costcontrol.Attempt, limits costcontrol.Limits) error {
+	if s.denyNext {
+		return costcontrol.ErrProtectionActive
+	}
 	if err := s.MemoryStore.Reserve(ctx, attempt, limits); err != nil {
 		return err
 	}
@@ -182,10 +186,10 @@ func (s *continuousSpeechCostStore) Settle(ctx context.Context, id string, actua
 	return nil
 }
 
-func continuousSpeechBudget(t *testing.T, limit int64) (*costcontrol.Controller, *continuousSpeechCostStore) {
+func continuousSpeechBudget(t *testing.T) (*costcontrol.Controller, *continuousSpeechCostStore) {
 	t.Helper()
 	store := &continuousSpeechCostStore{MemoryStore: costcontrol.NewMemoryStore(), operations: map[string]string{}}
-	controller, err := costcontrol.New(store, costcontrol.Limits{MonthlyBudgetNanos: limit, MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
+	controller, err := costcontrol.New(store, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: 15 * time.Minute}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +197,7 @@ func continuousSpeechBudget(t *testing.T, limit int64) (*costcontrol.Controller,
 }
 
 func TestContinuousSpeechRollsBudgetWhileKeepingOneProviderAndConcurrentRewrite(t *testing.T) {
-	controller, store := continuousSpeechBudget(t, 1_000_000_000)
+	controller, store := continuousSpeechBudget(t)
 	ai, err := controller.Reserve(context.Background(), "journal", "rewrite", "ark", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -239,8 +243,8 @@ func TestContinuousSpeechRollsBudgetWhileKeepingOneProviderAndConcurrentRewrite(
 	probe.Settle(context.Background(), 1, true)
 }
 
-func TestContinuousSpeechBudgetRejectionStopsBeforeUncoveredAudio(t *testing.T) {
-	controller, store := continuousSpeechBudget(t, 20_000_000)
+func TestContinuousSpeechProtectionStopsBeforeUncoveredAudio(t *testing.T) {
+	controller, store := continuousSpeechBudget(t)
 	provider := &speechStub{conn: &speechConnectionStub{}}
 	c, err := NewBudgetedSpeech(provider, controller, "journal", costcontrol.DurationPrice{NanosPerHour: 3_600_000_000}).Open(context.Background(), nil)
 	if err != nil {
@@ -249,11 +253,12 @@ func TestContinuousSpeechBudgetRejectionStopsBeforeUncoveredAudio(t *testing.T) 
 	if err := c.Send(make([]byte, MaxSegmentBytes), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Send(make([]byte, 6400), false); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
+	store.denyNext = true
+	if err := c.Send(make([]byte, 6400), false); !errors.Is(err, costcontrol.ErrProtectionActive) {
 		t.Fatal("uncovered next window was accepted", err)
 	}
-	if err := c.Send(nil, true); !errors.Is(err, costcontrol.ErrBudgetExceeded) {
-		t.Fatal("failed budget connection resumed", err)
+	if err := c.Send(nil, true); !errors.Is(err, costcontrol.ErrProtectionActive) {
+		t.Fatal("protected connection resumed", err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
@@ -264,7 +269,7 @@ func TestContinuousSpeechBudgetRejectionStopsBeforeUncoveredAudio(t *testing.T) 
 }
 
 func TestContinuousSpeechSettlementFailureDoesNotOpenAnotherLease(t *testing.T) {
-	controller, store := continuousSpeechBudget(t, 1_000_000_000)
+	controller, store := continuousSpeechBudget(t)
 	provider := &speechStub{conn: &speechConnectionStub{}}
 	c, err := NewBudgetedSpeech(provider, controller, "journal", costcontrol.DurationPrice{NanosPerHour: 3_600_000_000}).Open(context.Background(), nil)
 	if err != nil {
@@ -286,7 +291,7 @@ func TestContinuousSpeechSettlementFailureDoesNotOpenAnotherLease(t *testing.T) 
 }
 
 func TestContinuousSpeechFinalAtBudgetBoundaryDoesNotReserveAnEmptyWindow(t *testing.T) {
-	controller, store := continuousSpeechBudget(t, 15_000_000)
+	controller, store := continuousSpeechBudget(t)
 	provider := &speechStub{conn: &speechConnectionStub{}}
 	c, err := NewBudgetedSpeech(provider, controller, "journal", costcontrol.DurationPrice{NanosPerHour: 3_600_000_000}).Open(context.Background(), nil)
 	if err != nil {

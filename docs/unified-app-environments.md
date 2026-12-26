@@ -74,7 +74,7 @@
 
 健康 `healthapp-development-backend`（97255372）已创建，只绑定测试媒体前缀 CRUD 与三个指定测试端点策略，无控制台登录或自行管理密钥。AK 与推理 Key 已存于本机和服务器的获准私有目录，SHA-256 读回一致。合成对象写入/读取/删除通过；测试桶其他前缀、正式桶读取及正式模型调用均返回 403，三个测试端点返回 200。测试 API 已接通，公网鉴权与环境隔离检查通过；手机实际认证仍未验收。
 
-官方价目表核对后，健康测试部署强制使用每百万输入 12 元、输出 30 元的保守成本上界，覆盖 mini 音频最高档与 Pro 2.1 输出，月预算仍为 10 元；生产成本配置不变。部署校验 19 项通过，拒绝缺失和旧低价配置。见 `evidence/health-development-cloud-resources-2026-10-16.json` 和 `evidence/health-development-iam-isolation-2026-10-16.json`。
+官方价目表核对后，健康测试部署强制使用每百万输入 12 元、输出 30 元的保守成本上界，覆盖 mini 音频最高档与 Pro 2.1 输出，原部署的月金额仅属历史记录，现行配置保留成本估算和并发控制。部署校验 19 项通过，拒绝缺失和旧低价配置。见 `evidence/health-development-cloud-resources-2026-10-16.json` 和 `evidence/health-development-iam-isolation-2026-10-16.json`。
 
 ## 健康测试 API 接通（2026-10-16）
 
