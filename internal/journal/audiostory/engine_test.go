@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -442,7 +441,7 @@ func TestMergeFrameTimesAndTruncation(t *testing.T) {
 	}
 }
 
-func TestRenderRestrictionRetriesAtMostThreeAttempts(t *testing.T) {
+func TestRenderStopsAtFirstRefusal(t *testing.T) {
 	confirmed := confirm(*func() *Script {
 		s, err := draft(Input{Phrases: sample}, simpleScript())
 		if err != nil {
@@ -452,72 +451,25 @@ func TestRenderRestrictionRetriesAtMostThreeAttempts(t *testing.T) {
 	}(), sample)
 	allow := func() error { return nil }
 
-	for _, recoverAt := range []int{2, 3} {
-		t.Run(fmt.Sprintf("recover-%d", recoverAt), func(t *testing.T) {
+	for _, code := range []string{"InputTextSensitiveContentDetected", "OutputAudioSensitiveContentDetected", "ContentFilter"} {
+		t.Run(code, func(t *testing.T) {
 			posts, checks := 0, 0
 			audio, err := NewSeedAudio("synthetic", 1000, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
-				if r.Method == "POST" {
-					posts++
-					if posts < recoverAt {
-						return reply(400, []byte(`{"error":{"code":"OutputAudioSensitiveContentDetected","message":"private"}}`)), nil
-					}
-					return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":21500}}`)), nil
+				if r.Method != "POST" {
+					t.Fatal("unexpected download after restriction")
 				}
-				if r.URL.Path == "/a" {
-					return reply(200, fakeMP3()), nil
-				}
-				return reply(200, []byte(sampleSRT)), nil
+				posts++
+				return reply(400, []byte(`{"error":{"code":"`+code+`","message":"private"}}`)), nil
 			}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			result, err := (Engine{Audio: audio}).Generate(t.Context(), confirmed, func() error { checks++; return nil })
-			if err != nil || posts != recoverAt || checks != recoverAt || result.DurationMS < 21000 || len(result.Cues) != 7 {
-				t.Fatalf("recover at %d: posts=%d checks=%d err=%v", recoverAt, posts, checks, err)
+			if !errors.Is(err, ErrRestricted) || len(result.Audio) != 0 || posts != 1 || checks != 1 || strings.Contains(err.Error(), "private") {
+				t.Fatalf("posts=%d checks=%d err=%v", posts, checks, err)
 			}
 		})
 	}
-
-	t.Run("exhausted-and-cancelled", func(t *testing.T) {
-		for _, tc := range []struct {
-			name      string
-			cancelOn  int
-			wantPosts int
-			wantCheck int
-			wantErr   error
-		}{
-			{"exhausted", 0, 3, 3, ErrRestricted},
-			{"cancelled", 2, 1, 2, context.Canceled},
-			{"revoked", 4, 1, 2, ErrUnavailable},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				posts, checks := 0, 0
-				audio, err := NewSeedAudio("synthetic", 1000, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
-					if r.Method != "POST" {
-						t.Fatal("unexpected download after restriction")
-					}
-					posts++
-					return reply(400, []byte(`{"error":{"code":"OutputAudioSensitiveContentDetected","message":"private"}}`)), nil
-				}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = (Engine{Audio: audio}).Generate(t.Context(), confirmed, func() error {
-					checks++
-					if tc.cancelOn != 0 && checks == tc.cancelOn {
-						return context.Canceled
-					}
-					if tc.cancelOn == 4 && checks == 2 {
-						return ErrUnavailable
-					}
-					return nil
-				})
-				if !errors.Is(err, tc.wantErr) || posts != tc.wantPosts || checks != tc.wantCheck || strings.Contains(err.Error(), "private") {
-					t.Fatalf("posts=%d checks=%d err=%v", posts, checks, err)
-				}
-			})
-		}
-	})
 
 	t.Run("non-restriction-is-not-retried", func(t *testing.T) {
 		for _, status := range []int{400, 429, 502} {

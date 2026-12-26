@@ -52,16 +52,16 @@ func TestIndependentWriterAndRender(t *testing.T) {
 	}
 }
 
-func TestCondensedPassageUsesOnlyApprovedWordsAndKeepsSourceRange(t *testing.T) {
+func TestLocalRewritePreservesOriginalContextAndNeighboringSound(t *testing.T) {
 	in := Input{
-		Phrases:    []string{"天黑了。", "我们聊了很多，", "有些私房话，", "只有彼此知道。", "这段时间真好。", "闹钟响了。"},
-		Paragraphs: []provider.AudioParagraph{{Through: 1}, {Through: 5}, {Through: 6}},
+		Phrases:    []string{"她说我像个小尾巴。", "我说，", "我也想和你待一块儿。", "闹钟响了。"},
+		Paragraphs: []provider.AudioParagraph{{Through: 1}, {Through: 3}, {Through: 4}},
 	}
-	const spoken = "那晚能和他独处，真好。"
+	const spoken = "我说，我也想和你待在一起。"
 	raw := provider.AudioScript{Voice: "刘飞", Delivery: "自然", Scenes: []provider.AudioScene{{Lines: []provider.AudioLine{
 		{Through: 1},
-		{Through: 5, Rewrite: spoken, Direction: "平常口吻", AlternateDirection: "备选语气"},
-		{Through: 6, Action: "闹钟响了", Anchor: "响了", Sound: "两声铃响"},
+		{Through: 3, Rewrite: spoken, Direction: "平常口吻", AlternateDirection: "备选语气"},
+		{Through: 4, Action: "闹钟响了", Anchor: "响了", Sound: "两声铃响"},
 	}}}}
 	s, err := draft(in, raw)
 	if err != nil {
@@ -76,11 +76,12 @@ func TestCondensedPassageUsesOnlyApprovedWordsAndKeepsSourceRange(t *testing.T) 
 		t.Fatal("lost lines", err)
 	}
 	middle := parts[0].lines[1]
-	if middle.start != 1 || middle.end != 5 || middle.words != spoken || middle.sound != "" {
-		t.Fatal("condensed line should cover all four source phrases without adding a cue")
+	if middle.start != 1 || middle.end != 3 || middle.words != spoken || middle.sound != "" {
+		t.Fatal("the edited line must retain its original two-phrase range")
 	}
 	prompt := parts[0].prompt
-	if strings.Contains(prompt, "私房话") || strings.Contains(prompt, "备选语气") ||
+	if !strings.Contains(prompt, in.Phrases[0]) || !strings.Contains(prompt, in.Phrases[3]) ||
+		strings.Contains(prompt, "待一块儿") || strings.Contains(prompt, "备选语气") ||
 		strings.Count(prompt, spoken) != 1 || !strings.Contains(prompt, "两声铃响") {
 		t.Fatal("performance must contain only the approved rewrite and the adjacent sound")
 	}
