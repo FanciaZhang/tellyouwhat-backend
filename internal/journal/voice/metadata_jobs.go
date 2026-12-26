@@ -14,12 +14,27 @@ import (
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 )
 
+// OrganizeRequest deliberately hides server-selected switches from public
+// JSON. Bind them to the job digest and keep them across queue round trips.
+type postOrganizationOptions struct {
+	GenerateTitle                  bool
+	IllustrationSuggestionsEnabled bool
+}
+
 func (s *OrganizationService) CreateMetadata(ctx context.Context, principal attestation.Principal, input journalcontracts.OrganizeRequest, ip string) (OrganizationJob, error) {
 	if s.Store == nil || s.Now == nil || s.ExecuteMetadata == nil || principal.AppID != "journal" || principal.KeyID == "" ||
-		principal.DeviceID == "" || net.ParseIP(ip) == nil || uuid.Validate(input.RequestID) != nil || input.Validate() != nil {
+		principal.DeviceID == "" || net.ParseIP(ip) == nil || uuid.Validate(input.RequestID) != nil || input.Validate() != nil ||
+		input.PostOrganization != (input.GenerateTitle || input.IllustrationSuggestionsEnabled) {
 		return OrganizationJob{}, ErrInvalid
 	}
-	data, err := json.Marshal(input)
+	var post *postOrganizationOptions
+	if input.PostOrganization {
+		post = &postOrganizationOptions{input.GenerateTitle, input.IllustrationSuggestionsEnabled}
+	}
+	data, err := json.Marshal(struct {
+		journalcontracts.OrganizeRequest
+		PostOptions *postOrganizationOptions `json:",omitempty"`
+	}{input, post})
 	if err != nil {
 		return OrganizationJob{}, err
 	}
@@ -27,7 +42,7 @@ func (s *OrganizationService) CreateMetadata(ctx context.Context, principal atte
 	now := s.Now()
 	job := OrganizationJob{Principal: principal, IP: ip, ID: input.RequestID, OwnerID: principal.KeyID,
 		Digest: hex.EncodeToString(digest[:]), State: "queued", Revision: 1, CreatedAt: now,
-		ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now, Metadata: true, PostMetadata: input.PostOrganization, MetadataInput: &input}
+		ExpiresAt: now.Add(24 * time.Hour), AvailableAt: now, Metadata: true, PostMetadata: input.PostOrganization, PostOptions: post, MetadataInput: &input}
 	if s.Prompts != nil {
 		revision, err := s.Prompts.CurrentJournalText()
 		if err != nil {
@@ -59,7 +74,19 @@ func (s *OrganizationService) processMetadata(ctx context.Context, job Organizat
 	if job.Policy != nil {
 		work = promptconfig.WithRevision(work, *job.Policy)
 	}
-	job.MetadataResult, job.State, job.Problem = s.ExecuteMetadata(work, job)
+	if job.PostMetadata && (job.PostOptions == nil || !job.PostOptions.GenerateTitle && !job.PostOptions.IllustrationSuggestionsEnabled) {
+		// Never send a title/scene request to the tags and books model.
+		job.State, job.Problem = "failed", "metadata_options_unavailable"
+	} else {
+		if job.PostMetadata {
+			input := *job.MetadataInput
+			input.PostOrganization = true
+			input.GenerateTitle = job.PostOptions.GenerateTitle
+			input.IllustrationSuggestionsEnabled = job.PostOptions.IllustrationSuggestionsEnabled
+			job.MetadataInput = &input
+		}
+		job.MetadataResult, job.State, job.Problem = s.ExecuteMetadata(work, job)
+	}
 
 	claimed := job.Revision
 	job.Revision++

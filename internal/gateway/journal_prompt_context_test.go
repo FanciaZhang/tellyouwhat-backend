@@ -18,18 +18,40 @@ import (
 	"github.com/tellyouwhat/backend/internal/usage"
 )
 
-type frozenJournalOrganizer struct{ revision string }
+type frozenJournalOrganizer struct {
+	revision string
+	input    journalcontracts.OrganizeRequest
+}
 
-func (o *frozenJournalOrganizer) Organize(ctx context.Context, _ journalcontracts.OrganizeRequest) (journalprovider.Result, error) {
+func (o *frozenJournalOrganizer) Organize(ctx context.Context, input journalcontracts.OrganizeRequest) (journalprovider.Result, error) {
 	r, _ := promptconfig.FromContext(ctx)
 	o.revision = r.ID
+	o.input = input
 	return journalprovider.Result{InputTokens: 10, OutputTokens: 5}, nil
 }
 
 const metadataTestID = "19be2f9e-bd92-4699-b561-e3816092114c"
 
 func testMetadataService() *voice.OrganizationService {
-	return &voice.OrganizationService{Store: &organizationStoreFixture{}, Now: time.Now}
+	return &voice.OrganizationService{Store: &metadataStoreFixture{}, Now: time.Now}
+}
+
+type metadataStoreFixture struct{ organizationStoreFixture }
+
+// Exercise the same JSON boundary as the encrypted queue, both before the
+// worker runs and when the gateway reads the finished job.
+func (f *metadataStoreFixture) Get(ctx context.Context, owner, id string) (voice.OrganizationJob, error) {
+	job, err := f.organizationStoreFixture.Get(ctx, owner, id)
+	if err != nil {
+		return job, err
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return job, err
+	}
+	var saved voice.OrganizationJob
+	err = json.Unmarshal(raw, &saved)
+	return saved, err
 }
 
 func testMetadataRequest(t *testing.T, server *Server, kind, body string, execute bool) *httptest.ResponseRecorder {
@@ -81,6 +103,17 @@ func TestJournalAnalysisPinsPublishedPromptAcrossSubmissionAndExecution(t *testi
 			response := testMetadataRequest(t, server, kind, string(raw), true)
 			if response.Code != http.StatusOK || organizer.revision != "catalog-1" || !strings.Contains(response.Body.String(), `"state":"succeeded"`) {
 				t.Fatalf("status=%d revision=%q body=%s", response.Code, organizer.revision, response.Body)
+			}
+			post := kind == "postOrganization"
+			if organizer.input.PostOrganization != post || organizer.input.GenerateTitle != post || organizer.input.IllustrationSuggestionsEnabled != post {
+				t.Fatal("worker lost the selected metadata operation or post-organization switches")
+			}
+			if post {
+				body["generateTitle"] = false
+				changed, _ := json.Marshal(body)
+				if replay := testMetadataRequest(t, server, kind, string(changed), false); replay.Code != http.StatusConflict {
+					t.Fatal("a changed operation reused a previous job")
+				}
 			}
 			foreign := authorizedRequest(http.MethodGet, "/v1/journal/metadata-jobs/"+metadataTestID, "")
 			foreign.Header.Set("X-Tellyouwhat-Key-ID", "another-owner")

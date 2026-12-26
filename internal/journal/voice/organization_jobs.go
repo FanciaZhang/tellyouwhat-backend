@@ -47,6 +47,7 @@ type OrganizationJob struct {
 	Policy                                        *promptconfig.Revision
 	Metadata                                      bool
 	PostMetadata                                  bool
+	PostOptions                                   *postOrganizationOptions `json:",omitempty"`
 	MetadataInput                                 *journalcontracts.OrganizeRequest
 	MetadataResult                                *journalcontracts.OrganizeResponse
 }
