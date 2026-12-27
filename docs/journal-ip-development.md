@@ -1,5 +1,7 @@
 # Journal IP development endpoint
 
+This page records an earlier development deployment. The shared host now uses [registered releases and active slots](../deploy/tencent/README.md#生产验收). Its root environment and old hotfix commands are unsuitable for deploying or verifying the current service.
+
 The temporary iPhone development endpoint is `https://106.55.105.177`. It uses
 publicly trusted TLS and the existing Journal gateway. `/readyz` is public;
 business APIs still require App Attest, consent and the applicable entitlement.

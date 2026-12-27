@@ -135,7 +135,7 @@ git push origin "$candidate:refs/heads/main"
 
 常规发布使用 `public`。手动选择 `internal` 仍会更新生产，只跳过生产公网验收。
 
-内部验收通过后，部署脚本把提交 SHA 和镜像仓库前缀保存到服务器 `.env.production`。后续 `adminctl` 和 `maintenance` 使用同一版本镜像。迁移失败不会覆盖活动配置；切换后的就绪检查失败会恢复先前的镜像、环境、Compose 和密钥文件，并再次检查恢复后的服务。
+蓝绿部署以 `.operations/blue-green.json` 的 `current.path` 确定活动版本。通过 `ops_common.Runtime` 读取该目录的 `.env.production` 和 Compose 配置，`adminctl` 和 `maintenance` 使用同一版本镜像。主机根目录的旧环境文件可能仍保留上一账号的凭据，不能用来判断当前部署或手动启动服务。迁移失败不会覆盖活动配置；切换后的就绪检查失败会恢复先前的镜像、环境、Compose 和密钥文件，并再次检查恢复后的服务。
 
 首次部署前，服务器安装 Docker Engine、Compose 插件、Python 3.10 以上、curl、jq、OpenSSL，并创建固定目录。腾讯云大陆实例可使用内网 Docker Hub 镜像加速和腾讯 Go module proxy：
 
@@ -197,7 +197,7 @@ docker compose --env-file /opt/tellyouwhat/backend/.env.production \
 
 主机保留三个 systemd 定时器。每分钟巡检，每约 15 秒检查发布状态，每日北京时间 03:25 维护业务数据和过期产物。每日任务允许两分钟随机延迟并支持补跑。清理结果单独记录在受限目录 `.operations`，不阻塞正常切流。
 
-定时任务以后端部署目录的非 root 所有者运行。systemd 在任务启动时通过 `LoadCredential` 提供只读配置副本，并将 `TELLYOUWHAT_ENV_FILE` 指向该副本；Python 运行参数和 Compose 的容器 `env_file` 使用同一份配置。仅运行此定时服务时，原 `.env.production` 可为 `root:root 0600`。需要支持服务凭据的 systemd；当前服务器为版本 255。机制见 [systemd 服务凭据](https://systemd.io/CREDENTIALS/)。
+定时任务以后端部署目录的非 root 所有者运行。蓝绿部署的定时服务设置 `TELLYOUWHAT_REQUIRE_ACTIVE_SLOT=1`，每次读取登记的活动槽位，Python 与 Compose 使用该槽位的同一份配置。缺失活动记录或指向根目录时任务报错。仅未启用蓝绿部署的独立环境通过 systemd `LoadCredential` 复制根目录配置给定时服务。
 
 直接 SSH 运维和发布由 `PRODUCTION_USER` 执行，需要该用户读取生产配置，并能够写入镜像版本、运行文件及 `.operations`。此模式下 `.env.production` 应归部署用户所有，保持 `0600`；部署记录、`.releases` 及发布恢复快照也须由同一用户访问。环境文件和密钥不应放宽为其他用户可读。修复历史 root 部署的归属偏差时，仅调整已核实的运行配置、记录和对应快照，保留内容、现有文件权限及容器密钥组，不对整个部署目录递归修改。
 
@@ -232,7 +232,7 @@ gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main
 
 - `PREVIOUS_SOURCE` 指向当前已注册测试版本，`TARGET_SOURCE` 指向本次 CI 候选。所选提交必须与生产原版本及候选一致。
 - 提供测试 TOS 桶名与读写凭据、健康推理密钥与八个路由、手记推理、插画、语音、有声手记凭据及四个模型绑定。测试插画上限和音频费率沿用原值。有声手记密钥仅注入网关。
-- 发布程序从旧版本复制新选择，仅替换已批准的云服务字段。测试管理端沿用原加密和预览签名密钥。朗读使用独立的 `api-key-v2.txt`，保留旧文件和原模拟器授权记录。保留私有审批文件供后续发布复核，后续提交不会重复执行切换。
+- 发布程序从旧版本复制新选择，仅替换已批准的云服务字段。测试管理端沿用原加密和预览签名密钥。朗读使用独立的 `api-key-v2.txt`。测试网关只读挂载授权目录，以便模拟器授权撤销即时生效，并用当前密钥的只读挂载覆盖容器内旧文件路径。测试管理端仅挂载选中的文件，工作进程不挂载朗读密钥。仅允许已保留的旧版本按原方式验证和回退。保留私有审批文件供后续发布复核，后续提交不会重复执行切换。
 - 生产从 GitHub 的受保护环境单独注入。每个 `HEALTH_ARK_ENDPOINT_*` 对应一个 `HEALTH_PREVIOUS_ARK_ENDPOINT_*`，后者填写迁移前同一路由的接入点。读取历史配置与执行排队任务时将旧标识解析到本环境接入点，保留原始记录。禁止将生产凭据写入测试审批文件或仓库。
 
 使用正常的注册发布、HTTPS 验收和蓝绿回退流程。发生失败时保留旧账号和配套镜像、配置、凭据。重新发布前复核活动槽位与测试注册记录，并确保受保护环境与要发布的账号一致。不要直接修改已选版本、重写生产数据或清理旧桶。

@@ -1,0 +1,15 @@
+{
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ark:SendInference"
+      ],
+      "Resource": [
+        "trn:ark:cn-beijing:<ACCOUNT_ID>:endpoint/<HEALTH_TEST_MINI_ENDPOINT_ID>",
+        "trn:ark:cn-beijing:<ACCOUNT_ID>:endpoint/<HEALTH_TEST_LITE_ENDPOINT_ID>",
+        "trn:ark:cn-beijing:<ACCOUNT_ID>:endpoint/<HEALTH_TEST_PRO_ENDPOINT_ID>"
+      ]
+    }
+  ]
+}

@@ -29,7 +29,9 @@
 
 平台 `APP_ENV=development` 默认使用 `.dev` 与 `api-test.*`，production 使用正式身份和 `api.*`。配置相反的身份、域名或数据库时，连接数据库前拒绝启动；开发库和账号均以 `_test` 结尾，生产两者均不得以该后缀结尾，且均不能使用 root。实际 MySQL grants、Redis、对象存储及会话/载荷密钥仍须分别验证，命名检查不能代替权限隔离。
 
-健康媒体 IAM 策略已准备在 [health-development-media-only.json](../config/iam/health-development-media-only.json)，仅允许 `health-ai-test/ai-temp/health/*` 的上传、读取和删除对象；已创建并绑定，实测本前缀可读写删除，其他前缀与正式桶拒绝。推理策略在 `health-development-inference-only.json`，仅包含三个测试端点；名称和配置不作为权限验收证据。
+[健康媒体策略模板](../config/iam/health-development-media-only.example.json)只允许读写和删除测试桶下的 `ai-temp/health/*`。按接入点授权时，分别参照[健康测试推理模板](../config/iam/health-development-inference-only.example.json)和[手记测试推理模板](../config/iam/journal-development-inference-only.example.json)。把尖括号占位符替换为目标账号 ID、本环境完整接入点 ID 或测试桶名，逐项核对资源范围。直接按模型 ID 调用的能力和语音服务需单独验证。模板不含真实身份或密钥。
+
+[火山账号迁移流程](../deploy/tencent/README.md#火山账号迁移)说明了当前配置来源和隔离检查。下方标注日期的验收记录保留当时使用的资源标识，部署时请读取已注册的活动配置。
 
 生产发布使用 `release.py deploy`；测试和 OTA 使用已登记的产物所有者入口，由 ubuntu 执行，锁定准确源码、镜像与匹配配置。不得通过 root wrapper、移动镜像标签或独立迁移替代既有流程。只保留恢复所需的当前/上一版，不要求未上线 App 继续运行旧协议。见 [产物与发布责任](host-artifact-lifecycle.md)。
 

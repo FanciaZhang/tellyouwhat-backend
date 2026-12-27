@@ -1,5 +1,7 @@
 # One-server application topology
 
+以下初始化示例仅适用于未启用蓝绿部署的独立环境。共享主机使用[腾讯云发布流程](../tencent/README.md#生产验收)，请勿在主机根目录套用这些命令。
+
 一台 CVM 或轻量服务器只运行无状态应用容器；MySQL 和 Redis 使用同地域私网中的托管实例：
 
 ```text
