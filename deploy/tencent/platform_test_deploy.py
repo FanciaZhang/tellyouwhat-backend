@@ -19,6 +19,7 @@ from test_routes import RejectRedirects
 import platform_test_journal as journal
 import platform_test_storage as recording
 import platform_test_admin as admin
+import platform_test_volcengine as volcengine
 
 PROJECT = 'tellyouwhat-platform-test'
 FILES = {'source.tar': 64 * 1024**2, 'compose.platform-test.yaml': 32768,
@@ -149,9 +150,9 @@ def selection(runtime, source):
               # Current test mapping: mini audio up to 12, pro 2.1 output 30 CNY per million tokens.
               'HEALTH_ARK_MAX_INPUT_CNY_PER_MILLION': '12',
               'HEALTH_ARK_MAX_OUTPUT_CNY_PER_MILLION': '30',
-              'TOS_ENDPOINT': 'https://tos-cn-beijing.volces.com', 'TOS_REGION': 'cn-beijing',
-              'TOS_BUCKET': 'health-ai-test'}
-    if (any(app.get(k) != v for k, v in health.items())
+              'TOS_ENDPOINT': 'https://tos-cn-beijing.volces.com', 'TOS_REGION': 'cn-beijing'}
+    volcengine.validate(runtime, app, compose)
+    if (not app.get('TOS_BUCKET') or any(app.get(k) != v for k, v in health.items())
             or not re.fullmatch(r'\d+(,\d+)*', app.get('HEALTH_ALLOWED_APP_BUILDS', ''))
             or any(not app.get(k) for k in ('TOS_ACCESS_KEY', 'TOS_SECRET_KEY', 'HEALTH_ARK_API_KEY'))
             or any(not re.fullmatch('ep-[a-z0-9-]+', app.get(k, '')) for k in HEALTH_ENDPOINTS)
@@ -260,7 +261,7 @@ def require_installed_operations(runtime, folder):
     installed = runtime.root / 'deploy/tencent'
     for name in ('operations.py', 'ops_common.py', 'ops_recording.py', 'release.py', 'test_routes.py', 'platform_test_deploy.py',
                  'platform_test_artifacts.py', 'platform_test_maintenance.py', 'platform_test_storage.py',
-                 'platform_test_journal.py', 'platform_test_admin.py', 'platform_test_schema.py'):
+                 'platform_test_journal.py', 'platform_test_admin.py', 'platform_test_schema.py', 'platform_test_volcengine.py'):
         path = installed / name
         if (path.is_symlink() or not path.is_file() or path.stat().st_uid != runtime.root.stat().st_uid
                 or path.stat().st_mode & 0o022 or path.read_bytes() != (source / name).read_bytes()):
@@ -286,7 +287,8 @@ def update_configuration(runtime, source, previous_source, folder, record):
             or str(old) not in owner['current'].get('paths', [])):
         raise OperationError('platform test update does not match the registered running release')
     recording.require_transition(old, folder)
-    admin.require_transition(old, folder)
+    rotation = volcengine.rotating(runtime, old, folder)
+    admin.require_transition(old, folder, rotate_models=rotation)
     before_apps, after_apps = applications(old), applications(folder)
     retained = set(before_apps) & {'health', 'journal'}
     if not retained <= set(after_apps):
@@ -298,6 +300,9 @@ def update_configuration(runtime, source, previous_source, folder, record):
         permitted |= {'JOURNAL_ALLOWED_APP_BUILDS', 'JOURNAL_RECORDING_ENABLED'} | journal.READ_ALOUD_SETTINGS
     permitted |= STOREKIT_SETTINGS
     compose_changes = {'PLATFORM_TEST_ENV_FILE', 'PLATFORM_TEST_IMAGE_TAG'}
+    if rotation:
+        permitted |= volcengine.fields()
+        compose_changes |= {journal.AUDIO_PREFIX + volcengine.AUDIO, volcengine.KEY_SETTING}
     if 'journal' in after_apps and not journal.audio_settings(read_environment(old / 'compose.env')):
         compose_changes.update(journal.AUDIO_PREFIX + k for k in journal.AUDIO_STORY_SETTINGS)
     if admin.selected(folder):

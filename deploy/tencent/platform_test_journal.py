@@ -8,6 +8,7 @@ import re
 import stat
 
 from ops_common import OperationError, read_environment
+import platform_test_volcengine as volcengine
 
 HOST = 'api-test.journal.tellyouwhat.cn'
 FIXED = {'JOURNAL_APPLE_BUNDLE_ID': 'cn.tellyouwhat.journalapp.dev', 'JOURNAL_APPLE_TEAM_ID': 'T6DD96HY2B',
@@ -62,12 +63,26 @@ def audio_settings(compose):
 
 
 def approved_audio(runtime, app):
+    if volcengine.migrated(app):
+        config = volcengine.approved(runtime)
+        values = {k: config[k] for k in AUDIO_STORY_SETTINGS}
+    else:
+        values = legacy_audio(runtime)
+        if values is None:
+            return {}
+    return validate_audio(runtime, app, values)
+
+
+def legacy_audio(runtime):
     from platform_test_deploy import private_file
     path = runtime.root / '.platform-test/journal-audio.env'
     if not path.exists() and not path.is_symlink():
-        return {}
+        return None
     private_file(runtime, path, 1024)
-    values = read_environment(path)
+    return read_environment(path)
+
+
+def validate_audio(runtime, app, values):
     key = values.get('JOURNAL_AUDIO_STORY_API_KEY', '')
     rate = values.get('JOURNAL_AUDIO_STORY_NANOS_PER_SECOND', '')
     if (set(values) != AUDIO_STORY_SETTINGS or not re.fullmatch(r'[a-zA-Z0-9._-]{20,256}', key)
@@ -98,12 +113,16 @@ def verify_audio(container, folder, service):
         raise OperationError('Journal audio credentials differ from the selected gateway configuration')
 
 
+def key_file(app):
+    return '/journal-read-aloud/' + volcengine.KEY_NAME if volcengine.migrated(app) else KEY_FILE
+
+
 def validate_read_aloud(app):
     fields = READ_ALOUD_SETTINGS & set(app)
     if not fields or fields == {'JOURNAL_TTS_ENABLED'} and app['JOURNAL_TTS_ENABLED'] == 'false':
         return
     if (app.get('JOURNAL_TTS_ENABLED') not in ('true', 'false')
-            or app.get('JOURNAL_TTS_API_KEY_FILE') != KEY_FILE
+            or app.get('JOURNAL_TTS_API_KEY_FILE') != key_file(app)
             or app.get('JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE', '') not in ('', SIMULATOR_FILE)):
         raise OperationError('Journal read-aloud requires its fixed private test mount')
     for name, maximum in [('JOURNAL_TTS_MONTHLY_CHARACTERS', 100000), ('JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS', 10000)]:
@@ -184,7 +203,7 @@ def prepare_private_read_aloud(environment):
             or environment.parent.parent != BACKEND_ROOT / '.platform-test/releases'):
         raise OperationError('Journal read-aloud preparation requires a selected test release')
     approved = BACKEND_ROOT.parent / 'journal-development/runtime.env'
-    for path in (*environment.parents, *PRIVATE_BASE.parents, *approved.parents):
+    for path in (*environment.parents, *PRIVATE_BASE.parents):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
             raise OperationError('Journal read-aloud private storage has an unsafe ancestor')
@@ -192,11 +211,18 @@ def prepare_private_read_aloud(environment):
     _private_read(environment, owner, 32768)
     app = read_environment(environment)
     validate(app)
-    if app.get('JOURNAL_TTS_API_KEY_FILE') != KEY_FILE:
+    if app.get('JOURNAL_TTS_API_KEY_FILE') != key_file(app):
         raise OperationError('Journal read-aloud private storage was not selected')
+    source = 'JOURNAL_VOICE_ASR_API_KEY'
+    if volcengine.migrated(app):
+        approved, source = BACKEND_ROOT / volcengine.APPROVAL, 'JOURNAL_SPEECH_API_KEY'
+    for path in approved.parents:
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            raise OperationError('Journal read-aloud private storage has an unsafe ancestor')
     _private_read(approved, owner, 32768)
     key = app.get('JOURNAL_SPEECH_API_KEY', '')
-    if (key != read_environment(approved).get('JOURNAL_VOICE_ASR_API_KEY') or not 1 <= len(key) <= 4096
+    if (key != read_environment(approved).get(source) or not 1 <= len(key) <= 4096
             or any(ord(c) < 33 or ord(c) > 126 for c in key)):
         raise OperationError('Journal read-aloud must use its approved test speech credential')
     root = PRIVATE_BASE / 'development'
@@ -211,7 +237,7 @@ def prepare_private_read_aloud(environment):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != mode:
             raise OperationError('Journal read-aloud private directory ownership or permissions differ')
-    if _create_private(root / 'api-key.txt', (key + '\n').encode()).strip() != key.encode():
+    if _create_private(root / Path(key_file(app)).name, (key + '\n').encode()).strip() != key.encode():
         raise OperationError('Journal read-aloud credential changed; explicit rotation is required')
     if app.get('JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE'):
         body = _create_private(root / 'simulators.json', b'{"version":1,"credentials":[]}\n')
@@ -224,9 +250,13 @@ def prepare_private_read_aloud(environment):
 
 def require_resources(runtime, app):
     from platform_test_deploy import private_file
-    path = runtime.root.parent / 'journal-development/runtime.env'
-    private_file(runtime, path, 32768)
-    approved = read_environment(path)
+    if volcengine.migrated(app):
+        config = volcengine.approved(runtime)
+        approved = {source: config[k] for k, source in RESOURCE_KEYS.items()}
+    else:
+        path = runtime.root.parent / 'journal-development/runtime.env'
+        private_file(runtime, path, 32768)
+        approved = read_environment(path)
     for key, source in RESOURCE_KEYS.items():
         if not approved.get(source) or app[key] != approved[source]:
             raise OperationError('Journal shared test must use its existing restricted development resources')

@@ -8,9 +8,11 @@ import urllib.request
 
 from ops_common import OperationError, read_environment
 import platform_test_journal as journal
+import platform_test_volcengine as volcengine
 
 OVERLAY = 'compose.platform-admin-test.yaml'
-OVERLAY_SHA256 = 'eecacf9a3267dea2f9852abfca7096bd8e307ef1b7239e681debabbde3d9d9a2'
+OVERLAY_SHA256 = '9a5af1c6353f7bb1e51c2796a63016c45a911e66db708d1a7f6809421a49ad00'
+ORIGINAL_KEY_SHA256 = 'eecacf9a3267dea2f9852abfca7096bd8e307ef1b7239e681debabbde3d9d9a2'
 LEGACY_UNIFIED_SHA256 = '51bd6a314d43ee078e9c166fa11d31aa330d3d808cbfb9c5e896bd131e5e45fe'
 PREVIOUS_OVERLAY_SHA256 = 'b56b568f325e3cb31d4b3a35da74e88d2715f9d7290ecfc3ada0575b1985b887'
 ROLLBACK_OVERLAY_SHA256 = 'd8b51b450846c7b28553ee05d98b0afcc8c607627e7b50b7d4dfab706683d51e'
@@ -33,7 +35,8 @@ ROLLBACK_FIXED = {k: v for k, v in {**LEGACY_UNIFIED, 'ADMIN_APPS': 'journal',
     'ADMIN_RP_ID': journal.HOST, 'ADMIN_ORIGIN': 'https://' + journal.HOST,
     'ADMIN_WRITES_ENABLED': 'false'}.items() if k not in {
         'PLATFORM_OPERATIONS_WRITES_ENABLED', 'HEALTH_APP_STORE_CONNECT_ENABLED'}}
-OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, LEGACY_UNIFIED_SHA256: LEGACY_UNIFIED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
+OVERLAY_SETTINGS = {OVERLAY_SHA256: FIXED, ORIGINAL_KEY_SHA256: FIXED,
+                    LEGACY_UNIFIED_SHA256: LEGACY_UNIFIED, ROLLBACK_OVERLAY_SHA256: ROLLBACK_FIXED}
 
 
 def previous(folder):
@@ -90,9 +93,17 @@ def validate(folder, compose, archive):
     if original is None or original.read() != body:
         raise OperationError('test admin overlay differs from its reviewed source')
     settings(folder)
+    if volcengine.migrated(app) and hashlib.sha256(body).hexdigest() != OVERLAY_SHA256:
+        raise OperationError('test admin must select the reviewed speech credential mount')
 
-def require_transition(before, after):
-    if selected(before) and (not selected(after) or (before / 'admin.env').read_bytes() != (after / 'admin.env').read_bytes()):
+
+def require_transition(before, after, *, rotate_models=False):
+    if selected(before) and selected(after) and rotate_models:
+        original = read_environment(before / 'admin.env')
+        candidate = read_environment(after / 'admin.env')
+        if any(original[k] != candidate[k] for k in original.keys() - MODELS):
+            raise OperationError('test admin rotation cannot replace private configuration')
+    elif selected(before) and (not selected(after) or (before / 'admin.env').read_bytes() != (after / 'admin.env').read_bytes()):
         raise OperationError('test admin update must preserve its active private configuration')
     if selected(before):
         removed = set(settings(before)['ADMIN_APPS'].split(',')) - set(settings(after)['ADMIN_APPS'].split(','))
@@ -109,11 +120,12 @@ def verify(container, folder):
                 'DATABASE_DSN': 'platform_test:' + compose['PLATFORM_TEST_MYSQL_PASSWORD'] + '@tcp(mysql:3306)/platform_test?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=true',
                 'REDIS_URL': 'redis://:' + compose['PLATFORM_TEST_REDIS_PASSWORD'] + '@redis:6379/1'}
     mounts = container.get('Mounts', [])
+    key = compose.get(volcengine.KEY_SETTING, 'api-key.txt')
     host = container.get('HostConfig', {})
     if (not selected(folder) or config.get('User') != '65532:65532'
             or any(env.get(k) != v for k, v in expected.items())
             or any(k.startswith(('HEALTH_', 'ARK_', 'JOURNAL_')) and k not in fixed and k not in MODELS and k != 'HEALTH_SCHEMA_MANIFEST_PATH' for k in env)
-            or len(mounts) != 1 or mounts[0].get('Source') != str(journal.PRIVATE_BASE / 'development/api-key.txt')
+            or len(mounts) != 1 or mounts[0].get('Source') != str(journal.PRIVATE_BASE / 'development' / key)
             or mounts[0].get('Destination') != KEY_FILE or mounts[0].get('Type') != 'bind' or mounts[0].get('RW') is not False
             or host.get('PortBindings') != {'8082/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18792'}]}
             or host.get('ReadonlyRootfs') is not True

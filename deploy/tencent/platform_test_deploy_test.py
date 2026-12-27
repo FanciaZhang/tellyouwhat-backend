@@ -176,6 +176,117 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         config.chmod(0o600)
         return config
 
+    def prepare_rotation(self):
+        self.enable_read_aloud()
+        self.set_topology(mounted=True)
+        self.enable_admin()
+        self.compose.update(PLATFORM_TEST_JOURNAL_AUDIO_STORY_API_KEY='dedicated-test-audio-secret',
+                            PLATFORM_TEST_JOURNAL_AUDIO_STORY_NANOS_PER_SECOND='16666667')
+        self.save()
+        self.prepare_update()
+        self.previous['files'] = json.loads((self.old_folder / 'selection.json').read_text())['files']
+        (self.runtime.state / 'platform-test.json').write_text(json.dumps(self.previous))
+        self.approval = self.root / dev.volcengine.APPROVAL
+        self.approved = {k: 'new-test-credential-' + k.lower() for k in dev.volcengine.SECRETS}
+        self.approved.update(PREVIOUS_SOURCE=self.old_source, TARGET_SOURCE=self.source, TOS_BUCKET='example-ai-test',
+                             JOURNAL_AUDIO_STORY_NANOS_PER_SECOND='16666667',
+                             JOURNAL_IMAGE_MAX_COST_NANOS=self.app['JOURNAL_IMAGE_MAX_COST_NANOS'])
+        self.approved.update({k: 'ep-new-' + str(i) for i, k in enumerate(sorted(
+            dev.HEALTH_ENDPOINTS | dev.volcengine.JOURNAL_ENDPOINTS))})
+        self.approved['JOURNAL_VOICE_MODEL_ID'] = self.approved['JOURNAL_ARK_PRO_MODEL_ID']
+        self.approved['JOURNAL_IMAGE_API_KEY'] = self.approved['JOURNAL_ARK_API_KEY']
+        self.approval.write_text(''.join(k + '=' + v + '\n' for k, v in self.approved.items()))
+        self.approval.chmod(0o600)
+
+    def stage_rotation(self):
+        import promote
+        shutil.rmtree(self.folder)
+        stage = self.root / ('.incoming-' + self.source)
+        stage.mkdir()
+        shutil.copy2(self.old_folder / 'source.tar', stage / 'source.tar')
+        with patch.object(promote, 'verify_bundle'):
+            result, _ = promote.stage_selection(self.runtime, stage, self.source, self.previous)
+            self.assertEqual(result, self.folder)
+        self.app = dev.read_environment(self.folder / 'runtime.env')
+        self.compose = dev.read_environment(self.folder / 'compose.env')
+
+    def test_volcengine_rotation_preserves_rollback_and_normal_following_release(self):
+        import promote
+        self.prepare_rotation()
+        original = {p.name: p.read_bytes() for p in self.old_folder.iterdir()}
+        self.stage_rotation()
+        self.assertEqual(self.app['TOS_BUCKET'], 'example-ai-test')
+        self.assertEqual(self.app['JOURNAL_TTS_API_KEY_FILE'], '/journal-read-aloud/api-key-v2.txt')
+        self.assertEqual(self.compose['PLATFORM_TEST_JOURNAL_AUDIO_STORY_API_KEY'], self.approved[dev.volcengine.AUDIO])
+        self.assertNotIn(dev.volcengine.AUDIO, self.app)
+        self.assertEqual(self.app['PAYLOAD_ENCRYPTION_KEY'], dev.read_environment(self.old_folder / 'runtime.env')['PAYLOAD_ENCRYPTION_KEY'])
+        self.assertEqual(self.update()['previous'], self.previous)
+        self.assertEqual(original, {p.name: p.read_bytes() for p in self.old_folder.iterdir()})
+        next_tag = 'c' * 40
+        stage = self.root / ('.incoming-' + next_tag)
+        stage.mkdir()
+        shutil.copy2(self.folder / 'source.tar', stage / 'source.tar')
+        with patch.object(promote, 'verify_bundle'):
+            after, _ = promote.stage_selection(self.runtime, stage, next_tag,
+                json.loads((self.runtime.state / 'platform-test.json').read_text()))
+        self.assertEqual(self.app, dev.read_environment(after / 'runtime.env'))
+        self.assertFalse(dev.volcengine.rotating(self.runtime, self.folder, after))
+
+    def test_volcengine_rotation_rejects_unapproved_or_cross_environment_credentials(self):
+        self.prepare_rotation()
+        original = self.approval.read_text()
+        for old, new in [(self.old_source, 'd' * 40), (self.source, 'c' * 40),
+                         ('example-ai-test', 'example-ai'), ('example-ai-test', 'example-ai-test\nUNRELATED=bad'),
+                         (self.approved[dev.volcengine.AUDIO], self.approved['JOURNAL_SPEECH_API_KEY']),
+                         (self.approved['TOS_ACCESS_KEY'], self.runtime.config['HEALTH_ARK_API_KEY'])]:
+            self.approval.write_text(original.replace(old, new))
+            with self.assertRaises(OperationError):
+                dev.volcengine.stage(self.runtime, self.folder, self.old_source, self.source)
+        self.approval.write_text(original)
+        self.approval.chmod(0o640)
+        with self.assertRaises(OperationError):
+            dev.volcengine.approved(self.runtime)
+        self.approval.chmod(0o600)
+        self.stage_rotation()
+        self.app['JOURNAL_SPEECH_API_KEY'] = self.approved['HEALTH_ARK_API_KEY']
+        self.save()
+        with self.assertRaisesRegex(OperationError, 'private approval'):
+            self.update()
+
+    def test_volcengine_rotation_cannot_replace_admin_or_database_credentials(self):
+        self.prepare_rotation()
+        self.stage_rotation()
+        self.compose['PLATFORM_TEST_REDIS_PASSWORD'] = 'f' * 64
+        self.save()
+        with self.assertRaisesRegex(OperationError, 'unrelated configuration'):
+            self.update()
+        self.compose['PLATFORM_TEST_REDIS_PASSWORD'] = '3' * 64
+        dev.volcengine.replace(self.folder / 'admin.env',
+                               {'ADMIN_PREVIEW_SIGNING_KEY': base64.b64encode(b'n' * 32).decode().rstrip('=')})
+        self.save()
+        with self.assertRaisesRegex(OperationError, 'cannot replace private'):
+            self.update()
+
+    def test_production_rotation_requires_isolation_and_correct_previous_endpoint_mapping(self):
+        self.prepare_rotation()
+        self.stage_rotation()
+        self.runtime.config.update(IMAGE_TAG=self.old_source, TOS_BUCKET='old-production')
+        prod = {k: 'prod-new-' + k for k in dev.volcengine.fields() | {dev.volcengine.AUDIO}}
+        prod.update(TOS_BUCKET='example-ai')
+        del prod['JOURNAL_VOICE_MODEL_ID']
+        prod.update({k.replace('HEALTH_', 'HEALTH_PREVIOUS_', 1): self.runtime.config[k] for k in dev.HEALTH_ENDPOINTS})
+        dev.volcengine.check_production(self.runtime, self.source, prod)
+        for key, value in [('TOS_BUCKET', 'other'), ('HEALTH_ARK_API_KEY', self.approved['JOURNAL_SPEECH_API_KEY']),
+                           ('TOS_ACCESS_KEY', self.runtime.config['TOS_ACCESS_KEY']),
+                           ('HEALTH_PREVIOUS_ARK_ENDPOINT_MEAL_TEXT_CAPTURE', 'ep-stale')]:
+            with self.assertRaises(OperationError):
+                dev.volcengine.check_production(self.runtime, self.source, {**prod, key: value})
+        self.runtime.config.update(prod)
+        dev.volcengine.check_production(self.runtime, self.source, prod)
+        del prod['HEALTH_PREVIOUS_ARK_ENDPOINT_MEAL_TEXT_CAPTURE']
+        with self.assertRaisesRegex(OperationError, 'retain historical'):
+            dev.volcengine.check_production(self.runtime, self.source, prod)
+
     def test_audio_is_pinned_only_for_the_selected_gateway_and_not_copied_from_production(self):
         import promote
         settings = self.provision_audio()
@@ -566,6 +677,8 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         self.assertNotIn('AI_PROJECT_MONTHLY_BUDGET_CNY', dev.admin.FIXED)
         marker = b'      JOURNAL_TTS_PROBE_DAILY_CHARACTERS: "10000"\n'
         self.assertIn(marker, current)
+        current = current.replace(b'${PLATFORM_TEST_TTS_KEY_NAME:-api-key.txt}', b'api-key.txt')
+        self.assertEqual(hashlib.sha256(current).hexdigest(), dev.admin.ORIGINAL_KEY_SHA256)
         prior = current.replace(marker, marker + b'      AI_PROJECT_MONTHLY_BUDGET_CNY: "10"\n')
         overlay.write_bytes(prior)
         self.assertEqual(dev.admin.settings(self.folder), dev.admin.LEGACY_UNIFIED)
@@ -640,7 +753,7 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         return {'State': {'Running': True}, 'RestartCount': 0,
                 'Config': {'Image': dev.PROJECT + '-admin:' + folder.name, 'User': '65532:65532',
                            'Env': [k + '=' + v for k, v in env.items()]},
-                'Mounts': [{'Source': str(dev.journal.PRIVATE_BASE / 'development/api-key.txt'),
+                'Mounts': [{'Source': str(dev.journal.PRIVATE_BASE / 'development' / compose.get('PLATFORM_TEST_TTS_KEY_NAME', 'api-key.txt')),
                             'Destination': dev.admin.KEY_FILE, 'Type': 'bind', 'RW': False}],
                 'HostConfig': {'ReadonlyRootfs': True, 'PortBindings': {'8082/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18792'}]}},
                 'NetworkSettings': {'Networks': {dev.PROJECT + '_platform-test': {}}}}

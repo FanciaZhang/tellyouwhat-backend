@@ -27,7 +27,7 @@ services:
       GOMEMLIMIT: "96MiB"
     volumes:
       - type: bind
-        source: /opt/tellyouwhat/journal-read-aloud/development/api-key.txt
+        source: /opt/tellyouwhat/journal-read-aloud/development/${PLATFORM_TEST_TTS_KEY_NAME:-api-key.txt}
         target: /journal-api-key.txt
         read_only: true
         bind: {create_host_path: false}

@@ -82,6 +82,24 @@ class JournalReadAloudPrivatePreparationTests(unittest.TestCase):
         self.prepare()
         self.assertEqual((root / 'simulators.json').read_bytes(), body)
 
+    def test_approved_rotation_keeps_old_file_and_simulator_registry(self):
+        self.prepare()
+        root = self.private / 'development'
+        original = {p.name: p.read_bytes() for p in root.iterdir()}
+        self.settings.update(TOS_BUCKET='example-ai-test', JOURNAL_TTS_API_KEY_FILE='/journal-read-aloud/api-key-v2.txt',
+                             JOURNAL_SPEECH_API_KEY='different-approved-test-key')
+        self.save()
+        approval = self.backend / journal.volcengine.APPROVAL
+        approval.write_text('JOURNAL_SPEECH_API_KEY=other-key\n')
+        approval.chmod(0o600)
+        with self.assertRaisesRegex(OperationError, 'approved test speech'):
+            self.prepare()
+        approval.write_text('JOURNAL_SPEECH_API_KEY=different-approved-test-key\n')
+        self.prepare()
+        self.prepare()
+        self.assertEqual((root / 'api-key-v2.txt').read_text().strip(), 'different-approved-test-key')
+        self.assertEqual(original, {name: (root / name).read_bytes() for name in original})
+
     def test_rotation_public_permissions_and_symlinks_are_rejected_without_overwrite(self):
         self.prepare()
         key = self.private / 'development/api-key.txt'

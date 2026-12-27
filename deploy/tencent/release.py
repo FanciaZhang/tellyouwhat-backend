@@ -190,6 +190,9 @@ def deploy(runtime, tag, registry, acceptance, bundle, attempts, strategy="blue-
         raise OperationError("unsupported release strategy")
     source = Path(bundle).resolve() if bundle else runtime.root
     config = validate(source, tag, registry, acceptance)
+    if verified.get("source"):
+        from platform_test_volcengine import check_production
+        check_production(runtime, tag, config)
     from ops_recording import prepare, require_continuity
     require_continuity(runtime.config, config)
     require_disk_space(runtime)

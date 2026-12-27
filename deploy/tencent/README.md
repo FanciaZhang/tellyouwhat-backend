@@ -224,6 +224,19 @@ gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main
 
 首次管理员创建与应急恢复命令见 [`../single-server/README.md`](../single-server/README.md)。
 
+### 火山账号迁移
+
+健康的照片和录音需要客户端直传、异步任务重试和方舟短时读取。两个环境分别使用北京私有桶，测试桶名为生产桶名加 `-test`。仅允许服务身份在本环境 `ai-temp/health/*` 读、写、删除。切换前检查两个桶的临时对象、未删除的媒体授权以及待处理任务。存在进行中的上传或请求时，等其完成并复核，避免切换过程中签名地址失效。
+
+首次迁移在主机以部署用户写入权限 0600 的 `.platform-test/volcengine.env`。文件只包含测试环境字段和两个完整提交号。字段集合由 [platform_test_volcengine.py](platform_test_volcengine.py) 校验。
+
+- `PREVIOUS_SOURCE` 指向当前已注册测试版本，`TARGET_SOURCE` 指向本次 CI 候选。所选提交必须与生产原版本及候选一致。
+- 提供测试 TOS 桶名与读写凭据、健康推理密钥与八个路由、手记推理、插画、语音、有声手记凭据及四个模型绑定。测试插画上限和音频费率沿用原值。有声手记密钥仅注入网关。
+- 发布程序从旧版本复制新选择，仅替换已批准的云服务字段。测试管理端沿用原加密和预览签名密钥。朗读使用独立的 `api-key-v2.txt`，保留旧文件和原模拟器授权记录。保留私有审批文件供后续发布复核，后续提交不会重复执行切换。
+- 生产从 GitHub 的受保护环境单独注入。每个 `HEALTH_ARK_ENDPOINT_*` 对应一个 `HEALTH_PREVIOUS_ARK_ENDPOINT_*`，后者填写迁移前同一路由的接入点。读取历史配置与执行排队任务时将旧标识解析到本环境接入点，保留原始记录。禁止将生产凭据写入测试审批文件或仓库。
+
+使用正常的注册发布、HTTPS 验收和蓝绿回退流程。发生失败时保留旧账号和配套镜像、配置、凭据。重新发布前复核活动槽位与测试注册记录，并确保受保护环境与要发布的账号一致。不要直接修改已选版本、重写生产数据或清理旧桶。
+
 ### 方舟 AI 管理服务凭证
 
 在 GitHub `production` 环境中配置 `ARK_MANAGEMENT_CREDENTIALS_JSON`，格式与
