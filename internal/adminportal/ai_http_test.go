@@ -16,6 +16,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/adminhttpapi"
 	"github.com/tellyouwhat/backend/internal/aiconfig"
 	"github.com/tellyouwhat/backend/internal/contracts"
+	"github.com/tellyouwhat/backend/internal/testutil"
 )
 
 type aiAuthFixture struct {
@@ -64,7 +65,10 @@ func (s *aiStoreFixture) HistoryPage(context.Context, contracts.Operation, strin
 	return aiconfig.HistoryPage{}, s.fail
 }
 
-func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
+const healthAdminCSRF = "fixture-csrf"
+
+func healthAdminSession(t *testing.T) (*aiAuthFixture, *adminauth.Service, string, time.Time) {
+	t.Helper()
 	now := time.Now().UTC()
 	repo := &aiAuthFixture{user: adminauth.User{ID: uuid.NewString(), Role: adminauth.RoleAdmin, Status: adminauth.UserStatusActive}}
 	sessions := adminauth.NewMemoryStateStore(func() time.Time { return now })
@@ -73,10 +77,52 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := uuid.NewString()
-	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: "fixture-csrf", CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
+	session := adminauth.Session{UserID: repo.user.ID, CSRFToken: healthAdminCSRF, CreatedAt: now.Add(-time.Hour), LastSeenAt: now, ExpiresAt: now.Add(time.Hour)}
 	if err := sessions.PutSession(context.Background(), adminauth.TokenHash(token), session, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	return repo, auth, token, now
+}
+
+func TestAdminHealthReadsUseMigratedEndpoint(t *testing.T) {
+	_, auth, token, now := healthAdminSession(t)
+	db := testutil.MySQL(t)
+	op := contracts.OperationMealPhotoCapture
+	id := uuid.NewString()
+	revision := aiconfig.Revision{ID: id, Operation: op, CreatedAt: now, Policy: contracts.ExecutionPolicy{Version: id, Endpoint: "ep-retired", TimeoutSeconds: 90}}
+	raw, err := json.Marshal(revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO health_ai_config_revisions(id,operation,document,created_at,published_at) VALUES(?,?,?,?,?)", id, op, raw, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO health_ai_config_current(operation,revision_id) VALUES(?,?)", op, id); err != nil {
+		t.Fatal(err)
+	}
+	store := aiconfig.MySQLStore{DB: db, Aliases: contracts.EndpointAliases{"ep-retired": "ep-current"}}
+	ep := inventoryFixture{}.ep
+	ep.ID, ep.Status = "ep-current", "Running"
+	endpoints := map[contracts.Operation]string{}
+	for _, key := range contracts.OperationValues() {
+		endpoints[key] = ep.ID
+	}
+	s := &Server{auth: auth, now: func() time.Time { return now }, config: Config{AI: &AIConfig{Store: store, Inventory: inventoryFixture{ep}, Endpoints: endpoints}}}
+	router := gin.New()
+	adminhttpapi.RegisterHandlers(router, &adminHTTPServer{Server: s, Service: auth})
+	for _, path := range []string{"", "/" + string(op) + "/history", "/" + string(op) + "/revisions/" + id} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ai/health"+path, nil)
+		req.AddCookie(&http.Cookie{Name: "__Host-tellyouwhat_admin_session", Value: token})
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || !bytes.Contains(res.Body.Bytes(), []byte(id)) || !bytes.Contains(res.Body.Bytes(), []byte(ep.ID)) || bytes.Contains(res.Body.Bytes(), []byte("ep-retired")) {
+			t.Fatalf("unexpected endpoint projection for %q, HTTP %d", path, res.Code)
+		}
+	}
+}
+
+func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
+	repo, auth, token, now := healthAdminSession(t)
 	store := &aiStoreFixture{}
 	ep := inventoryFixture{}.ep
 	ep.ID = "ep-health"
@@ -97,7 +143,7 @@ func TestAIHTTPAuthorizationAndPublicationPreview(t *testing.T) {
 		}
 		if csrf {
 			req.Header.Set("Origin", "https://admin.example.test")
-			req.Header.Set("X-Admin-CSRF", session.CSRFToken)
+			req.Header.Set("X-Admin-CSRF", healthAdminCSRF)
 		}
 		if key != "" {
 			req.Header.Set("Idempotency-Key", key)

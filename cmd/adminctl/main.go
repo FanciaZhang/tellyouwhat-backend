@@ -39,7 +39,7 @@ func run() error {
 	repository := adminauth.NewMySQLRepository(database)
 	switch os.Args[1] {
 	case "synthetic-evaluation":
-		return syntheticEvaluation(ctx, database, os.Args[2:])
+		return syntheticEvaluation(ctx, database, os.Args[2:], os.Stdout)
 	case "operations-health":
 		if len(os.Args) != 2 {
 			return usageError()

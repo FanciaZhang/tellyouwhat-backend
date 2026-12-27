@@ -9,20 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
-	"github.com/tellyouwhat/backend/internal/adminportal"
 	"github.com/tellyouwhat/backend/internal/aiconfig"
-	"github.com/tellyouwhat/backend/internal/arkcontrol"
 	"github.com/tellyouwhat/backend/internal/config"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/prompteval"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
+	"io"
 	"os"
 	"strings"
 	"time"
 )
 
 // synthetic-evaluation exposes only the built-in, non-user acceptance fixtures.
-func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string) error {
+func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("use synthetic-evaluation preview, start <preview digest> <idempotency UUID>, or status <run UUID>")
 	}
@@ -61,7 +60,7 @@ func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string) error {
 			}
 			rows = append(rows, row)
 		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"id": run.ID, "status": run.Status, "items": rows})
+		return json.NewEncoder(out).Encode(map[string]any{"id": run.ID, "status": run.Status, "items": rows})
 	}
 	if args[0] != "preview" && args[0] != "start" {
 		return errors.New("unknown synthetic evaluation operation")
@@ -112,18 +111,14 @@ func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string) error {
 		if old, err := store.Replay(ctx, m, input, time.Now()); err != nil {
 			return err
 		} else if old != nil {
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{"id": old.ID, "status": old.Status})
+			return json.NewEncoder(out).Encode(map[string]any{"id": old.ID, "status": old.Status})
 		}
 	}
 	revision, err := (promptconfig.Store{DB: db}).Current(ctx, "journal")
 	if err != nil {
 		return err
 	}
-	inventory, err := arkcontrol.NewFromFile(os.Getenv("ARK_MANAGEMENT_CREDENTIAL_FILE"))
-	if err != nil {
-		return err
-	}
-	if err = adminportal.ResolvePromptModels(ctx, &revision.Policy, inventory); err != nil {
+	if err = prompteval.BindTextModel(revision.Policy.Journal, cost.JournalArk); err != nil {
 		return err
 	}
 	judge := revision.Policy.Journal.Organize.Pro
@@ -136,7 +131,7 @@ func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string) error {
 	hash := sha256.Sum256(raw)
 	digest := hex.EncodeToString(hash[:])
 	if args[0] == "preview" {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"digest": digest, "samples": len(plan.Samples), "maximumCalls": plan.MaximumCalls, "reservedCNY": float64(plan.ReservedNanos) / 1e9, "models": []string{plan.Candidates[0].Revision.Policy.Journal.Organize.Lite.Model, plan.Candidates[0].Revision.Policy.Journal.Organize.Pro.Model, plan.Candidates[0].Revision.Policy.Journal.Voice.Parameters.Model}})
+		return json.NewEncoder(out).Encode(map[string]any{"digest": digest, "samples": len(plan.Samples), "maximumCalls": plan.MaximumCalls, "reservedCNY": float64(plan.ReservedNanos) / 1e9, "models": []string{plan.Candidates[0].Revision.Policy.Journal.Organize.Lite.Model, plan.Candidates[0].Revision.Policy.Journal.Organize.Pro.Model, plan.Candidates[0].Revision.Policy.Journal.Voice.Parameters.Model}})
 	}
 	if digest != args[1] {
 		return errors.New("preview changed; preview again before reserving budget")
@@ -145,5 +140,5 @@ func syntheticEvaluation(ctx context.Context, db *sql.DB, args []string) error {
 	if err != nil {
 		return fmt.Errorf("reserve synthetic evaluation: %w", err)
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"id": run.ID, "status": run.Status})
+	return json.NewEncoder(out).Encode(map[string]any{"id": run.ID, "status": run.Status})
 }

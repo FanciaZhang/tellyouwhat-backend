@@ -34,6 +34,9 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	store := &promptconfig.Store{DB: db}
 	scope := "journal"
 	policy := promptconfig.Defaults("ep-test", "ep-test", "ep-test", 90)["journal"]
+	light := policy.Journal.Organize.Lite
+	light.Model = "ep-retired-lightweight"
+	policy.Journal.Voice.Lightweight = &light
 	if err := store.Initialize(ctx, scope, policy, now); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +92,13 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	check(call("GET", root+"/samples", nil, true, false, ""), 403)
 	repo.user.Role = adminauth.RoleAdmin
 	check(call("GET", root+"/samples", nil, true, false, ""), 200)
+	for _, path := range []string{"?scope=journal", "/history?scope=journal", "/revisions/" + current.ID} {
+		res := call("GET", "/api/v1/ai/prompts"+path, nil, true, false, "")
+		check(res, 200)
+		if bytes.Contains(res.Body.Bytes(), []byte("ep-test")) || bytes.Contains(res.Body.Bytes(), []byte("ep-retired-")) {
+			t.Fatalf("prompt editor exposes historical endpoints at %s", path)
+		}
+	}
 	input := evaluationInput{SampleIDs: []string{prompteval.Builtins()[0].ID, prompteval.Builtins()[1].ID, prompteval.Builtins()[2].ID}}
 	raw, _ := json.Marshal(map[string]any{"sampleIDs": input.SampleIDs, "candidates": []any{map[string]any{"revision": current.ID, "label": "当前版"}}})
 	_ = json.Unmarshal(raw, &input)
@@ -102,6 +112,9 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	_ = json.Unmarshal(res.Body.Bytes(), &preview)
 	if preview.Plan.Judge.Model != promptconfig.JournalTextModel || preview.Plan.Candidates[0].Revision.Policy.Journal.Organize.Lite.Model != promptconfig.JournalTextModel {
 		t.Fatal("trial did not follow Journal text model")
+	}
+	if light := preview.Plan.Candidates[0].Revision.Policy.Journal.Voice.Lightweight; light == nil || light.Model != promptconfig.JournalTextModel || light.Price == nil || *light.Price != s.config.EvaluationTextPrice {
+		t.Fatal("trial reused historical lightweight model or price")
 	}
 	if preview.Token == "" || preview.Plan.MaximumCalls != 6 {
 		t.Fatal("preview did not freeze scale")
@@ -139,6 +152,9 @@ func TestEvaluationHTTPPreviewReplayAndPublicationGate(t *testing.T) {
 	res = call("POST", root+"/preview", in, true, true, "")
 	check(res, 200)
 	_ = json.Unmarshal(res.Body.Bytes(), &preview)
+	if light := preview.Plan.Candidates[0].Revision.Policy.Journal.Voice.Lightweight; light == nil || light.Model != parameter.Model || light.Price == nil {
+		t.Fatal("comparison still contains a historical lightweight endpoint")
+	}
 	if preview.Plan.Candidates[0].Revision.ID == current.ID || preview.Plan.Candidates[0].SourceRevision != current.ID {
 		t.Fatal("model override can certify original revision")
 	}

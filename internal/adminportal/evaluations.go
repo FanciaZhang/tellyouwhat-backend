@@ -27,22 +27,6 @@ type evaluationInput struct {
 	} `json:"candidates"`
 }
 
-// A normal trial uses the same text provider and tariff as the App.
-// Explicit, comparison-only candidates are resolved independently.
-func (s *Server) bindEvaluationModel(j *promptconfig.Journal) error {
-	price := s.config.EvaluationTextPrice
-	if j == nil || !price.Valid() {
-		return prompteval.ErrInvalid
-	}
-	j.BindTextModel()
-	for _, params := range []*promptconfig.Parameters{&j.Organize.Lite, &j.Organize.Pro, &j.Voice.Parameters, j.Voice.Lightweight} {
-		if params != nil {
-			params.Price = &price
-		}
-	}
-	return nil
-}
-
 func (s *Server) evaluationAccess(c *gin.Context, write bool) (adminauth.Authenticated, bool) {
 	a, ok := s.voiceDebugAccess(c, write)
 	if !ok {
@@ -207,11 +191,14 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 			if err := s.resolvePromptModels(c.Request.Context(), &r.Policy); err != nil {
 				return empty, err
 			}
+			if light := r.Policy.Journal.Voice.Lightweight; light != nil {
+				*light = r.Policy.Journal.Voice.Parameters
+			}
 			r.ID = "comparison:" + evaluationDigest(struct {
 				ID     string
 				Policy promptconfig.Policy
 			}{source, r.Policy})
-		} else if err := s.bindEvaluationModel(r.Policy.Journal); err != nil {
+		} else if err := prompteval.BindTextModel(r.Policy.Journal, s.config.EvaluationTextPrice); err != nil {
 			return empty, err
 		}
 		candidates = append(candidates, prompteval.Candidate{Revision: r, Label: v.Label, SourceRevision: source})
@@ -226,7 +213,7 @@ func (s *Server) evaluationPlan(c *gin.Context, in evaluationInput) (prompteval.
 	if err != nil {
 		return empty, err
 	}
-	if err = s.bindEvaluationModel(current.Policy.Journal); err != nil {
+	if err = prompteval.BindTextModel(current.Policy.Journal, s.config.EvaluationTextPrice); err != nil {
 		return empty, err
 	}
 	judge := current.Policy.Journal.Organize.Pro

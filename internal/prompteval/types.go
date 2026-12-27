@@ -210,6 +210,21 @@ type Run struct {
 	Items     []Item    `json:"items"`
 }
 
+// BindTextModel uses the same text model and tariff for CLI and web trials.
+// Explicit, comparison-only candidates are resolved independently.
+func BindTextModel(j *promptconfig.Journal, price costcontrol.TokenPrice) error {
+	if j == nil || !price.Valid() {
+		return ErrInvalid
+	}
+	j.BindTextModel()
+	for _, params := range []*promptconfig.Parameters{&j.Organize.Lite, &j.Organize.Pro, &j.Voice.Parameters, j.Voice.Lightweight} {
+		if params != nil {
+			params.Price = &price
+		}
+	}
+	return nil
+}
+
 func Prepare(samples []Sample, candidates []Candidate, judge promptconfig.Parameters, speechPrice costcontrol.DurationPrice) (Plan, error) {
 	p := Plan{Samples: samples, Candidates: candidates, Judge: judge, Rubric: RubricVersion, Requests: []json.RawMessage{}}
 	if len(samples) < 1 || len(samples) > 20 || len(candidates) < 1 || len(candidates) > 2 || judge.Validate() != nil || judge.Price == nil {
