@@ -29,7 +29,9 @@ READ_ALOUD_SETTINGS = {'JOURNAL_TTS_ENABLED', 'JOURNAL_TTS_API_KEY_FILE', 'JOURN
                        'JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS', 'JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE'}
 SETTINGS = set(FIXED) | set(RESOURCE_KEYS) | {'JOURNAL_ALLOWED_APP_BUILDS', 'JOURNAL_RECORDING_ENABLED'} | READ_ALOUD_SETTINGS
 READ_ALOUD_OVERLAY = 'compose.platform-read-aloud-test.yaml'
-READ_ALOUD_OVERLAY_SHA256 = '54097d3626c2ea8474d5bbbf856f70879a54db20110ce19e827870d590168d76'
+READ_ALOUD_OVERLAY_SHA256 = 'cb5a7e5b875b5f933810db763a8b45ccd2bb31b56330c94b9215cfa7f14bc71c'
+PREVIOUS_READ_ALOUD_OVERLAY_SHA256 = '54097d3626c2ea8474d5bbbf856f70879a54db20110ce19e827870d590168d76'
+READ_ALOUD_OVERLAYS = {READ_ALOUD_OVERLAY_SHA256, PREVIOUS_READ_ALOUD_OVERLAY_SHA256}
 READ_ALOUD_FILES = {READ_ALOUD_OVERLAY: 32768}
 BACKEND_ROOT = Path('/opt/tellyouwhat/backend')
 PRIVATE_BASE = Path('/opt/tellyouwhat/journal-read-aloud')
@@ -143,26 +145,39 @@ def validate_read_aloud_overlay(folder, archive):
     except KeyError as error:
         raise OperationError('Journal read-aloud overlay is absent from its source') from error
     if (source is None or source.read() != body
-            or hashlib.sha256(body).hexdigest() != READ_ALOUD_OVERLAY_SHA256):
+            or hashlib.sha256(body).hexdigest() not in READ_ALOUD_OVERLAYS):
         raise OperationError('Journal read-aloud overlay differs from its reviewed source')
+
+
+def read_aloud_digest(folder):
+    return hashlib.sha256((folder / READ_ALOUD_OVERLAY).read_bytes()).hexdigest()
 
 
 def prepare_read_aloud(runtime, folder):
     if read_aloud_selected(folder):
+        if read_aloud_digest(folder) != READ_ALOUD_OVERLAY_SHA256:
+            raise OperationError('Journal read-aloud requires the current isolated test mount')
         runtime.execute('journal-read-aloud-private-prepare', ['sudo', '-n', 'python3', '-B', str(Path(__file__).resolve()),
                                                              str(folder / 'runtime.env')])
 
 
 def verify_read_aloud(container, folder, service):
-    mounts = [m for m in container.get('Mounts', []) if m.get('Destination') == '/journal-read-aloud']
+    directory = PRIVATE_BASE / 'development'
+    mounts = [m for m in container.get('Mounts', [])
+              if m.get('Destination') == '/journal-read-aloud' or m.get('Destination', '').startswith('/journal-read-aloud/')
+              or m.get('Source') == str(directory) or m.get('Source', '').startswith(str(directory) + '/')]
     config = container.get('Config', {})
     env = dict(e.split('=', 1) for e in config.get('Env', []) if '=' in e)
     selected = read_aloud_selected(folder)
     if service == 'gateway' and selected:
         app = read_environment(folder / 'runtime.env')
+        expected = {'/journal-read-aloud': str(directory)}
+        # The retained release may still have the directory-only mount during recovery.
+        if read_aloud_digest(folder) != PREVIOUS_READ_ALOUD_OVERLAY_SHA256:
+            expected[KEY_FILE] = str(directory / Path(key_file(app)).name)
         if (config.get('User') != '65532:65532' or env.get('APP_ENV') != 'development'
-                or len(mounts) != 1 or mounts[0].get('Source') != str(PRIVATE_BASE / 'development')
-                or mounts[0].get('Type') != 'bind' or mounts[0].get('RW') is not False
+                or len(mounts) != len(expected) or {m.get('Destination'): m.get('Source') for m in mounts} != expected
+                or any(m.get('Type') != 'bind' or m.get('RW') is not False for m in mounts)
                 or any(env.get(k, '') != app.get(k, '') for k in READ_ALOUD_SETTINGS)):
             raise OperationError('Journal read-aloud test mount or gateway configuration is invalid')
     elif (mounts or service == 'worker' and selected and any(

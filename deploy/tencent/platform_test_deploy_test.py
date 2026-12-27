@@ -109,13 +109,14 @@ class PlatformTestBootstrapTests(unittest.TestCase):
             archive.addfile(item, io.BytesIO(contents))
         self.save()
 
-    def enable_read_aloud(self):
+    def enable_read_aloud(self, *, previous=False):
         self.enable_journal()
         self.app.update(JOURNAL_TTS_ENABLED='true', JOURNAL_TTS_API_KEY_FILE=dev.journal.KEY_FILE,
                         JOURNAL_TTS_MONTHLY_CHARACTERS='10000', JOURNAL_TTS_PREVIEW_DAILY_CHARACTERS='1000',
                         JOURNAL_READ_ALOUD_SIMULATOR_CREDENTIALS_FILE=dev.journal.SIMULATOR_FILE)
         name = dev.journal.READ_ALOUD_OVERLAY
-        body = (Path(__file__).resolve().parents[2] / name).read_bytes()
+        path = Path(__file__).parent / 'testdata/previous-platform-read-aloud-test.yaml' if previous else Path(__file__).resolve().parents[2] / name
+        body = path.read_bytes()
         (self.folder / name).write_bytes(body)
         with tarfile.open(self.folder / 'source.tar', 'a') as archive:
             item = tarfile.TarInfo(name)
@@ -526,6 +527,10 @@ class PlatformTestBootstrapTests(unittest.TestCase):
                         container['Config']['User'] = '65532:65532'
                         container.setdefault('Mounts', []).append({'Type': 'bind', 'Source': str(dev.journal.PRIVATE_BASE / 'development'),
                                                                   'Destination': '/journal-read-aloud', 'RW': False})
+                        if dev.journal.read_aloud_digest(folder) == dev.journal.READ_ALOUD_OVERLAY_SHA256:
+                            key = dev.read_environment(folder / 'compose.env').get('PLATFORM_TEST_TTS_KEY_NAME', 'api-key.txt')
+                            container['Mounts'].append({'Type': 'bind', 'Source': str(dev.journal.PRIVATE_BASE / 'development' / key),
+                                                        'Destination': '/journal-read-aloud/api-key.txt', 'RW': False})
                     else:
                         env.update({k: 'false' if k == 'JOURNAL_TTS_ENABLED' else '' for k in dev.journal.READ_ALOUD_SETTINGS})
                     container['Config']['Env'] = [k + '=' + v for k, v in env.items()]
@@ -881,12 +886,45 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(OperationError, 'reviewed source'):
             dev.selection(self.runtime, self.source)
 
+    def test_retained_read_aloud_directory_can_roll_back_but_cannot_be_redeployed(self):
+        self.enable_read_aloud(previous=True)
+        self.assertEqual(dev.journal.read_aloud_digest(self.folder), dev.journal.PREVIOUS_READ_ALOUD_OVERLAY_SHA256)
+        dev.selection(self.runtime, self.source)
+        self.prepare_update()
+        with self.assertRaisesRegex(OperationError, 'current isolated test mount'):
+            self.update()
+        self.assertFalse(any(c.args[0] == 'platform-test-update-start' for c in self.runtime.execute.call_args_list))
+        self.enable_read_aloud()
+        with self.assertRaisesRegex(OperationError, 'failed activation'):
+            self.update(ready_error=[OperationError('failed activation'), None])
+        self.assertIn('platform-test-rollback-check-gateway', [c.args[0] for c in self.runtime.execute.call_args_list])
+
+    def test_migrated_read_aloud_masks_the_previous_key_and_keeps_live_revocations(self):
+        self.prepare_rotation()
+        self.stage_rotation()
+        directory = dev.journal.PRIVATE_BASE / 'development'
+        key = {'Type': 'bind', 'Source': str(directory / 'api-key-v2.txt'),
+               'Destination': '/journal-read-aloud/api-key.txt', 'RW': False}
+        registry = {'Type': 'bind', 'Source': str(directory), 'Destination': '/journal-read-aloud', 'RW': False}
+        env = ['APP_ENV=development'] + [k + '=' + v for k, v in self.app.items() if k in dev.journal.READ_ALOUD_SETTINGS]
+        container = {'Config': {'User': '65532:65532', 'Env': env}, 'Mounts': [key, registry]}
+        dev.journal.verify_read_aloud(container, self.folder, 'gateway')
+        for mounts in ([registry], [key], [registry, dict(key, Source=str(directory / 'api-key.txt'))],
+                       [registry, dict(key, RW=True)], [registry, dict(key, Destination='/journal-read-aloud/api-key-v2.txt')],
+                       [registry, key, dict(key, Destination='/other')], [registry, key, key]):
+            with self.subTest(mounts=mounts), self.assertRaises(OperationError):
+                dev.journal.verify_read_aloud(dict(container, Mounts=mounts), self.folder, 'gateway')
+        with self.assertRaises(OperationError):
+            dev.journal.verify_read_aloud({'Mounts': [dict(key, Destination='/other')]}, self.folder, 'worker')
+
     def test_read_aloud_mount_never_reaches_worker_or_an_unselected_gateway(self):
         self.enable_read_aloud()
         mount = {'Type': 'bind', 'Source': str(dev.journal.PRIVATE_BASE / 'development'),
                  'Destination': '/journal-read-aloud', 'RW': False}
         env = ['APP_ENV=development'] + [k + '=' + v for k, v in self.app.items() if k in dev.journal.READ_ALOUD_SETTINGS]
-        container = {'Config': {'User': '65532:65532', 'Env': env}, 'Mounts': [mount]}
+        key = {'Type': 'bind', 'Source': str(dev.journal.PRIVATE_BASE / 'development/api-key.txt'),
+               'Destination': dev.journal.KEY_FILE, 'RW': False}
+        container = {'Config': {'User': '65532:65532', 'Env': env}, 'Mounts': [mount, key]}
         dev.journal.verify_read_aloud(container, self.folder, 'gateway')
         with self.assertRaises(OperationError):
             dev.journal.verify_read_aloud(container, self.folder, 'worker')

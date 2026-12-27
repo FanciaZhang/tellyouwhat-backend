@@ -91,6 +91,12 @@ class PlatformTestRecoveryTests(unittest.TestCase):
         self.runtime.execute.assert_not_called()
 
     def test_read_aloud_recovery_requires_its_selected_readonly_overlay(self):
+        for path in (Path(__file__).resolve().parents[2] / artifacts.journal.READ_ALOUD_OVERLAY,
+                     Path(__file__).parent / 'testdata/previous-platform-read-aloud-test.yaml'):
+            with self.subTest(overlay=path.name):
+                self.read_aloud_recovery_recipe(path)
+
+    def read_aloud_recovery_recipe(self, path):
         names = {'state.json', 'owner.json', 'database.env', 'backup.env',
                  *('current/' + name for name in (*artifacts.FILES, 'selection.json')),
                  'checkpoint/mysql-20261016T000000Z-abcdef.sql.gz.enc',
@@ -100,7 +106,7 @@ class PlatformTestRecoveryTests(unittest.TestCase):
         contents['current/runtime.env'] = ('JOURNAL_TTS_ENABLED=true\nJOURNAL_TTS_API_KEY_FILE=' + journal.KEY_FILE
             + '\nJOURNAL_TTS_MONTHLY_CHARACTERS=10000\nJOURNAL_TTS_PREVIEW_DAILY_CHARACTERS=1000\n').encode()
         overlay = 'current/' + journal.READ_ALOUD_OVERLAY
-        contents[overlay] = (Path(__file__).resolve().parents[2] / journal.READ_ALOUD_OVERLAY).read_bytes()
+        contents[overlay] = path.read_bytes()
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode='w') as archive:
             for name, content in contents.items():

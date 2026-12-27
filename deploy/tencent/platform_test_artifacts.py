@@ -107,7 +107,7 @@ def verify_recovery(archive, hashes):
     if bool(app.get('JOURNAL_TTS_API_KEY_FILE')) != (overlay in hashes):
         raise OperationError('platform test read-aloud recovery mount is incomplete')
     if overlay in hashes:
-        if hashes[overlay] != journal.READ_ALOUD_OVERLAY_SHA256:
+        if hashes[overlay] not in journal.READ_ALOUD_OVERLAYS:
             raise OperationError('platform test read-aloud recovery overlay is unreviewed')
         expected.add(overlay)
     storekit = 'current/' + STOREKIT_OVERLAY
