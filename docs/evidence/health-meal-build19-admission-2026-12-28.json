@@ -1,0 +1,16 @@
+{
+  "state": "planned",
+  "environment": "test",
+  "previousTestSource": "9e9c7b3f311fb4bb9086937d69fcfddf3cca9fa2",
+  "onlyAddedBuild": {
+    "HEALTH_ALLOWED_APP_BUILDS": "19"
+  },
+  "appSource": "f9b606db6cb28b84035f9ecb9c5a8e5729844af3",
+  "bundleID": "cn.tellyouwhat.healthapp.dev",
+  "version": "1.7.3",
+  "ipaSHA256": "273898878307cb4046ab2dcccbfb318b0b23f7603fedd1834319366d96d748b8",
+  "runtimeCodeChanges": false,
+  "migrations": false,
+  "productionChanges": false,
+  "purpose": "Enable development enrollment for the Health meal intake editing performance update."
+}
