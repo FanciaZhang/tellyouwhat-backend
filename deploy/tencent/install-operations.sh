@@ -5,7 +5,15 @@ backend_dir=/opt/tellyouwhat/backend
 deploy_user=$(stat -c '%U' "$backend_dir")
 test "$deploy_user" != root
 id "$deploy_user" >/dev/null
-test -f "$backend_dir/.env.production"
+# A registered blue/green deployment selects its own private environment at
+# each run. Do not copy the retired root environment into the service.
+if [[ -f "$backend_dir/.operations/blue-green.json" ]]; then
+  operation_config='Environment=TELLYOUWHAT_REQUIRE_ACTIVE_SLOT=1'
+else
+  test -f "$backend_dir/.env.production"
+  operation_config="LoadCredential=production-env:$backend_dir/.env.production
+Environment=TELLYOUWHAT_ENV_FILE=%d/production-env"
+fi
 test -f "$backend_dir/deploy/tencent/operations.py"
 unit_dir=$(mktemp -d)
 trap 'rm -rf "$unit_dir"' EXIT
@@ -21,8 +29,7 @@ Wants=network-online.target
 Type=oneshot
 User=$deploy_user
 WorkingDirectory=$backend_dir
-LoadCredential=production-env:$backend_dir/.env.production
-Environment=TELLYOUWHAT_ENV_FILE=%d/production-env
+$operation_config
 PrivateMounts=true
 ExecStart=/usr/bin/python3 $backend_dir/deploy/tencent/operations.py %i
 TimeoutStartSec=40min

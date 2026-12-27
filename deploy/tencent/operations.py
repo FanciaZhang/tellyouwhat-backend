@@ -22,7 +22,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        runtime = Runtime(args.backend_dir, environment_file=args.environment_file)
+        runtime = Runtime(args.backend_dir, environment_file=args.environment_file,
+                          require_active_slot=os.getenv("TELLYOUWHAT_REQUIRE_ACTIVE_SLOT") == "1")
         if args.operation == "status":
             result = json.loads((runtime.state / "health.json").read_text())
             if result.get("passed") is not True or not 0 <= time.time() - result.get("completed_at", 0) <= 180:

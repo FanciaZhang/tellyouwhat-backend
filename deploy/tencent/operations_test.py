@@ -3,6 +3,8 @@ import gzip
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -376,6 +378,45 @@ class BackupSafetyTests(unittest.TestCase):
         source.write_text("SECRET=" + value + "\n")
         self.assertEqual(read_environment(source)["SECRET"], value)
         self.assertFalse(target.exists())
+
+    def test_scheduled_operation_entrypoint_requires_its_slot_before_reporting_status(self):
+        self.runtime.record("health", passed=True)
+        args = [sys.executable, "-B", str(Path(__file__).with_name("operations.py")), "status",
+                "--backend-dir", str(self.backend)]
+        env = {**os.environ, "TELLYOUWHAT_REQUIRE_ACTIVE_SLOT": "1"}
+        missing = subprocess.run(args, env=env, capture_output=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("active release slot", json.loads(missing.stdout)["error"])
+        folder = self.backend / ".slots/blue/release"
+        folder.mkdir(parents=True)
+        (folder / ".env.production").write_text("SLOT=blue\n")
+        (self.backend / ".env.production").unlink()
+        (self.runtime.state / "blue-green.json").write_text('{"current":{"path":".slots/blue/release"}}')
+        active = subprocess.run(args, env=env, capture_output=True, check=True)
+        self.assertTrue(json.loads(active.stdout)["passed"])
+
+    def test_scheduled_operations_cannot_fall_back_to_a_retired_environment(self):
+        state = self.runtime.state / "blue-green.json"
+        for missing in (None, "."):
+            if missing:
+                state.write_text(json.dumps({"current": {"path": missing}}))
+            with self.assertRaisesRegex(OperationError, "active release slot"):
+                Runtime(self.backend, require_active_slot=True)
+        (self.backend / ".env.production").write_text("invalid retired configuration")
+        for slot in ("blue", "green"):
+            folder = self.backend / ".slots" / slot / "release"
+            folder.mkdir(parents=True)
+            (folder / ".env.production").write_text("SLOT=" + slot + "\n")
+            state.write_text(json.dumps({"current": {"path": str(folder.relative_to(self.backend))}}))
+            if slot == "blue":
+                runtime = Runtime(self.backend, require_active_slot=True)
+            else:
+                runtime.refresh()
+            self.assertEqual(runtime.config, {"SLOT": slot})
+            self.assertIn(str(folder.resolve() / ".env.production"), runtime.compose("config"))
+        state.unlink()
+        with self.assertRaisesRegex(OperationError, "active release slot"):
+            runtime.refresh()
 
     def test_explicit_environment_file_reaches_child_process_without_global_changes(self):
         credential = self.root / "production-credential"

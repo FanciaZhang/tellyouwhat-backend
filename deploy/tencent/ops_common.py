@@ -147,7 +147,8 @@ def compose_command(root, environment_file):
 
 
 class Runtime:
-    def __init__(self, backend_dir, backup_dir=None, environment_file=None):
+    def __init__(self, backend_dir, backup_dir=None, environment_file=None, *, require_active_slot=False):
+        self.require_active_slot = require_active_slot
         self.root = Path(backend_dir).resolve()
         self.base_environment_file = Path(environment_file or self.root / ".env.production").resolve()
         self.state = self.root / ".operations"
@@ -166,6 +167,8 @@ class Runtime:
                 raise OperationError("invalid active slot path")
             self.compose_root = path
             self.environment_file = path / ".env.production"
+        if self.require_active_slot and self.compose_root == self.root:
+            raise OperationError("scheduled operation requires an active release slot")
         self.config = read_environment(self.environment_file)
 
     @contextlib.contextmanager
