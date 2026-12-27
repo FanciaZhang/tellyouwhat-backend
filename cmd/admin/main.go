@@ -123,6 +123,10 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
+		aliases, err := platformconfig.HealthEndpointAliases()
+		if err != nil {
+			return err
+		}
 		endpoints := make(map[contracts.Operation]string)
 		for _, op := range contracts.OperationValues() {
 			endpoints[op] = os.Getenv("HEALTH_ARK_ENDPOINT_" + strings.ToUpper(string(op)))
@@ -140,9 +144,9 @@ func run(logger *slog.Logger) error {
 				shared[id] = true
 			}
 		}
-		ai = &adminportal.AIConfig{WritesEnabled: strings.EqualFold(os.Getenv("AI_CONFIG_WRITES_ENABLED"), "true"), SharedEndpoints: shared, TimeoutSeconds: timeout, Store: aiconfig.MySQLStore{DB: database}, Inventory: client, Endpoints: endpoints}
+		ai = &adminportal.AIConfig{WritesEnabled: strings.EqualFold(os.Getenv("AI_CONFIG_WRITES_ENABLED"), "true"), SharedEndpoints: shared, TimeoutSeconds: timeout, Store: aiconfig.MySQLStore{DB: database, Aliases: aliases}, Inventory: client, Endpoints: endpoints}
 		probe := arkprovider.New(arkprovider.Config{BaseURL: "https://ark.cn-beijing.volces.com", APIKey: os.Getenv("HEALTH_ARK_API_KEY")}, nil, nil)
-		ai.Rollouts = &airollout.Service{Configurations: ai.Store, Compatibility: &airollout.Compatibility{Probe: probe}, Store: airollout.Store{DB: database}, Cloud: client, Endpoints: endpoints, Shared: shared, WritesEnabled: strings.EqualFold(os.Getenv("AI_ENDPOINT_WRITES_ENABLED"), "true")}
+		ai.Rollouts = &airollout.Service{Aliases: aliases, Configurations: ai.Store, Compatibility: &airollout.Compatibility{Probe: probe}, Store: airollout.Store{DB: database}, Cloud: client, Endpoints: endpoints, Shared: shared, WritesEnabled: strings.EqualFold(os.Getenv("AI_ENDPOINT_WRITES_ENABLED"), "true")}
 
 	}
 	background, stopBackground := context.WithCancel(context.Background())

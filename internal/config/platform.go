@@ -67,6 +67,7 @@ type AppConfig struct {
 	AllowedBuilds          map[string]struct{}
 	SchemaManifestPath     string
 	Ark                    ark.Config
+	EndpointAliases        contracts.EndpointAliases
 	JournalAI              JournalAIConfig
 	VoiceEnabled           bool
 	VoiceASR               voice.ASRConfig
@@ -278,6 +279,10 @@ func loadPlatformApp(prefix string, defaults appDefaults, environment, commonTea
 			return AppConfig{}, err
 		}
 		config.FreeRecognitionQuota = freeRecognitionQuota
+		config.EndpointAliases, err = HealthEndpointAliases()
+		if err != nil {
+			return AppConfig{}, err
+		}
 		config.Ark = ark.Config{
 			BaseURL: prefixedValue(prefix, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com"),
 			APIKey:  prefixedValue(prefix, "ARK_API_KEY", ""),

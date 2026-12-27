@@ -27,7 +27,7 @@ func (s *Service) Requirements(ctx context.Context, endpoint string) ([]Requirem
 	required := map[Requirement]bool{}
 	add := func(op contracts.Operation, p *contracts.ExecutionPolicy) {
 		if p != nil {
-			if p.Endpoint == endpoint {
+			if s.Aliases.Resolve(p.Endpoint) == endpoint {
 				required[Requirement{op, p.ReasoningEffort, p.WebSearchEnabled}] = true
 			}
 		} else if s.Endpoints[op] == endpoint {

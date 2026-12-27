@@ -126,3 +126,69 @@ func TestBudgetedProviderFreezesAttemptPriceAndKeepsUnknownModelReservation(t *t
 		t.Fatal("unavailable pricing reached provider")
 	}
 }
+
+type endpointProbe struct {
+	providerStub
+	check func(contracts.Request)
+}
+
+func (p *endpointProbe) Complete(ctx context.Context, r contracts.Request) (Response, error) {
+	p.check(r)
+	return p.providerStub.Complete(ctx, r)
+}
+func (p *endpointProbe) Stream(ctx context.Context, r contracts.Request, yield func(StreamEvent) error) error {
+	p.check(r)
+	return p.providerStub.Stream(ctx, r, yield)
+}
+
+func TestEndpointMigrationBindsQueuedJobBeforeBillingAndInference(t *testing.T) {
+	ctx := context.Background()
+	old := contracts.ExecutionPolicy{Version: "original", Endpoint: "ep-previous", ReasoningEffort: "low", TimeoutSeconds: 120}
+	r, err := (contracts.Request{Operation: contracts.OperationMealTextCapture, Prompt: "synthetic"}).FreezeOutputBudget().WithExecutionPolicy(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := contracts.MarshalJobRequest(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = contracts.UnmarshalJobRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := costcontrol.New(&providerBudgetStore{}, costcontrol.Limits{MaxConcurrent: 2, LeaseDuration: time.Minute}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := old
+	want.Endpoint = "ep-active"
+	count := 0
+	check := func(req contracts.Request) {
+		t.Helper()
+		if req.ExecutionPolicy == nil || *req.ExecutionPolicy != want || req.OutputBudget != r.OutputBudget {
+			t.Fatal("wrong binding or changed job options")
+		}
+		count++
+	}
+	p := &endpointProbe{providerStub: providerStub{response: Response{ActualModel: "synthetic", InputTokens: 10, OutputTokens: 1}}, check: check}
+	price := costcontrol.TokenPrice{InputNanosPerMillionTokens: 1_000_000_000, OutputNanosPerMillionTokens: 2_000_000_000}
+	client := NewBudgetedClient(p, c, "health", price)
+	client.EndpointAliases = contracts.EndpointAliases{"ep-previous": "ep-active"}
+	client.ResolvePrice = func(_ context.Context, req contracts.Request) (*costcontrol.TokenPrice, error) {
+		check(req)
+		return &price, nil
+	}
+	client.RecordModel = func(_ context.Context, req contracts.Request, _ string, _ costcontrol.TokenPrice) bool {
+		check(req)
+		return true
+	}
+	if _, err = client.Complete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = client.Stream(ctx, r, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if count != 6 || *r.ExecutionPolicy != old {
+		t.Fatal("lost callback or mutated old queue snapshot", count)
+	}
+}

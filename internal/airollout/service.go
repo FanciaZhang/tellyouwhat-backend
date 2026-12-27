@@ -25,6 +25,7 @@ type Cloud interface {
 	RollbackRolling(context.Context, string) error
 }
 type Service struct {
+	Aliases        contracts.EndpointAliases
 	Configurations aiconfig.CurrentReader
 	Compatibility  *Compatibility
 	Store          Store

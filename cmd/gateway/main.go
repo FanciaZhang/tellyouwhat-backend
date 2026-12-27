@@ -346,7 +346,7 @@ func storageForApp(platform config.PlatformConfig, shared sharedStorage, appConf
 		voiceOrganizations: &voicestore.Store{Database: shared.database, Cipher: shared.cipher},
 		voiceCatalog:       &readaloud.CatalogStore{DB: shared.database},
 		operations:         ops,
-		executionPolicies:  aiconfig.Resolver{Store: aiconfig.MySQLStore{DB: shared.database}},
+		executionPolicies:  aiconfig.Resolver{Store: aiconfig.MySQLStore{DB: shared.database, Aliases: appConfig.EndpointAliases}},
 		attemptPrices:      (airollout.Store{DB: shared.database}).Reservation(arkEndpoints(appConfig.Ark)),
 		attemptModels:      (airollout.Store{DB: shared.database}).RecordModel(arkEndpoints(appConfig.Ark)),
 		nonces:             redisstore.NewNonceStore(shared.redis, appID), keys: mysqlstore.NewKeyRepository(shared.database, appID),
@@ -516,6 +516,7 @@ func buildAppHandler(
 		var modelProvider providerapi.Client = ark.New(appConfig.Ark, http.DefaultClient, tosStore)
 		if costController != nil {
 			budgeted := providerapi.NewBudgetedClient(modelProvider, costController, string(app.ID), platform.AICost.HealthArk)
+			budgeted.EndpointAliases = appConfig.EndpointAliases
 			budgeted.ReserveAttempt = storage.attemptPrices
 			budgeted.RecordModel = storage.attemptModels
 			modelProvider = budgeted

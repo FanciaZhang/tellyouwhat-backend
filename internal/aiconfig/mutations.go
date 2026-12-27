@@ -61,7 +61,7 @@ func (s MySQLStore) Replay(ctx context.Context, m Mutation, action string, body 
 		return nil, ErrConflict
 	}
 	var r Revision
-	if err = json.Unmarshal(raw, &r); err != nil {
+	if err = s.decode(raw, &r); err != nil {
 		return nil, err
 	}
 	return &r, nil
@@ -95,7 +95,7 @@ func (s MySQLStore) mutate(ctx context.Context, m Mutation, action string, body 
 	}
 	if state == "completed" {
 		var r Revision
-		if err = json.Unmarshal(raw, &r); err != nil {
+		if err = s.decode(raw, &r); err != nil {
 			return r, err
 		}
 		return r, tx.Commit()
@@ -145,7 +145,7 @@ func (s MySQLStore) Publish(ctx context.Context, p Publication, m Mutation, now 
 		if current != p.BaseVersion {
 			return Revision{}, ErrConflict
 		}
-		r, err := scanRevision(tx.QueryRowContext(ctx, `SELECT document,published_at FROM health_ai_config_revisions WHERE id=? AND operation=?`, p.Revision, p.Operation))
+		r, err := s.scanRevision(tx.QueryRowContext(ctx, `SELECT document,published_at FROM health_ai_config_revisions WHERE id=? AND operation=?`, p.Revision, p.Operation))
 		if err != nil {
 			return Revision{}, err
 		}
@@ -163,7 +163,7 @@ func (s MySQLStore) Publish(ctx context.Context, p Publication, m Mutation, now 
 	})
 }
 
-func scanRevision(row *sql.Row) (*Revision, error) {
+func (s MySQLStore) scanRevision(row *sql.Row) (*Revision, error) {
 	var raw []byte
 	var published sql.NullTime
 	if err := row.Scan(&raw, &published); err != nil {
@@ -173,7 +173,7 @@ func scanRevision(row *sql.Row) (*Revision, error) {
 		return nil, err
 	}
 	var r Revision
-	if err := json.Unmarshal(raw, &r); err != nil {
+	if err := s.decode(raw, &r); err != nil {
 		return nil, err
 	}
 	if published.Valid {
@@ -182,7 +182,7 @@ func scanRevision(row *sql.Row) (*Revision, error) {
 	return &r, nil
 }
 func (s MySQLStore) Get(ctx context.Context, op contracts.Operation, id string) (*Revision, error) {
-	return scanRevision(s.DB.QueryRowContext(ctx, `SELECT document,published_at FROM health_ai_config_revisions WHERE id=? AND operation=?`, id, op))
+	return s.scanRevision(s.DB.QueryRowContext(ctx, `SELECT document,published_at FROM health_ai_config_revisions WHERE id=? AND operation=?`, id, op))
 }
 func (s MySQLStore) HistoryPage(ctx context.Context, op contracts.Operation, cursor string) (HistoryPage, error) {
 	args := []any{op}
@@ -212,7 +212,7 @@ func (s MySQLStore) HistoryPage(ctx context.Context, op contracts.Operation, cur
 			return HistoryPage{}, err
 		}
 		var r Revision
-		if err := json.Unmarshal(raw, &r); err != nil {
+		if err := s.decode(raw, &r); err != nil {
 			return HistoryPage{}, err
 		}
 		if published.Valid {

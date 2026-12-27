@@ -117,6 +117,7 @@ func run(logger *slog.Logger) error {
 			endpoints[op] = route.Model
 		}
 		budgeted := providerapi.NewBudgetedClient(modelProvider, costController, appID, platform.AICost.HealthArk)
+		budgeted.EndpointAliases = app.EndpointAliases
 		budgeted.ReserveAttempt = (airollout.Store{DB: database}).Reservation(endpoints)
 		budgeted.RecordModel = (airollout.Store{DB: database}).RecordModel(endpoints)
 		modelProvider = budgeted

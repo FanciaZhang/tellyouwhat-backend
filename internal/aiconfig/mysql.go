@@ -8,7 +8,18 @@ import (
 	"github.com/tellyouwhat/backend/internal/contracts"
 )
 
-type MySQLStore struct{ DB *sql.DB }
+type MySQLStore struct {
+	DB      *sql.DB
+	Aliases contracts.EndpointAliases
+}
+
+func (s MySQLStore) decode(raw []byte, r *Revision) error {
+	if err := json.Unmarshal(raw, r); err != nil {
+		return err
+	}
+	r.Policy.Endpoint = s.Aliases.Resolve(r.Policy.Endpoint)
+	return nil
+}
 
 func (s MySQLStore) Current(ctx context.Context, op contracts.Operation) (*Revision, error) {
 	var raw []byte
@@ -21,7 +32,7 @@ func (s MySQLStore) Current(ctx context.Context, op contracts.Operation) (*Revis
 		return nil, err
 	}
 	var out Revision
-	err = json.Unmarshal(raw, &out)
+	err = s.decode(raw, &out)
 	if published.Valid {
 		out.PublishedAt = &published.Time
 	}
@@ -41,7 +52,7 @@ func (s MySQLStore) History(ctx context.Context, op contracts.Operation) ([]Revi
 			return nil, err
 		}
 		var r Revision
-		if err := json.Unmarshal(raw, &r); err != nil {
+		if err := s.decode(raw, &r); err != nil {
 			return nil, err
 		}
 		if published.Valid {

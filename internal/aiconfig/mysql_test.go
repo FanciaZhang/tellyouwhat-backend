@@ -214,3 +214,40 @@ func TestMySQLHistoryPaginationAndDirectLookup(t *testing.T) {
 		t.Fatal("revision crossed operation boundary")
 	}
 }
+
+func TestMySQLEndpointMigrationPreservesStoredRevisionAndRollback(t *testing.T) {
+	old, actor := mysqlFixture(t)
+	ctx := context.Background()
+	op := contracts.OperationMealPhotoCapture
+	first := mustDraft(t, old, actor, "", op)
+	publication := aiconfig.Publication{Operation: op, Revision: first.ID}
+	m := mutation(actor)
+	if _, err := old.Publish(ctx, publication, m, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	current := old
+	current.Aliases = contracts.EndpointAliases{"ep-test": "ep-replacement"}
+	want := first.Policy
+	want.Endpoint = "ep-replacement"
+	check := func(r *aiconfig.Revision, err error) {
+		t.Helper()
+		if err != nil || r == nil || r.Policy != want || r.ID != first.ID || r.PublishedAt == nil {
+			t.Fatal("lost published policy", err)
+		}
+	}
+	check(current.Current(ctx, op))
+	check(current.Get(ctx, op, first.ID))
+	check(current.Replay(ctx, m, aiconfig.PublishAction, publication))
+	history, err := current.HistoryPage(ctx, op, "")
+	if err != nil || len(history.Revisions) != 1 || history.Revisions[0].Policy != want {
+		t.Fatal("history cannot be restored", err)
+	}
+	resolved, err := (aiconfig.Resolver{Store: current}).Resolve(ctx, contracts.Request{Operation: op})
+	if err != nil || resolved.ExecutionPolicy == nil || *resolved.ExecutionPolicy != want {
+		t.Fatal("old credential route used", err)
+	}
+	before, err := old.Current(ctx, op)
+	if err != nil || before == nil || before.Policy != first.Policy {
+		t.Fatal("changed stored provider configuration", err)
+	}
+}

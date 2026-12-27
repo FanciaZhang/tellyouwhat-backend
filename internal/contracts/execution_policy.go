@@ -37,3 +37,27 @@ func (request Request) WithExecutionPolicy(p ExecutionPolicy) (Request, error) {
 	request.Options.WebSearchEnabled = p.WebSearchEnabled
 	return request, nil
 }
+
+// EndpointAliases is a deployment-local lookup. Aliases never enter the public
+// contract or overwrite a historical revision or encrypted job.
+type EndpointAliases map[string]string
+
+func (a EndpointAliases) Resolve(id string) string {
+	if target := a[id]; target != "" {
+		return target
+	}
+	return id
+}
+
+// Bind covers in-flight jobs saved before a provider account change. Do this
+// before reservation so accounting and inference use the same endpoint.
+func (a EndpointAliases) Bind(request Request) Request {
+	if request.ExecutionPolicy != nil {
+		if id := a[request.ExecutionPolicy.Endpoint]; id != "" {
+			policy := *request.ExecutionPolicy
+			policy.Endpoint = id
+			request.ExecutionPolicy = &policy
+		}
+	}
+	return request
+}

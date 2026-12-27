@@ -146,3 +146,20 @@ func TestMySQLQueuedJobsRetainHistoricalEndpointRequirements(t *testing.T) {
 		t.Fatal("drained queue retained unrelated legacy requirements", required, err)
 	}
 }
+
+func TestEndpointMigrationKeepsRolloutRequirementsOnNewID(t *testing.T) {
+	op := contracts.OperationMealDecision
+	s := &Service{
+		Aliases:        contracts.EndpointAliases{"ep-before": "ep-after"},
+		Endpoints:      map[contracts.Operation]string{op: "ep-after"},
+		Configurations: configurationFixture{op: {Endpoint: "ep-before", ReasoningEffort: "low", WebSearchEnabled: true}},
+	}
+	requirements, err := s.Requirements(context.Background(), "ep-after")
+	if err != nil || len(requirements) != 1 || requirements[0] != (Requirement{op, "low", true}) {
+		t.Fatal("lost the effective capability requirements", requirements, err)
+	}
+	old, err := s.Requirements(context.Background(), "ep-before")
+	if err != nil || len(old) != 0 || s.Allowed("ep-before") {
+		t.Fatal("former account endpoint can still receive a rollout", err)
+	}
+}

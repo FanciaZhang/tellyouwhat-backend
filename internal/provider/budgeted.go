@@ -15,13 +15,14 @@ type AtomicReservation func(context.Context, contracts.Request, *costcontrol.Con
 type ModelRecorder func(context.Context, contracts.Request, string, costcontrol.TokenPrice) bool
 
 type BudgetedClient struct {
-	RecordModel    ModelRecorder
-	ReserveAttempt AtomicReservation
-	ResolvePrice   PriceResolver
-	next           Client
-	controller     *costcontrol.Controller
-	appID          string
-	price          costcontrol.TokenPrice
+	EndpointAliases contracts.EndpointAliases
+	RecordModel     ModelRecorder
+	ReserveAttempt  AtomicReservation
+	ResolvePrice    PriceResolver
+	next            Client
+	controller      *costcontrol.Controller
+	appID           string
+	price           costcontrol.TokenPrice
 }
 
 func NewBudgetedClient(next Client, controller *costcontrol.Controller, appID string, price costcontrol.TokenPrice) *BudgetedClient {
@@ -29,6 +30,9 @@ func NewBudgetedClient(next Client, controller *costcontrol.Controller, appID st
 }
 
 func (client *BudgetedClient) Complete(ctx context.Context, request contracts.Request) (Response, error) {
+	if client != nil {
+		request = client.EndpointAliases.Bind(request)
+	}
 	lease, price, err := client.admit(ctx, request)
 	if err != nil {
 		return Response{}, err
@@ -39,6 +43,9 @@ func (client *BudgetedClient) Complete(ctx context.Context, request contracts.Re
 }
 
 func (client *BudgetedClient) Stream(ctx context.Context, request contracts.Request, yield func(StreamEvent) error) error {
+	if client != nil {
+		request = client.EndpointAliases.Bind(request)
+	}
 	lease, price, err := client.admit(ctx, request)
 	if err != nil {
 		return err
