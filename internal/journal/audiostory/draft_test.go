@@ -1,10 +1,8 @@
 package audiostory
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,8 +23,8 @@ func TestIndependentWriterAndRender(t *testing.T) {
 	audio, err := NewSeedAudio("synthetic", 1000, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
 			calls++
-			body, _ := io.ReadAll(r.Body)
-			if !bytes.Contains(body, []byte("笑着讲 [Background]")) || bytes.Contains(body, []byte("我们叫的车从对面")) || !bytes.Contains(body, []byte("speaker://"+Voices()[0].ID)) {
+			speaker, prompt := decodeRecordingRequest(t, r)
+			if !strings.Contains(prompt, "笑着讲 [Background]") || strings.Contains(prompt, "我们叫的车从对面") || speaker != "speaker://"+Voices()[0].ID {
 				t.Fatal("ignored confirmed changes")
 			}
 			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"jsonl","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/c"},{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":22000}}`)), nil

@@ -2,7 +2,6 @@ package audiostory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -174,18 +173,14 @@ func TestRecordingRecutsOnlySizeFailureAndKeepsTimeline(t *testing.T) {
 	audio, err := NewSeedAudio("synthetic", 1, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
 			reqs++
-			var q struct{ Content []struct{ Text string } }
-			if json.NewDecoder(r.Body).Decode(&q) != nil || len(q.Content) != 2 {
-				t.Fatal("request")
-			}
-			prompt := q.Content[1].Text
+			_, prompt := decodeRecordingRequest(t, r)
 			if !strings.Contains(prompt, "直接接续上段") || strings.Contains(prompt, "环境声自然收束") {
 				t.Fatal("a middle batch acquired an opening or ending")
 			}
 			if reqs == 1 {
 				return reply(413, nil), nil
 			}
-			if reqs > 3 || !strings.Contains(q.Content[1].Text, texts[reqs-2]) || strings.Contains(q.Content[1].Text, texts[3-reqs]) {
+			if reqs > 3 || !strings.Contains(prompt, texts[reqs-2]) || strings.Contains(prompt, texts[3-reqs]) {
 				t.Fatal("wrong half")
 			}
 			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"format":"srt","url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b"}]},"usage":{"duration_ms":21500}}`)), nil
@@ -312,7 +307,7 @@ func TestPartialResultsAreReplacedAndNeverPublished(t *testing.T) {
 	if err := audio.append([]int{45}, part, fakeMP3(), srt(prefix), true); err != errTakeLimit || audio.samples != 0 {
 		t.Fatal("truncated audio retained", err)
 	}
-	if err := audio.append([]int{45}, part, fakeMP3(), srt("无关"+prefix), true); err != ErrIncomplete {
-		t.Fatal("unrelated transcript triggered a retry", err)
+	if err := audio.append([]int{45}, part, fakeMP3(), srt("无关"+prefix), true); err != nil || len(audio.result.Audio) == 0 || audio.result.Cues == nil || len(audio.result.Cues) != 0 {
+		t.Fatal("unrelated transcript must disable timing without losing the recording", err)
 	}
 }

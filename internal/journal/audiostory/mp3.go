@@ -70,6 +70,7 @@ func parseMP3(raw []byte) (mp3Part, error) {
 
 type recording struct {
 	result           Result
+	untimedReason    string
 	samples, bitrate int
 }
 
@@ -83,19 +84,27 @@ func (r *recording) append(weights []int, t take, raw []byte, subs *subtitles, s
 		return errTakeLimit
 	}
 	cues, err := align(weights, t, subs, duration)
-	if err == errMissingTail || err != nil && duration >= 355_000 {
+	// Near the provider cutoff, retain the existing recut for a parsed
+	// transcript that fails the script check. Missing timings alone never
+	// justify another paid generation.
+	if err == errMissingTail || duration >= 355_000 && err == ErrIncomplete {
 		return errTakeLimit
 	}
-	if err != nil {
-		return err
+	// A start-only timeline cannot end the preceding highlight inside a
+	// gap. Once any accepted take lacks timing, omit it for the whole batch.
+	if err != nil && r.untimedReason == "" {
+		r.untimedReason = subs.failureReason(err)
+		r.result.Cues = []Cue{}
 	}
-	for _, cue := range cues {
-		// Recutting a single very long spoken phrase must not duplicate its cursor.
-		if n := len(r.result.Cues); len(cues) == 1 && n > 0 && cue.Phrase == r.result.Cues[n-1].Phrase {
-			continue
+	if r.untimedReason == "" {
+		for _, cue := range cues {
+			// Recutting a single very long spoken phrase must not duplicate its cursor.
+			if n := len(r.result.Cues); len(cues) == 1 && n > 0 && cue.Phrase == r.result.Cues[n-1].Phrase {
+				continue
+			}
+			cue.StartMS += r.samples * 1000 / 44100
+			r.result.Cues = append(r.result.Cues, cue)
 		}
-		cue.StartMS += r.samples * 1000 / 44100
-		r.result.Cues = append(r.result.Cues, cue)
 	}
 	if single {
 		r.result.Audio = raw

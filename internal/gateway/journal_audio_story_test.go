@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tellyouwhat/backend/internal/attestation"
+	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/journal/audiostore"
 	"github.com/tellyouwhat/backend/internal/journal/audiostory"
+	"github.com/tellyouwhat/backend/internal/journalhttpapi"
 	"github.com/tellyouwhat/backend/internal/platform/appregistry"
 	"github.com/tellyouwhat/backend/internal/privacy"
 	"github.com/tellyouwhat/backend/internal/quota"
@@ -123,4 +127,167 @@ func TestAudioStoryGatewayRequiresConsentAndReceipt(t *testing.T) {
 	consent(false)
 	call("GET", task, "", 403, "consent_required")
 	call("DELETE", task, "", 204, "")
+}
+
+// Round-trip the same JSON as the encrypted store without requiring a DB or
+// credentials. Only the single-job operations used below are implemented.
+type storyTaskFixture struct {
+	audiostory.Store
+	job   audiostory.Job
+	input audiostory.Input
+	saved []byte
+}
+
+func (s *storyTaskFixture) Enqueue(_ context.Context, j audiostory.Job, in audiostory.Input) (audiostory.Job, error) {
+	s.job, s.input = j, in
+	return j, nil
+}
+
+func (s *storyTaskFixture) Claim(context.Context, time.Time) (audiostory.Job, audiostory.Input, error) {
+	if s.job.State != "queued" {
+		return audiostory.Job{}, audiostory.Input{}, audiostory.ErrNotFound
+	}
+	s.job.State = "running"
+	return s.job, s.input, nil
+}
+
+func (s *storyTaskFixture) Get(_ context.Context, owner, id string, _ time.Time) (audiostory.Job, error) {
+	if owner != s.job.Owner || id != s.job.ID {
+		return audiostory.Job{}, audiostory.ErrNotFound
+	}
+	return s.job, nil
+}
+
+func (s *storyTaskFixture) Finish(_ context.Context, job audiostory.Job, result *audiostory.Result, problem string, _ time.Time) error {
+	if s.job != job || job.State != "running" {
+		return audiostory.ErrConflict
+	}
+	if result == nil {
+		s.job.State, s.job.Problem = "failed", problem
+		return nil
+	}
+	var err error
+	s.job.State = "succeeded"
+	s.saved, err = json.Marshal(result)
+	return err
+}
+
+func (s *storyTaskFixture) Result(ctx context.Context, owner, id string, now time.Time) (audiostory.Result, error) {
+	var out audiostory.Result
+	if job, err := s.Get(ctx, owner, id, now); err != nil || job.State != "succeeded" {
+		return out, audiostory.ErrConflict
+	}
+	err := json.Unmarshal(s.saved, &out)
+	return out, err
+}
+
+type storyAudioTransport struct {
+	posts int
+	timed bool
+	mp3   []byte
+}
+
+func (tr *storyAudioTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	const bucket = "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/"
+	var payload []byte
+	switch {
+	case req.Method == http.MethodPost:
+		tr.posts++
+		var files string
+		if tr.timed {
+			files = `,"subtitles":[{"format":"srt","url":"` + bucket + `sub"}]`
+		}
+		payload = []byte(`{"content":{"audios":[{"url":"` + bucket + `audio"}]` + files + `},"usage":{"duration_ms":117000}}`)
+	case req.URL.String() == bucket+"audio":
+		payload = tr.mp3
+	case req.URL.String() == bucket+"sub":
+		payload = []byte("1\n00:00:00,500 --> 00:00:02,000\n天亮了。")
+	default:
+		return nil, audiostory.ErrUnavailable
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(payload))}, nil
+}
+
+func TestAudioStoryGatewayDeliversRecordingWithOrWithoutCues(t *testing.T) {
+	const id = "19be2f9e-bd92-4699-b561-e3816092114c"
+	const route = "/v1/journal/audio-stories"
+	const task = route + "/" + id
+	body := `{"requestID":"` + id + `","consentVersion":"` + privacy.JournalCloudAIDocumentVersion + `","stage":"audio","weights":[4],"script":{"voiceID":"` + audiostory.Voices()[0].ID + `","delivery":"自然","segments":[{"through":1,"text":"天亮了。","title":"清晨","direction":"轻声","sound":"","anchor":"","ambience":""}]}}`
+	frame := make([]byte, 104)
+	copy(frame, []byte{0xff, 0xfb, 0x10, 0x64})
+	const frames = 117 * 44100 / 1152
+	mp3 := bytes.Repeat(frame, frames)
+	for _, tc := range []struct {
+		name        string
+		timed       bool
+		mp3         []byte
+		wantFailure bool
+	}{
+		{"without-subtitles", false, mp3, false},
+		{"with-subtitles", true, mp3, false},
+		{"damaged", false, mp3[:len(mp3)-1], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			controller, err := costcontrol.New(costcontrol.NewMemoryStore(), costcontrol.Limits{MaxConcurrent: 1, LeaseDuration: 15 * time.Minute}, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := &storyAudioTransport{timed: tc.timed, mp3: tc.mp3}
+			audio, err := audiostory.NewSeedAudio("synthetic", 1, controller, tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &storyTaskFixture{}
+			service := audiostory.NewService(store, audiostory.Engine{Audio: audio}, func(_ context.Context, owner string) bool { return owner == "valid-key" })
+			router := New(Dependencies{
+				App:                 appregistry.App{ID: appregistry.Journal, AllowedOperationPrefix: "journal."},
+				Authenticator:       fakeAuthenticator{appID: "journal"},
+				Entitlements:        fakeEntitlements{allowed: true},
+				Consent:             fakeConsentGate{granted: true},
+				Quota:               quota.NewMemoryLimiter(quota.Limits{RequestsPerMinutePerIP: 5}),
+				JournalAudioStories: service,
+			}).Router()
+			call := func(method, path, body string, status int, out any) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, authorizedRequest(method, path, body))
+				if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || (out != nil && json.Unmarshal(w.Body.Bytes(), out) != nil) {
+					t.Fatalf("%s %s status=%d bytes=%d", method, path, w.Code, w.Body.Len())
+				}
+			}
+			var job journalhttpapi.AudioStoryTask
+			call("POST", route, body, 200, &job)
+			if job.State != "queued" {
+				t.Fatalf("admission: %s", job.State)
+			}
+			if err := service.ProcessNext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			call("GET", task, "", 200, &job)
+			if tc.wantFailure {
+				if job.State != "failed" || job.Problem == nil || *job.Problem != "incomplete" || len(store.saved) > 0 {
+					t.Fatal("damaged recording accepted")
+				}
+				call("GET", task+"/result", "", 409, nil)
+			} else {
+				if job.State != "succeeded" || job.Problem != nil {
+					t.Fatal("no recording available", job.State)
+				}
+				for range 2 {
+					var result journalhttpapi.AudioStoryResult
+					call("GET", task+"/result", "", 200, &result)
+					r := result.Recording
+					if r == nil || !bytes.Equal(r.Audio, mp3) || r.DurationMS != frames*1152*1000/44100 || r.Cues == nil {
+						t.Fatal("lost MP3, frame duration or required cue array")
+					}
+					if tc.timed && (len(r.Cues) != 1 || r.Cues[0].StartMS != 500) || !tc.timed && len(r.Cues) != 0 {
+						t.Fatalf("unexpected timing: %#v", r.Cues)
+					}
+				}
+			}
+			if service.ProcessNext(t.Context()) != audiostory.ErrNotFound || tr.posts != 1 {
+				t.Fatal("task was resubmitted")
+			}
+		})
+	}
 }

@@ -72,6 +72,10 @@ func (e Engine) Generate(ctx context.Context, in Input, authorize func() error) 
 			return Result{}, err
 		}
 	}
+	if track.untimedReason != "" {
+		// One fixed reason per batch. Never log provider errors, links or text.
+		slog.Info("journal audio recording without cues", "reason", track.untimedReason)
+	}
 	return track.result, nil
 }
 
@@ -93,8 +97,8 @@ func NewSeedAudio(key string, price int64, controller *costcontrol.Controller, t
 
 type audioResponse struct {
 	Content struct {
-		Audios    []struct{ URL string }         `json:"audios"`
-		Subtitles []struct{ Format, URL string } `json:"subtitles"`
+		Audios    []struct{ URL string } `json:"audios"`
+		Subtitles json.RawMessage        `json:"subtitles"`
 	} `json:"content"`
 	Usage struct {
 		DurationMS int `json:"duration_ms"`
@@ -130,8 +134,8 @@ func (a *SeedAudio) download(ctx context.Context, raw string, limit int64) ([]by
 	return readBounded(resp.Body, limit)
 }
 
-func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subtitles, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+func (a *SeedAudio) render(parent context.Context, t take) (mp3 []byte, subs *subtitles, err error) {
+	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
 	defer cancel()
 	request := map[string]any{
 		"model": AudioModel,
@@ -185,10 +189,10 @@ func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subti
 	if err != nil || json.Unmarshal(raw, &result) != nil {
 		return nil, nil, ErrUnavailable
 	}
+	if strings.Contains(result.Error.Code, "SensitiveContent") || strings.Contains(result.Error.Code, "ContentFilter") {
+		return nil, nil, ErrRestricted
+	}
 	if resp.StatusCode != http.StatusOK {
-		if strings.Contains(result.Error.Code, "SensitiveContent") || strings.Contains(result.Error.Code, "ContentFilter") {
-			return nil, nil, ErrRestricted
-		}
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && provider.IsLengthCode(result.Error.Code) {
 			return nil, nil, errTakeLimit
 		}
@@ -197,36 +201,52 @@ func (a *SeedAudio) render(ctx context.Context, t take) (mp3 []byte, subs *subti
 		}
 		return nil, nil, ErrUnavailable
 	}
-	if len(result.Content.Audios) != 1 || len(result.Content.Subtitles) < 1 || len(result.Content.Subtitles) > 2 {
+	if len(result.Content.Audios) != 1 {
 		return nil, nil, ErrIncomplete
-	}
-	subs = &subtitles{}
-	seen := map[string]bool{}
-	var downloadErr error
-	for _, file := range result.Content.Subtitles {
-		format := strings.ToLower(file.Format)
-		if seen[format] {
-			return nil, nil, ErrIncomplete
-		}
-		seen[format] = true
-		switch format {
-		case "jsonl":
-			subs.jsonl, err = a.download(ctx, file.URL, 1<<20)
-		case "srt":
-			subs.srt, err = a.download(ctx, file.URL, 256<<10)
-		default:
-			return nil, nil, ErrIncomplete
-		}
-		if err != nil {
-			downloadErr = err
-		}
-	}
-	if len(subs.srt) == 0 && len(subs.jsonl) == 0 {
-		return nil, nil, downloadErr
 	}
 	mp3, err = a.download(ctx, result.Content.Audios[0].URL, 16<<20)
 	if err != nil {
 		return nil, nil, err
 	}
+	subs = a.downloadSubtitles(ctx, result.Content.Subtitles)
+	if err := parent.Err(); err != nil {
+		return nil, nil, err
+	}
 	return mp3, subs, nil
+}
+
+// Decode optional metadata separately so a malformed file cannot invalidate
+// the paid recording or the other format. Keep the same download bounds.
+func (a *SeedAudio) downloadSubtitles(ctx context.Context, raw json.RawMessage) *subtitles {
+	var files []json.RawMessage
+	if len(raw) == 0 {
+		return nil
+	}
+	if json.Unmarshal(raw, &files) != nil || len(files) > 2 {
+		return &subtitles{}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	var subs subtitles
+	for _, rawFile := range files {
+		var file struct{ Format, URL string }
+		if ctx.Err() != nil || json.Unmarshal(rawFile, &file) != nil {
+			continue
+		}
+		// A stalled file must leave time for the other format and later takes.
+		call, cancel := context.WithTimeout(ctx, 10*time.Second)
+		switch strings.ToLower(file.Format) {
+		case "jsonl":
+			if subs.jsonl == nil {
+				subs.jsonl, _ = a.download(call, file.URL, 1<<20)
+			}
+		case "srt":
+			if subs.srt == nil {
+				subs.srt, _ = a.download(call, file.URL, 256<<10)
+			}
+		}
+		cancel()
+	}
+	return &subs
 }

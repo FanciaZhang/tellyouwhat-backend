@@ -206,10 +206,11 @@ func (s *Server) GetJournalAudioStoryResult(ctx context.Context, r api.GetJourna
 				AlternateDirection: &line.AlternateDirection, AlternateAmbience: &line.AlternateAmbience, AlternateSound: &line.AlternateSound})
 		}
 	} else {
-		out.Recording = &api.AudioStoryRecording{Audio: result.Audio, DurationMS: result.DurationMS}
-		for _, cue := range result.Cues {
-			out.Recording.Cues = append(out.Recording.Cues, api.AudioStoryCue{Phrase: cue.Phrase, StartMS: cue.StartMS})
+		cues := make([]api.AudioStoryCue, len(result.Cues))
+		for i, cue := range result.Cues {
+			cues[i] = api.AudioStoryCue{Phrase: cue.Phrase, StartMS: cue.StartMS}
 		}
+		out.Recording = &api.AudioStoryRecording{Audio: result.Audio, DurationMS: result.DurationMS, Cues: cues}
 	}
 	return out, nil
 }

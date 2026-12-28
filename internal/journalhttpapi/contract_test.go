@@ -35,3 +35,27 @@ func TestEmbeddedContractIsValidAndEveryOperationIsNamed(t *testing.T) {
 		t.Fatalf("operation count = %d, want %d", operationCount, expectedOperationCount)
 	}
 }
+
+func TestAudioStoryRecordingRequiresCueArray(t *testing.T) {
+	doc, err := GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := doc.Components.Schemas["AudioStoryRecording"].Value
+	recording := map[string]any{"audio": "bXAz", "durationMS": float64(1200)}
+	if err := schema.VisitJSON(recording); err == nil {
+		t.Fatal("missing cues accepted")
+	}
+	recording["cues"] = nil
+	if err := schema.VisitJSON(recording); err == nil {
+		t.Fatal("null cues accepted")
+	}
+	recording["cues"] = []any{}
+	if err := schema.VisitJSON(recording); err != nil {
+		t.Fatalf("playable recording without timing rejected: %v", err)
+	}
+	recording["cues"] = []any{map[string]any{"phrase": float64(0), "startMS": float64(75)}}
+	if err := schema.VisitJSON(recording); err != nil {
+		t.Fatalf("timed recording rejected: %v", err)
+	}
+}

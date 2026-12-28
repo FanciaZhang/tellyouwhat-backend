@@ -99,8 +99,8 @@ func TestLiveListeningSet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(result.Cues) != len(phrases) {
-				t.Fatal("coverage")
+			if len(result.Audio) == 0 || result.DurationMS < 1 || result.Cues == nil || (len(result.Cues) > 0 && len(result.Cues) != len(phrases)) {
+				t.Fatal("invalid recording or partial timing coverage")
 			}
 			data, _ := json.Marshal(result)
 			for name, b := range map[string][]byte{"result.json": data, "listen.mp3": result.Audio, "source.txt": []byte(sc.body)} {

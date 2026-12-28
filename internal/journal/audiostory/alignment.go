@@ -3,6 +3,7 @@ package audiostory
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -177,28 +178,48 @@ func parseJSONL(raw []byte, duration int) (transcript, error) {
 	return t, nil
 }
 
+var errNoTranscript = fmt.Errorf("%w: no usable subtitles", ErrIncomplete)
+
+func (s *subtitles) failureReason(err error) string {
+	switch {
+	case s == nil:
+		return "missing"
+	case len(s.jsonl) == 0 && len(s.srt) == 0:
+		return "unavailable"
+	case err == errNoTranscript:
+		return "invalid"
+	default:
+		return "unaligned"
+	}
+}
+
 func align(sourceWeights []int, part take, subs *subtitles, duration int) ([]Cue, error) {
 	if subs == nil {
-		return nil, ErrIncomplete
+		return nil, errNoTranscript
 	}
-	var firstErr error
-	if len(subs.jsonl) > 0 {
-		if t, err := parseJSONL(subs.jsonl, duration); err == nil {
-			if cues, err := alignTranscript(sourceWeights, part, t); err == nil {
-				return cues, nil
-			} else {
-				firstErr = err
-			}
+	failure := errNoTranscript
+	for _, candidate := range []struct {
+		raw   []byte
+		parse func([]byte, int) (transcript, error)
+	}{{subs.jsonl, parseJSONL}, {subs.srt, parseSRT}} {
+		if len(candidate.raw) == 0 {
+			continue
+		}
+		heard, err := candidate.parse(candidate.raw, duration)
+		if err != nil {
+			continue
+		}
+		cues, err := alignTranscript(sourceWeights, part, heard)
+		if err == nil {
+			return cues, nil
+		}
+		// A complete alternative wins. An unrelated transcript must not
+		// erase positive evidence of a truncated take in the other format.
+		if failure != errMissingTail {
+			failure = err
 		}
 	}
-	heard, err := parseSRT(subs.srt, duration)
-	if err != nil {
-		if firstErr != nil {
-			return nil, firstErr
-		}
-		return nil, err
-	}
-	return alignTranscript(sourceWeights, part, heard)
+	return nil, failure
 }
 
 func alignTranscript(sourceWeights []int, part take, heard transcript) ([]Cue, error) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,29 @@ func TestAudioEngineUsesDedicatedCredentialAndBudgetForScript(t *testing.T) {
 	}
 }
 
+func decodeRecordingRequest(t *testing.T, r *http.Request) (speaker, prompt string) {
+	t.Helper()
+	var request struct {
+		Model     string
+		Include   []string `json:"include"`
+		Watermark *bool    `json:"watermark"`
+		Content   []struct {
+			AudioURL struct{ URL string } `json:"audio_url"`
+			Text     string
+		}
+	}
+	if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != AudioModel || len(request.Content) != 2 {
+		t.Fatal("invalid Seed Audio request")
+	}
+	if len(request.Include) != 2 || !slices.Contains(request.Include, "subtitles.jsonl") || !slices.Contains(request.Include, "subtitles.srt") {
+		t.Fatal("each take must request both JSONL and SRT in include")
+	}
+	if request.Watermark == nil || *request.Watermark {
+		t.Fatal("each take must explicitly disable the audible ending")
+	}
+	return request.Content[0].AudioURL.URL, request.Content[1].Text
+}
+
 func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 	posts := 0
 	control := budget(t)
@@ -367,13 +391,9 @@ func TestRecordingUsesOnlyScopedEndpoint(t *testing.T) {
 			if r.URL.String() != endpoint || r.Header.Get("Authorization") != "Bearer synthetic" {
 				t.Fatal("authorization")
 			}
-			raw, _ := io.ReadAll(r.Body)
-			var request map[string]any
-			if err := json.Unmarshal(raw, &request); err != nil || request["watermark"] != false {
-				t.Fatal("Seed Audio must explicitly disable the audible ending")
-			}
-			if !bytes.Contains(raw, []byte("speaker://zh_male_liufei_uranus_bigtts")) || !bytes.Contains(raw, []byte("subtitles.srt")) || !bytes.Contains(raw, []byte("subtitles.jsonl")) || !bytes.Contains(raw, []byte(AudioModel)) {
-				t.Fatal("wrong model contract")
+			speaker, _ := decodeRecordingRequest(t, r)
+			if speaker != "speaker://zh_male_liufei_uranus_bigtts" {
+				t.Fatal("wrong speaker")
 			}
 			return reply(200, []byte(`{"content":{"audios":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a"}],"subtitles":[{"url":"https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/b","format":"srt"}]},"usage":{"duration_ms":22000}}`)), nil
 		}
@@ -451,15 +471,24 @@ func TestRenderStopsAtFirstRefusal(t *testing.T) {
 	}(), sample)
 	allow := func() error { return nil }
 
-	for _, code := range []string{"InputTextSensitiveContentDetected", "OutputAudioSensitiveContentDetected", "ContentFilter"} {
-		t.Run(code, func(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"InputTextSensitiveContentDetected", 400},
+		{"OutputAudioSensitiveContentDetected", 400},
+		{"ContentFilter", 400},
+		{"OutputAudioSensitiveContentDetected", 200},
+	} {
+		t.Run(tc.code+"-"+http.StatusText(tc.status), func(t *testing.T) {
 			posts, checks := 0, 0
 			audio, err := NewSeedAudio("synthetic", 1000, budget(t), roundTrip(func(r *http.Request) (*http.Response, error) {
 				if r.Method != "POST" {
 					t.Fatal("unexpected download after restriction")
 				}
 				posts++
-				return reply(400, []byte(`{"error":{"code":"`+code+`","message":"private"}}`)), nil
+				decodeRecordingRequest(t, r)
+				return reply(tc.status, []byte(`{"error":{"code":"`+tc.code+`","message":"private"},"content":{"audios":[{"url":"`+audioBucket+`audio"}]}}`)), nil
 			}))
 			if err != nil {
 				t.Fatal(err)
@@ -557,7 +586,7 @@ func TestLiveAudioStory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("audio story failed: %v", err)
 	}
-	if len(result.Audio) == 0 || len(result.Cues) < 1 || result.DurationMS < 3500 {
+	if len(result.Audio) == 0 || result.Cues == nil || result.DurationMS < 3500 {
 		t.Fatal("invalid recording")
 	}
 	t.Logf("audio duration=%d bytes=%d cues=%d", result.DurationMS, len(result.Audio), len(result.Cues))
