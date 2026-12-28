@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/tellyouwhat/backend/internal/contracts"
 	providerapi "github.com/tellyouwhat/backend/internal/provider"
@@ -37,7 +38,11 @@ func (client *Client) Probe(ctx context.Context, model string, op contracts.Oper
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	bounded := New(client.config, &http.Client{Transport: probeTransport{transport}}, probeMedia{})
+	// Synthetic checks retain a per-request limit even for long-running photo recognition.
+	bounded := New(client.config, &http.Client{
+		Transport: probeTransport{transport},
+		Timeout:   time.Duration(policy.TimeoutSeconds) * time.Second,
+	}, probeMedia{})
 	// Both response modes are accepted by the Health request contract.
 	if _, err := bounded.Complete(ctx, request); err != nil {
 		return probeError(err)

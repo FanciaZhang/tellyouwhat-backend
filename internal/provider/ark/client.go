@@ -282,11 +282,7 @@ func (client *Client) makeRequest(
 	if !strings.HasSuffix(endpoint, "/responses") {
 		endpoint += "/api/v3/responses"
 	}
-	timeout := time.Duration(route.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = 90 * time.Second
-	}
-	requestContext, cancel := context.WithTimeout(ctx, timeout)
+	requestContext, cancel := inferenceContext(ctx, request.Operation, route.TimeoutSeconds)
 	httpRequest, err := http.NewRequestWithContext(requestContext, http.MethodPost, endpoint, bytes.NewReader(encoded))
 	if err != nil {
 		cancel()
@@ -299,6 +295,18 @@ func (client *Client) makeRequest(
 		httpRequest.Header.Set("Accept", "text/event-stream")
 	}
 	return httpRequest, cancel, nil
+}
+
+func inferenceContext(ctx context.Context, op contracts.Operation, seconds int) (context.Context, context.CancelFunc) {
+	if op == contracts.OperationMealPhotoCapture {
+		// Complex meals can outlast both route defaults and saved policy timeouts.
+		// Keep the caller's cancellation, lease loss and job expiry authoritative.
+		return context.WithCancel(ctx)
+	}
+	if seconds <= 0 {
+		seconds = 90
+	}
+	return context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 }
 
 func schemaName(operation contracts.Operation) string {
