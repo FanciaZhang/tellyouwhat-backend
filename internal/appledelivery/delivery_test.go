@@ -38,6 +38,32 @@ func request(t *testing.T, handler http.Handler, path, method string) *httptest.
 	return w
 }
 
+func TestBirthdayDevelopmentOnly(t *testing.T) {
+	s, c, body, now := fixture(t)
+	c.BundleID = "cn.tellyouwhat.birthday.dev"
+	c.Build = "13.2.1"
+	receipt, err := s.Publish(c, bytes.NewReader(body), "https://install.example", MaxTTL, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := NewHandler(s, "https://install.example")
+	h.now = func() time.Time { return now.Add(time.Minute) }
+	u, _ := url.Parse(receipt.URL)
+	for _, suffix := range []string{"", "manifest.plist"} {
+		page := request(t, h, u.Path+suffix, "GET")
+		if page.Code != 200 || !strings.Contains(page.Body.String(), "告你生日开发") || !strings.Contains(page.Body.String(), c.Build) {
+			t.Fatal("wrong Birthday development page or manifest")
+		}
+	}
+	if !strings.Contains(request(t, h, u.Path+"manifest.plist", "GET").Body.String(), c.BundleID) {
+		t.Fatal("unexpected Birthday bundle ID")
+	}
+	c.BundleID = "cn.tellyouwhat.birthday"
+	if _, err := s.Publish(c, bytes.NewReader(body), "https://install.example", time.Hour, now); err == nil {
+		t.Fatal("accepted the production Birthday app")
+	}
+}
+
 func TestPrivateManifestPageAndExpiry(t *testing.T) {
 	s, c, body, now := fixture(t)
 	r, err := s.Publish(c, bytes.NewReader(body), "https://install.example", time.Hour, now)
