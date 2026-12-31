@@ -100,7 +100,7 @@ Actions 上传一份源码归档、部署工具和受保护配置。主机核对
 
 ### Ad Hoc 构建号放行
 
-告你系列开发包由 [tellyouwhat-releases](https://github.com/FanciaZhang/tellyouwhat-releases) 分发。旧 OTA 已退役。常规发包不再向安装服务传 IPA 或部署镜像。生日和相册使用本地数据，跳过本步骤。
+告你系列开发包由 [tellyouwhat-releases](https://github.com/FanciaZhang/tellyouwhat-releases) 分发。旧 OTA 已退役。`docs/apple-development-delivery.md` 及旧主机维护记录仅供历史查询，不再部署、清理或恢复安装服务。常规发包不再向安装服务传 IPA 或部署镜像。生日和相册使用本地数据，跳过本步骤。
 
 健康或手记完成私有签名校验后，在测试主机上以现有操作员使用已安装的受管脚本。TEST_SOURCE 取实际运行的测试后端完整提交号，APP 为 health 或 journal，BUILD 取已核对的 IPA 构建号。
 
@@ -183,7 +183,7 @@ curl -fsS -H 'Host: admin.tellyouwhat.cn' http://127.0.0.1:18082/readyz
 
 `PUBLIC_PROXY_MODE=docker` 由 Compose 中的 Caddy 管理公网 80/443。服务器已有原生 Caddy 或其他代理时，设置 `PUBLIC_PROXY_MODE=external`，发布流程保留现有代理，只更新和验证内部服务；选择 `public` 时，部署作业还会验证所有启用的 App 和管理后台的 HTTPS 入口。
 
-首次接入原生 Caddy 的健康/手记基础模板为 [`Caddyfile.external`](../single-server/Caddyfile.external)。蓝绿发布从候选配置生成全部启用 App 的站点，共享所选网关端口；管理后台使用对应槽位的独立端口。代理不读取完整环境文件，只渲染域名和证书联系方式。切换前验证包含其他站点的完整配置，切换后检查每个 App 域名实际只指向所选网关；测试与 OTA 入口不随正式槽位改变。
+首次接入原生 Caddy 的健康/手记基础模板为 [`Caddyfile.external`](../single-server/Caddyfile.external)。蓝绿发布从候选配置生成全部启用 App 的站点，共享所选网关端口；管理后台使用对应槽位的独立端口。代理不读取完整环境文件，只渲染域名和证书联系方式。切换前验证包含其他站点的完整配置，切换后检查每个 App 域名实际只指向所选网关。测试网关使用独立路由，GitHub 安装页由分发仓库维护。
 
 DNS、备案接入和证书签发条件满足后，执行完整公网发布：
 
