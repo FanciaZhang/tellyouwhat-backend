@@ -29,6 +29,8 @@ AD_HOC_APPS = {
     'health': 'cn.tellyouwhat.healthapp.dev',
     'journal': journal.FIXED['JOURNAL_APPLE_BUNDLE_ID'],
 }
+# Health preview derives CFBundleVersion from the workflow run number and attempt.
+BUILD_NUMBER = {'health': r'[1-9][0-9]{0,11}(?:\.[0-9]{1,2}){0,2}', 'journal': r'[1-9][0-9]{0,11}'}
 BUILD_ADMISSION_PENDING = 'platform-test-build-admission.pending.json'
 TOS_SETTINGS = {'TOS_ENDPOINT', 'TOS_REGION', 'TOS_BUCKET', 'TOS_ACCESS_KEY', 'TOS_SECRET_KEY'}
 HEALTH_ENDPOINTS = {'HEALTH_ARK_ENDPOINT_' + name for name in (
@@ -66,6 +68,10 @@ def validate_storekit(app, prefix, source=None, *, isolated=False):
 
 def storekit_selected(folder):
     return (folder / STOREKIT_OVERLAY).exists()
+
+
+def valid_build_list(app, value):
+    return all(re.fullmatch(BUILD_NUMBER[app], part) for part in value.split(','))
 
 
 def applications(folder):
@@ -163,7 +169,7 @@ def selection(runtime, source):
               'TOS_ENDPOINT': 'https://tos-cn-beijing.volces.com', 'TOS_REGION': 'cn-beijing'}
     volcengine.validate(runtime, app, compose)
     if (not app.get('TOS_BUCKET') or any(app.get(k) != v for k, v in health.items())
-            or not re.fullmatch(r'\d+(,\d+)*', app.get('HEALTH_ALLOWED_APP_BUILDS', ''))
+            or not valid_build_list('health', app.get('HEALTH_ALLOWED_APP_BUILDS', ''))
             or any(not app.get(k) for k in ('TOS_ACCESS_KEY', 'TOS_SECRET_KEY', 'HEALTH_ARK_API_KEY'))
             or any(not re.fullmatch('ep-[a-z0-9-]+', app.get(k, '')) for k in HEALTH_ENDPOINTS)
             or any(k.startswith('HEALTH_') and k not in HEALTH_SETTINGS for k in app)
@@ -318,8 +324,8 @@ def verify_build_gateway(runtime, source, image_id, app, builds):
 
 def apply_test_build(runtime, transition, *, admit):
     source, app, before, build, files = (transition[k] for k in ('source', 'app', 'before', 'build', 'files'))
-    if (app not in AD_HOC_APPS or not re.fullmatch(r'[0-9]+(,[0-9]+)*', before)
-            or not re.fullmatch(r'[1-9][0-9]{0,11}', build)
+    if (app not in AD_HOC_APPS or not valid_build_list(app, before)
+            or not re.fullmatch(BUILD_NUMBER[app], build)
             or build in before.split(',')):
         raise OperationError('invalid pending Ad Hoc build admission')
     prefix, filename = app.upper(), 'runtime.env'
@@ -383,7 +389,7 @@ def admit_test_build(runtime, source, app, build):
     require_operator(runtime.root)
     if app not in AD_HOC_APPS:
         raise OperationError('unknown Ad Hoc app')
-    if not re.fullmatch(r'[1-9][0-9]{0,11}', build):
+    if not re.fullmatch(BUILD_NUMBER[app], build):
         raise OperationError('a positive numeric Ad Hoc build is required')
     prefix, filename = app.upper(), 'runtime.env'
     with runtime.lock(wait_seconds=600), runtime.lock('deployment', wait_seconds=600):
@@ -394,7 +400,7 @@ def admit_test_build(runtime, source, app, build):
         if state.get('files') != record['files']:
             raise OperationError('test release registration differs from its selected files')
         before = read_environment(folder / filename).get(prefix + '_ALLOWED_APP_BUILDS', '')
-        if not re.fullmatch(r'[0-9]+(,[0-9]+)*', before):
+        if not valid_build_list(app, before):
             raise OperationError('test build list is missing or malformed')
         image_id = admission_gateway_image(runtime, source, record['files']['source.tar'])
         verify_build_gateway(runtime, source, image_id, app, before)

@@ -202,6 +202,19 @@ class PlatformTestBootstrapTests(unittest.TestCase):
             dev.admit_test_build(self.runtime, self.source, 'journal', '21')
         self.runtime.execute.assert_not_called()
 
+    def test_health_accepts_preview_number_and_preserves_it_on_next_admission(self):
+        self.enable_journal()
+        self.register_current_test()
+        with patch.object(dev, 'ready'):
+            for build in ('2.4.1', '2.5.1'):
+                self.assertTrue(dev.admit_test_build(self.runtime, self.source, 'health', build)['changed'])
+            self.assertFalse(dev.admit_test_build(self.runtime, self.source, 'health', '2.4.1')['changed'])
+            for bad in ('2..1', '2.4.1.3', '2.4,1', '2.4.1\n'):
+                with self.assertRaises(OperationError):
+                    dev.admit_test_build(self.runtime, self.source, 'health', bad)
+        self.assertEqual(self.running_config['HEALTH_ALLOWED_APP_BUILDS'], '4,2.4.1,2.5.1')
+        self.assertEqual(self.running_config['JOURNAL_ALLOWED_APP_BUILDS'], '20')
+
     def test_each_api_app_updates_only_its_own_list(self):
         self.enable_journal()
         self.register_current_test()
