@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 import tarfile
 import tempfile
@@ -85,6 +86,160 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         self.app.update({k: 'ep-health-test' for k in dev.HEALTH_ENDPOINTS})
         self.runtime.config = {k: 'production-' + k for k in ('HEALTH_ARK_API_KEY', 'TOS_ACCESS_KEY', 'TOS_SECRET_KEY', *dev.HEALTH_ENDPOINTS)}
         self.save()
+
+    def register_current_test(self):
+        folder = self.folder
+        manifest = json.loads((folder / 'selection.json').read_text())
+        dev.atomic_json(self.runtime.state / 'platform-test.json', {
+            'source': self.source, 'release': str(folder), 'files': manifest['files'],
+            'migrations': 1, 'latest_migration': '0001_example.sql'})
+        dev.atomic_json(self.runtime.state / 'artifact-owners/platform-test.json', {
+            'owner': 'platform-test', 'current': {
+                'source': self.source, 'paths': [str(folder)],
+                'images': [dev.PROJECT + '-' + service + ':' + self.source for service in dev.image_services(folder)]}})
+        self.runtime.lock.side_effect = lambda *args, **kwargs: nullcontext()
+
+        def configuration():
+            return dev.read_environment(folder / 'runtime.env')
+
+        self.running_config = configuration()
+        worker_config = dev.read_environment(folder / 'runtime.env')
+        image_id = 'sha256:' + 'd' * 64
+
+        def execute(label, command, **kwargs):
+            if label == 'test-build-image':
+                return json.dumps([{'Id': image_id, 'Config': {'Labels': {
+                    'org.opencontainers.image.revision': self.source,
+                    'cn.tellyouwhat.source-tar-sha256': manifest['files']['source.tar']}}}])
+            if label in ('test-build-gateway', 'test-build-ready-gateway', 'test-build-ready-worker'):
+                service = 'worker' if label.endswith('-worker') else 'gateway'
+                env = {**(worker_config if service == 'worker' else self.running_config), 'APP_ENV': 'development'}
+                container = {'Image': image_id, 'State': {'Running': True}, 'Config': {
+                    'User': '65532:65532', 'Image': dev.PROJECT + '-' + service + ':' + self.source,
+                    'Labels': {'com.docker.compose.project': dev.PROJECT}}}
+                if service == 'gateway' and dev.recording.available(folder):
+                    env['JOURNAL_RECORDING_ROOT'] = dev.recording.ROOT
+                    container['Mounts'] = [{'Type': 'bind', 'Source': dev.recording.ROOT,
+                                            'Destination': dev.recording.ROOT, 'RW': True}]
+                container['Config']['Env'] = [k + '=' + v for k, v in env.items()]
+                return json.dumps([container])
+            if label == 'test-build-ready-worker-status':
+                return '{"httpEnabled":true,"backgroundEnabled":true}'
+            if label == 'test-build-apply':
+                self.assertEqual(command[-8:], [
+                    'up', '-d', '--no-build', '--pull', 'never', '--no-deps', '--force-recreate', 'gateway'
+                ])
+                self.running_config = configuration()
+                return b''
+            self.fail(f'unexpected operation in build admission: {label}')
+
+        self.runtime.execute.side_effect = execute
+        return manifest
+
+    def test_journal_build_admits_only_one_value_and_reuses_current_image(self):
+        self.enable_journal()
+        original = self.register_current_test()
+        config = self.folder / 'runtime.env'
+        old_config = config.read_bytes()
+        owner = self.runtime.state / 'artifact-owners/platform-test.json'
+        old_owner = owner.read_bytes()
+        with patch.object(dev, 'ready'):
+            result = dev.admit_test_build(self.runtime, self.source, 'journal', '21')
+            self.assertTrue(result['changed'])
+            self.assertTrue(result['running_configuration_verified'])
+            self.assertFalse(dev.admit_test_build(self.runtime, self.source, 'journal', '21')['changed'])
+        self.assertEqual(config.read_bytes(), old_config.replace(b'JOURNAL_ALLOWED_APP_BUILDS=20\n',
+                                                               b'JOURNAL_ALLOWED_APP_BUILDS=20,21\n'))
+        _, selected, _ = dev.selection(self.runtime, self.source)
+        self.assertEqual(selected, {**original, 'files': {**original['files'],
+                         'runtime.env': hashlib.sha256(config.read_bytes()).hexdigest()}})
+        state = json.loads((self.runtime.state / 'platform-test.json').read_text())
+        self.assertEqual(state['source'], self.source)
+        self.assertEqual(state['files'], selected['files'])
+        self.assertEqual(owner.read_bytes(), old_owner)
+        self.assertEqual(self.running_config['JOURNAL_ALLOWED_APP_BUILDS'], '20,21')
+        self.assertFalse((self.runtime.state / dev.BUILD_ADMISSION_PENDING).exists())
+        self.assertEqual(sum(c.args[0] == 'test-build-apply' for c in self.runtime.execute.call_args_list), 1)
+        self.assertEqual([c.args for c in self.runtime.lock.call_args_list], [(), ('deployment',)] * 2)
+
+    def test_journal_build_restores_original_on_readiness_failure(self):
+        self.enable_journal()
+        original = self.register_current_test()
+        config = self.folder / 'runtime.env'
+        old_config = config.read_bytes()
+        with patch.object(dev, 'ready', side_effect=[OperationError('controlled not ready'), None]), \
+                self.assertRaisesRegex(OperationError, 'controlled not ready'):
+            dev.admit_test_build(self.runtime, self.source, 'journal', '21')
+        self.assertEqual(config.read_bytes(), old_config)
+        self.assertEqual(dev.selection(self.runtime, self.source)[1], original)
+        self.assertEqual(self.running_config['JOURNAL_ALLOWED_APP_BUILDS'], '20')
+        self.assertFalse((self.runtime.state / dev.BUILD_ADMISSION_PENDING).exists())
+
+    def test_journal_build_recovers_interrupted_config_write_on_retry(self):
+        self.enable_journal()
+        original = self.register_current_test()
+        marker = self.runtime.state / dev.BUILD_ADMISSION_PENDING
+        dev.atomic_json(marker, {'source': self.source, 'app': 'journal', 'before': '20', 'build': '21', 'files': original['files']})
+        config = self.folder / 'runtime.env'
+        dev.atomic_text(config, config.read_text().replace('JOURNAL_ALLOWED_APP_BUILDS=20\n',
+                                                           'JOURNAL_ALLOWED_APP_BUILDS=20,21\n'))
+        with patch.object(dev, 'ready'):
+            self.assertTrue(dev.admit_test_build(self.runtime, self.source, 'journal', '21')['changed'])
+        self.assertEqual(self.running_config['JOURNAL_ALLOWED_APP_BUILDS'], '20,21')
+        self.assertFalse(marker.exists())
+
+    def test_journal_build_rejects_unregistered_or_invalid_input_before_docker(self):
+        self.enable_journal()
+        self.register_current_test()
+        for build in ('', '0', '21,22', '21\nAPP_ENV=production'):
+            with self.assertRaisesRegex(OperationError, 'positive numeric'):
+                dev.admit_test_build(self.runtime, self.source, 'journal', build)
+        owner = self.runtime.state / 'artifact-owners/platform-test.json'
+        owner_data = json.loads(owner.read_text())
+        owner_data['current']['source'] = 'b' * 40
+        dev.atomic_json(owner, owner_data)
+        with self.assertRaisesRegex(OperationError, 'registered active test release'):
+            dev.admit_test_build(self.runtime, self.source, 'journal', '21')
+        self.runtime.execute.assert_not_called()
+
+    def test_each_api_app_updates_only_its_own_list(self):
+        self.enable_journal()
+        self.register_current_test()
+        for app in ('health', 'journal'):
+            key = app.upper() + '_ALLOWED_APP_BUILDS'
+            config = self.folder / 'runtime.env'
+            original = dev.read_environment(config)
+            with self.subTest(app=app), patch.object(dev, 'ready'):
+                result = dev.admit_test_build(self.runtime, self.source, app, '21')
+                self.assertTrue(result['changed'])
+                self.assertEqual(dev.read_environment(config), {**original, key: original[key] + ',21'})
+
+    def test_admit_build_cli_uses_active_image_without_deployment(self):
+        from contextlib import redirect_stdout
+        self.enable_journal()
+        self.register_current_test()
+        output = io.StringIO()
+        args = ['platform_test_deploy.py', '--source', self.source, '--admit-build', 'journal', '20']
+        with patch.object(sys, 'argv', args), patch.object(dev, 'Runtime', return_value=self.runtime), \
+                patch.object(dev, 'development_deploy') as deploy, patch.object(dev, 'ready'), redirect_stdout(output):
+            dev.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual((result['app'], result['build'], result['test_source']), ('journal', '20', self.source))
+        self.assertTrue(result['verified'] and result['running_configuration_verified'])
+        self.assertFalse(result['changed'])
+        deploy.assert_not_called()
+
+    def test_admission_rejects_local_apps_and_stale_gateways(self):
+        self.enable_journal()
+        original = self.register_current_test()
+        for app in ('birthday', 'albums'):
+            with self.assertRaisesRegex(OperationError, 'unknown Ad Hoc'):
+                dev.admit_test_build(self.runtime, self.source, app, '21')
+        self.runtime.execute.assert_not_called()
+        self.running_config['JOURNAL_ALLOWED_APP_BUILDS'] = '18'
+        with self.assertRaisesRegex(OperationError, 'running test gateway'):
+            dev.admit_test_build(self.runtime, self.source, 'journal', '21')
+        self.assertEqual(dev.selection(self.runtime, self.source)[1], original)
 
     def enable_journal(self):
         self.enable_health()

@@ -98,6 +98,18 @@ Actions 上传一份源码归档、部署工具和受保护配置。主机核对
 | `internal` | 测试公网验证后部署生产，验证生产内部服务 | 生产公网验收待完成 |
 | `public` | 先测试、再生产，两套环境均验证 HTTPS 和业务路由 | 两套公网入口通过 |
 
+### Ad Hoc 构建号放行
+
+告你系列开发包由 [tellyouwhat-releases](https://github.com/FanciaZhang/tellyouwhat-releases) 分发。原有 `appledelivery` 仅维护旧链接和已登记的服务。常规发包不再向安装服务传 IPA 或部署镜像。生日和相册使用本地数据，跳过本步骤。
+
+健康或手记完成私有签名校验后，在测试主机上以现有操作员使用已安装的受管脚本。TEST_SOURCE 取实际运行的测试后端完整提交号，APP 为 health 或 journal，BUILD 取已核对的 IPA 构建号。
+
+```sh
+python3 -B deploy/tencent/platform_test_deploy.py --source "$TEST_SOURCE" --admit-build "$APP" "$BUILD"
+```
+
+命令在现有锁内核对登记版本、镜像及运行配置，仅为相应 App 追加构建号，复用现有镜像重建测试网关容器。重复放行只读核验。失败时还原原名单，若意外中断则用同一来源重试。把成功输出的 JSON 留在私有交付目录，核对测试 API 公网就绪，再由分发命令读取回执。名单变动会使此前绑定旧配置摘要的后端晋升证据失效，测试晋升过程中避免插入变更。
+
 ### 仅发布测试环境
 
 先核对任务提交及共享测试环境现有版本。获得测试发布授权后，在任务分支执行以下命令。工作流从受信任的 `main` 运行，参数指定本仓库任务分支上的完整提交号。普通 PR 不会触发部署。
