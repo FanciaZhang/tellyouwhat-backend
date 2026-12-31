@@ -14,3 +14,7 @@ __pycache__/
 
 .ark-management/
 ark-management.json
+
+# Keep working documents and plans local at every level.
+[Dd][Oo][Cc][Ss]/
+[Pp][Ll][Aa][Nn][Ss]/

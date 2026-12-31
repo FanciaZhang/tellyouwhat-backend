@@ -58,7 +58,7 @@ Secrets:
 - `HEALTH_APP_STORE_CONNECT_PRIVATE_KEY`
 - `JOURNAL_APP_STORE_CONNECT_PRIVATE_KEY`
 - `JOURNAL_TTS_API_KEY`：正式语音服务的 API Key，仅供 Journal 朗读凭据文件使用，不复用开发环境凭据。
-- `JOURNAL_AUDIO_STORY_API_KEY` 只授权正式手记项目的 Seed Audio 1.5，配套设置 production 变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。详见[有声手记生产配置](../../docs/journal-audio-stories.md#生产环境)。
+- `JOURNAL_AUDIO_STORY_API_KEY` 只授权正式手记项目的 Seed Audio 1.5，配套设置 production 变量 `JOURNAL_AUDIO_STORY_NANOS_PER_SECOND`。详见有声手记生产配置（本地 `../../docs/journal-audio-stories.md#生产环境`）。
 
 四个 Apple Secret 必须保存完整 PEM/P8 内容。工作流在临时 Runner 生成权限为 600 的文件，经 SSH 上传到 `/opt/tellyouwhat/backend`。服务器的密钥目录权限为 750、密钥文件权限为 640，所属组为容器的非 root GID `65532`；部署用户需要执行 `sudo -n chgrp 65532` 的权限。环境文件保持 600。任何真实密钥都不能提交到 Git、写入镜像或输出到日志。
 
@@ -73,7 +73,7 @@ production Environment 可用同名变量 `JOURNAL_TTS_MONTHLY_CHARACTERS` 覆�
 未启用时挂载 `/dev/null`，原有服务无需新增凭据。缺失凭据、混用开发路径或额度无效会拒绝发布。
 
 正式目录须在正式后台独立发布，测试目录和验证证据不会写入正式数据库。管理员可确认标准公共音色后直接开放，也可付费验证后发布。直接开放不生成合成验证记录。
-检查 `/readyz` 和公开音色目录后，按[手记全文朗读](../../docs/journal-read-aloud.md)分别核对项目密钥、实际试听、连续朗读和订阅额度。音色验证和发布复用管理员登录会话，保留费用确认和发布预览。
+检查 `/readyz` 和公开音色目录后，按手记全文朗读（本地 `../../docs/journal-read-aloud.md`）分别核对项目密钥、实际试听、连续朗读和订阅额度。音色验证和发布复用管理员登录会话，保留费用确认和发布预览。
 
 ## 4. CI/CD flow
 
@@ -87,7 +87,7 @@ Actions 上传一份源码归档、部署工具和受保护配置。主机核对
 
 初始化后默认使用蓝绿发布。容量不足时由当前版本继续服务，人工中断入口仍需确认。
 未初始化的单机容器替换可能中断连接。候选发布失败时恢复原运行选择，已完成的发布通过新版本修复。
-[单机双实例运行手册](../../docs/single-host-blue-green-runbook.md)说明了切流与失败恢复。自动切回保留已执行的兼容迁移。
+单机双实例运行手册（本地 `../../docs/single-host-blue-green-runbook.md`）说明了切流与失败恢复。自动切回保留已执行的兼容迁移。
 
 手动运行从 `main` 发起。按发布范围选择 `deployment`。
 
@@ -254,7 +254,7 @@ gh workflow run operations.yml --repo FanciaZhang/tellyouwhat-backend --ref main
 ### 方舟 AI 管理服务凭证
 
 在 GitHub `production` 环境中配置 `ARK_MANAGEMENT_CREDENTIALS_JSON`，格式与
-[方舟管理服务](../../docs/modules/ark-management.md)一致。管理功能和模型灰度分别
+方舟管理服务（本地 `../../docs/modules/ark-management.md`）一致。管理功能和模型灰度分别
 由 `PRODUCTION_ENV_FILE` 中的 `AI_CONFIG_WRITES_ENABLED`、
 `AI_ENDPOINT_WRITES_ENABLED` 控制，默认关闭。发布流水线自动安装 UID 65532、
 0600 的独立版本凭证并加载 admin 专属 Compose 挂载；共享 `.env.production`

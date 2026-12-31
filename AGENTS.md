@@ -1,5 +1,7 @@
 # Shared Tencent host operations
 
+Keep docs/ and plans/ local at every directory level, regardless of case. References to those directories point to local records. Deployment instructions are in deploy/tencent/README.md.
+
 Only Health has published users and requires backward-compatible App/API upgrades. Journal migrates directly to the target environment and contract; do not add adapters or keep old test routes solely for earlier development builds. This does not authorize deleting existing data, backups or uncommitted source.
 
 For shared-backend delivery, follow `~/.codex/skills/tellyouwhat-app-architecture/references/delivery.md`. When an authorized release does not specify an environment, deliver and verify the same target source in both platform test and production; an explicitly limited request takes precedence. Check each environment's actual active version, enabled routes and scheduled maintenance independently. Report any environment still pending or blocked.
