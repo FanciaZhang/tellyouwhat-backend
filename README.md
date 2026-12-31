@@ -52,7 +52,9 @@ Health 方舟推理请求在普通与流式路径均显式发送 `store: false` 
 
 ## 环境隔离
 
-正式域名对应 `APP_ENV=production`。开发服务使用 `APP_ENV=development`，默认 Bundle ID 为正式 ID 加 `.dev`，域名为 `api-test.<app>.tellyouwhat.cn`。配置了相反环境的身份或域名时，gateway/worker 在启动前拒绝运行。详细迁移与验收边界见[统一环境与交付](docs/unified-app-environments.md)。
+正式域名对应 `APP_ENV=production`。开发服务使用 `APP_ENV=development`，默认 Bundle ID 为正式 ID 加 `.dev`，域名为 `api-test.<app>.tellyouwhat.cn`。配置了相反环境的身份或域名时，gateway/worker 在启动前拒绝运行。环境隔离的迁移记录见[统一环境与交付](docs/unified-app-environments.md)。
+
+Ad Hoc 安装包由 [GitHub Releases 和 Pages](https://github.com/FanciaZhang/tellyouwhat-releases) 分发。手记和健康按[测试网关构建号放行](deploy/tencent/README.md#ad-hoc-构建号放行)核对 TEST，生日和相册跳过这一步。共享主机已停用旧安装服务，历史部署、备份和恢复文档中的旧 OTA 步骤不再执行。
 
 ## 本地运行
 
