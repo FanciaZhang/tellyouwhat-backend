@@ -14,7 +14,7 @@ import urllib.request
 
 from blue_green import assert_route
 from ops_artifacts import development_deploy, require_operator
-from ops_common import OperationError, Runtime, atomic_json, read_environment
+from ops_common import OperationError, Runtime, atomic_json, atomic_text, read_environment
 from test_routes import RejectRedirects
 import platform_test_journal as journal
 import platform_test_storage as recording
@@ -25,6 +25,13 @@ PROJECT = 'tellyouwhat-platform-test'
 FILES = {'source.tar': 64 * 1024**2, 'compose.platform-test.yaml': 32768,
          'runtime.env': 32768, 'compose.env': 16384}
 HEALTH_HOST = 'api-test.health.tellyouwhat.cn'
+AD_HOC_APPS = {
+    'health': 'cn.tellyouwhat.healthapp.dev',
+    'journal': journal.FIXED['JOURNAL_APPLE_BUNDLE_ID'],
+}
+# Health preview derives CFBundleVersion from the workflow run number and attempt.
+BUILD_NUMBER = {'health': r'[1-9][0-9]{0,11}(?:\.[0-9]{1,2}){0,2}', 'journal': r'[1-9][0-9]{0,11}'}
+BUILD_ADMISSION_PENDING = 'platform-test-build-admission.pending.json'
 TOS_SETTINGS = {'TOS_ENDPOINT', 'TOS_REGION', 'TOS_BUCKET', 'TOS_ACCESS_KEY', 'TOS_SECRET_KEY'}
 HEALTH_ENDPOINTS = {'HEALTH_ARK_ENDPOINT_' + name for name in (
     'VOICE_TRANSCRIPTION', 'MEAL_PHOTO_CAPTURE', 'HYDRATION_CUP_ESTIMATE', 'MEAL_TEXT_CAPTURE',
@@ -63,6 +70,10 @@ def storekit_selected(folder):
     return (folder / STOREKIT_OVERLAY).exists()
 
 
+def valid_build_list(app, value):
+    return all(re.fullmatch(BUILD_NUMBER[app], part) for part in value.split(','))
+
+
 def applications(folder):
     return read_environment(folder / 'runtime.env').get('PLATFORM_APPS', '').split(',')
 
@@ -89,7 +100,7 @@ def private_file(runtime, path, limit):
     return path.read_bytes()
 
 
-def selection(runtime, source):
+def release_folder(runtime, source):
     if not re.fullmatch('[a-f0-9]{40}', source or ''):
         raise OperationError('a complete platform test source revision is required')
     folder = runtime.root / '.platform-test/releases' / source
@@ -97,6 +108,11 @@ def selection(runtime, source):
         if (path.is_symlink() or not path.is_dir() or path.stat().st_mode & 0o077
                 or path.stat().st_uid != runtime.root.stat().st_uid):
             raise OperationError('platform test release must be private and operator owned')
+    return folder
+
+
+def selection(runtime, source):
+    folder = release_folder(runtime, source)
     record = json.loads(private_file(runtime, folder / 'selection.json', 4096))
     private_file(runtime, folder / 'runtime.env', FILES['runtime.env'])
     files = selection_files(folder)
@@ -153,7 +169,7 @@ def selection(runtime, source):
               'TOS_ENDPOINT': 'https://tos-cn-beijing.volces.com', 'TOS_REGION': 'cn-beijing'}
     volcengine.validate(runtime, app, compose)
     if (not app.get('TOS_BUCKET') or any(app.get(k) != v for k, v in health.items())
-            or not re.fullmatch(r'\d+(,\d+)*', app.get('HEALTH_ALLOWED_APP_BUILDS', ''))
+            or not valid_build_list('health', app.get('HEALTH_ALLOWED_APP_BUILDS', ''))
             or any(not app.get(k) for k in ('TOS_ACCESS_KEY', 'TOS_SECRET_KEY', 'HEALTH_ARK_API_KEY'))
             or any(not re.fullmatch('ep-[a-z0-9-]+', app.get(k, '')) for k in HEALTH_ENDPOINTS)
             or any(k.startswith('HEALTH_') and k not in HEALTH_SETTINGS for k in app)
@@ -253,6 +269,157 @@ def require_separate_health_resources(runtime, folder):
     for key in ('HEALTH_ARK_API_KEY', 'TOS_ACCESS_KEY', 'TOS_SECRET_KEY', *HEALTH_ENDPOINTS):
         if not runtime.config.get(key) or app[key] == runtime.config[key]:
             raise OperationError('Health test credentials and endpoints must differ from verified production resources')
+
+
+def registered_build_release(runtime, source, app):
+    folder = release_folder(runtime, source)
+    private_file(runtime, folder / 'runtime.env', FILES['runtime.env'])
+    state_path = runtime.state / 'platform-test.json'
+    state = json.loads(private_file(runtime, state_path, 65536))
+    owner = json.loads(private_file(runtime, runtime.state / 'artifact-owners/platform-test.json', 16384))
+    current = owner.get('current') or {}
+    images = {PROJECT + '-' + service + ':' + source for service in image_services(folder)}
+    if (state.get('source') != source or state.get('release') != str(folder)
+            or owner.get('owner') != 'platform-test' or current.get('source') != source
+            or str(folder) not in current.get('paths', []) or set(current.get('images', [])) != images
+            or app not in applications(folder)):
+        raise OperationError('Ad Hoc build admission requires the registered active test release and app')
+    return folder, state_path, state
+
+
+def replace_build_list(config, key, before, after):
+    # Preserve the bytes of every setting except this one value, including its quoting.
+    pattern = r'(?m)^([ \t]*' + key + r'=)(["\']?)' + re.escape(before) + r'\2([ \t]*\r?)$'
+    updated, count = re.subn(pattern, lambda m: m[1] + m[2] + after + m[2] + m[3], config)
+    if count != 1:
+        raise OperationError('test build list differs from its configuration')
+    return updated
+
+
+def admission_gateway_image(runtime, source, source_digest):
+    ref = PROJECT + '-gateway:' + source
+    image, = json.loads(runtime.execute('test-build-image', ['docker', 'image', 'inspect', ref]))
+    labels = image.get('Config', {}).get('Labels') or {}
+    image_id = image.get('Id', '')
+    if (labels.get('org.opencontainers.image.revision') != source
+            or labels.get('cn.tellyouwhat.source-tar-sha256') != source_digest
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id)):
+        raise OperationError('test gateway image differs from its registered source')
+    return image_id
+
+
+def verify_build_gateway(runtime, source, image_id, app, builds):
+    prefix, bundle = app.upper(), AD_HOC_APPS[app]
+    gateway, = json.loads(runtime.execute('test-build-gateway', ['docker', 'inspect', PROJECT + '-gateway-1']))
+    config = gateway.get('Config', {})
+    env = dict(item.split('=', 1) for item in config.get('Env', []) if '=' in item)
+    if (gateway.get('Image') != image_id or config.get('Image') != PROJECT + '-gateway:' + source
+            or not gateway.get('State', {}).get('Running') or gateway.get('RestartCount')
+            or gateway.get('State', {}).get('OOMKilled')
+            or config.get('Labels', {}).get('com.docker.compose.project') != PROJECT
+            or env.get('APP_ENV') != 'development' or env.get(prefix + '_ALLOWED_APP_BUILDS', '') != builds
+            or env.get(prefix + '_APPLE_BUNDLE_ID') != bundle):
+        raise OperationError('running test gateway differs from the admitted build list or image')
+
+
+def apply_test_build(runtime, transition, *, admit):
+    source, app, before, build, files = (transition[k] for k in ('source', 'app', 'before', 'build', 'files'))
+    if (app not in AD_HOC_APPS or not valid_build_list(app, before)
+            or not re.fullmatch(BUILD_NUMBER[app], build)
+            or build in before.split(',')):
+        raise OperationError('invalid pending Ad Hoc build admission')
+    prefix, filename = app.upper(), 'runtime.env'
+    key = prefix + '_ALLOWED_APP_BUILDS'
+    after = before + ',' + build
+    folder, state_path, state = registered_build_release(runtime, source, app)
+    limit = FILES[filename]
+    config_path = folder / filename
+    selected_path = folder / 'selection.json'
+    selected = json.loads(private_file(runtime, selected_path, 4096))
+    current = private_file(runtime, config_path, limit).decode()
+
+    def config_hash(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    original = current if config_hash(current) == files[filename] else replace_build_list(current, key, after, before)
+    updated = replace_build_list(original, key, before, after)
+    changed = {**files, filename: config_hash(updated)}
+    if (config_hash(original) != files[filename] or len(updated.encode()) > limit
+            or selected.get('source') != source or selected.get('files') not in (files, changed)
+            or state.get('files') not in (files, changed)):
+        raise OperationError('test configuration changed outside the pending build admission')
+    image_id = admission_gateway_image(runtime, source, files['source.tar'])
+    value, hashes, builds = (updated, changed, after) if admit else (original, files, before)
+    if current != value:
+        atomic_text(config_path, value)
+    if selected['files'] != hashes:
+        atomic_json(selected_path, {**selected, 'files': hashes})
+    if state['files'] != hashes:
+        atomic_json(state_path, {**state, 'files': hashes})
+    selection(runtime, source)
+    runtime.execute('test-build-apply', compose(folder, 'up', '-d', '--no-build', '--pull', 'never',
+                                                        '--no-deps', '--force-recreate', 'gateway'), timeout=120)
+    ready(folder)
+    verify_running(runtime, folder, source, 'test-build-ready')
+    verify_build_gateway(runtime, source, image_id, app, builds)
+
+
+def clear_build_admission(path):
+    path.unlink()
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def recover_build_admission(runtime, source):
+    pending = runtime.state / BUILD_ADMISSION_PENDING
+    if pending.exists() or pending.is_symlink():
+        transition = json.loads(private_file(runtime, pending, FILES['runtime.env'] + 4096))
+        if not isinstance(transition, dict) or set(transition) != {'source', 'app', 'before', 'build', 'files'}:
+            raise OperationError('invalid pending Ad Hoc build admission')
+        if transition['source'] != source:
+            raise OperationError('interrupted build admission belongs to a different test release')
+        apply_test_build(runtime, transition, admit=False)
+        clear_build_admission(pending)
+
+
+def admit_test_build(runtime, source, app, build):
+    require_operator(runtime.root)
+    if app not in AD_HOC_APPS:
+        raise OperationError('unknown Ad Hoc app')
+    if not re.fullmatch(BUILD_NUMBER[app], build):
+        raise OperationError('a positive numeric Ad Hoc build is required')
+    prefix, filename = app.upper(), 'runtime.env'
+    with runtime.lock(wait_seconds=600), runtime.lock('deployment', wait_seconds=600):
+        runtime.refresh()
+        recover_build_admission(runtime, source)
+        folder, _, state = registered_build_release(runtime, source, app)
+        _, record, _ = selection(runtime, source)
+        if state.get('files') != record['files']:
+            raise OperationError('test release registration differs from its selected files')
+        before = read_environment(folder / filename).get(prefix + '_ALLOWED_APP_BUILDS', '')
+        if not valid_build_list(app, before):
+            raise OperationError('test build list is missing or malformed')
+        image_id = admission_gateway_image(runtime, source, record['files']['source.tar'])
+        verify_build_gateway(runtime, source, image_id, app, before)
+        change = build not in before.split(',')
+        if change:
+            transition = {'source': source, 'app': app, 'before': before, 'build': build, 'files': record['files']}
+            pending = runtime.state / BUILD_ADMISSION_PENDING
+            atomic_json(pending, transition)
+            try:
+                apply_test_build(runtime, transition, admit=True)
+            except BaseException:
+                recover_build_admission(runtime, source)
+                raise
+            clear_build_admission(pending)
+        else:
+            ready(folder)
+        return {'verified': True, 'app': app, 'build': build, 'test_source': source,
+                'running_configuration_verified': True, 'image_id': image_id, 'changed': change,
+                'build_allowlist': True}
 
 
 def require_installed_operations(runtime, folder):
@@ -372,6 +539,8 @@ def activate(runtime, source, update_from=None):
             except BlockingIOError:
                 continue
             raise OperationError('platform test bootstrap requires both owner locks')
+    if update_from:
+        recover_build_admission(runtime, update_from)
     return activate_selected(runtime, source, update_from)
 
 
@@ -436,10 +605,17 @@ def main():
     parser.add_argument('--source', required=True)
     parser.add_argument('--source-run', default='platform-test-bootstrap')
     parser.add_argument('--update-from', help='exact current source; only reviewed schema transitions')
+    parser.add_argument('--admit-build', nargs=2, metavar=('APP', 'BUILD'),
+                        help='allow a signed health or journal development build on the active test gateway')
     parser.add_argument('--activate', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
     runtime = Runtime(args.backend_dir)
+    if args.admit_build is not None:
+        if args.update_from or args.activate:
+            parser.error('--admit-build uses the already active --source')
+        print(json.dumps(admit_test_build(runtime, args.source, *args.admit_build), sort_keys=True))
+        return
     folder, _, _ = selection(runtime, args.source)
     if args.activate:
         activate(runtime, args.source, args.update_from)
