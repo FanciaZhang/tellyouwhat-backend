@@ -33,7 +33,7 @@ Journal 只公开固定的 `journal.organize` AI 操作。它接收标题、正�
 
 - `cmd/gateway`：公开 API；先按 Host 选 App，再组合 Platform 与对应 App 的生成路由。
 - `cmd/worker`：Health 加密异步 AI 任务；内部请求绑定 App ID 与 Job ID，并由 Worker OpenAPI IDL 生成 strict Gin 路由。
-- `cmd/admin`：Passkey 登录、管理员/运营角色、人员、App Store Connect Offer、AI 配置及[费用与运行管理](docs/modules/platform-operations.md)；全部 API 路由由 Admin OpenAPI IDL 生成。
+- `cmd/admin`：Passkey 登录、管理员/运营角色、人员、App Store Connect Offer、AI 配置及费用与运行管理（本地 `docs/modules/platform-operations.md`）；全部 API 路由由 Admin OpenAPI IDL 生成。
 - `cmd/adminctl`：创建首位管理员和服务器侧应急恢复链接。
 - `cmd/migrate`：MySQL 8.4 基线 schema，包含 Health 与 Journal 注册项。
 - `cmd/maintenance`：按保留期清理临时媒体、任务、幂等和用量数据。
@@ -52,7 +52,7 @@ Health 方舟推理请求在普通与流式路径均显式发送 `store: false` 
 
 ## 环境隔离
 
-正式域名对应 `APP_ENV=production`。开发服务使用 `APP_ENV=development`，默认 Bundle ID 为正式 ID 加 `.dev`，域名为 `api-test.<app>.tellyouwhat.cn`。配置了相反环境的身份或域名时，gateway/worker 在启动前拒绝运行。环境隔离的迁移记录见[统一环境与交付](docs/unified-app-environments.md)。
+正式域名对应 `APP_ENV=production`。开发服务使用 `APP_ENV=development`，默认 Bundle ID 为正式 ID 加 `.dev`，域名为 `api-test.<app>.tellyouwhat.cn`。配置了相反环境的身份或域名时，gateway/worker 在启动前拒绝运行。环境隔离的迁移记录见统一环境与交付（本地 `docs/unified-app-environments.md`）。
 
 Ad Hoc 安装包由 [GitHub Releases 和 Pages](https://github.com/FanciaZhang/tellyouwhat-releases) 分发。手记和健康按[测试网关构建号放行](deploy/tencent/README.md#ad-hoc-构建号放行)核对 TEST，生日和相册跳过这一步。共享主机已停用旧安装服务，历史部署、备份和恢复文档中的旧 OTA 步骤不再执行。
 
@@ -72,7 +72,7 @@ go run ./cmd/gateway
 
 首发使用一台腾讯云 CVM 或轻量服务器运行 Caddy、gateway、worker 和 admin，并连接同地域私网中的托管 MySQL 与 Redis。Caddy 仅开放 80/443；Health 与 Journal 使用显式、独立的站点块并复用公共安全配置，因此以后可以分别配置限流、超时和上传策略，而不需要增加服务器。完整配置、CI/CD、首次管理员和验收步骤见 [`deploy/tencent/README.md`](deploy/tencent/README.md)。
 
-线上版本、候选源码和部署前配置核对见[源码与生产部署对应关系](docs/source-deployment-traceability.md)。
+线上版本、候选源码和部署前配置核对见源码与生产部署对应关系（本地 `docs/source-deployment-traceability.md`）。
 
 ## 验证
 
