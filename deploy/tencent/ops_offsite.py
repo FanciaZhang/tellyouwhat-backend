@@ -84,12 +84,10 @@ def create_recovery_bundle(runtime, filename, *, scope='host'):
         for path in (runtime.root / "deploy/tencent").glob("*"):
             if path.is_file() and not path.is_symlink() and path.suffix in (".py", ".sh") and not path.name.endswith("_test.py"):
                 shutil.copy2(path, scripts / path.name)
-        test_routing, apple_delivery, platform_test, journal_development = {}, {}, {}, {}
+        test_routing, platform_test, journal_development = {}, {}, {}
         if scope == 'host':
             from test_routes import backup_configuration
             test_routing = backup_configuration(runtime, bundle / 'test-routing')
-            from apple_delivery_artifacts import backup_configuration as backup_apple_delivery
-            apple_delivery = backup_apple_delivery(runtime, bundle / 'apple-delivery')
             from platform_test_artifacts import backup_configuration as backup_platform_test
             platform_test = backup_platform_test(runtime, bundle / 'platform-test')
             from journal_development_artifacts import backup_configuration as backup_journal_development
@@ -102,7 +100,6 @@ def create_recovery_bundle(runtime, filename, *, scope='host'):
         os.replace(encrypted, destination)
     return {"recovery_filename": destination.name, "recovery_sha256": file_digest(destination),
             "recovery_images": images, "recovery_test_routing": test_routing,
-            "recovery_apple_delivery": apple_delivery,
             "recovery_platform_test": platform_test, "recovery_journal_development": journal_development}
 
 
@@ -158,6 +155,29 @@ def download(runtime, filename, directory):
     return source
 
 
+def verify_archived_installer(archive, hashes):
+    """Read pre-retirement manifests without shipping or restoring an installer."""
+    files = ('service', 'Dockerfile', 'compose.apple-delivery.yaml', 'apple-delivery.caddy', 'apple-delivery-logging.caddy')
+    current = {'current/' + name for name in (*files, 'selection.json', '.env')}
+    previous = {'previous/' + name for name in (*files, 'selection.json', '.env')}
+    proxy = {'Caddyfile', 'routing.json', 'delivery.caddy', 'logging.caddy'}
+    required = {'state.json', 'owner.json', *current}
+    names = set(hashes)
+    if (not required <= names or names - required - previous - proxy
+            or (names & previous and not previous <= names) or (names & proxy and not proxy <= names)):
+        raise OperationError('Apple delivery recovery selection is incomplete')
+    for name, digest in hashes.items():
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise OperationError('invalid Apple delivery recovery digest')
+        try:
+            member = archive.getmember('recovery/apple-delivery/' + name)
+        except KeyError as error:
+            raise OperationError('Apple delivery recovery file is missing') from error
+        if (not member.isfile() or not 0 < member.size <= 16 * 1024**2
+                or hashlib.sha256(archive.extractfile(member).read()).hexdigest() != digest):
+            raise OperationError('Apple delivery recovery differs from the authenticated manifest')
+
+
 def verify_recovery_bundle(runtime, source, manifest):
     from ops_backup import crypt
     from release import KEY_FILES
@@ -181,8 +201,7 @@ def verify_recovery_bundle(runtime, source, manifest):
                 raise OperationError("configuration recovery images differ from the authenticated manifest")
             apple_delivery = manifest.get('recovery_apple_delivery', {})
             if apple_delivery:
-                from apple_delivery_artifacts import verify_recovery
-                verify_recovery(archive, apple_delivery)
+                verify_archived_installer(archive, apple_delivery)
             if manifest.get('recovery_platform_test'):
                 from platform_test_artifacts import verify_recovery as verify_platform_test
                 verify_platform_test(archive, manifest['recovery_platform_test'])

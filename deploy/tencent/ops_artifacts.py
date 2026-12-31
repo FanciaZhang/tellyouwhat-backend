@@ -14,13 +14,12 @@ from urllib.parse import urlsplit
 from ops_common import OperationError, Runtime, atomic_json
 
 
-OWNERS = ("production", "journal-development", "platform-test", "apple-development")
+OWNERS = ("production", "journal-development", "platform-test")
 GRACE_SECONDS = 48 * 3600
 MAX_VERSIONS = 5
 IMAGE_PREFIXES = {
     "production": ("ghcr.io/fanciazhang/tellyouwhat-ai-", "ghcr.io/fanciazhang/health-ai-", "health-ai-"),
     "platform-test": ("tellyouwhat-platform-test-",),
-    "apple-development": ("tellyouwhat-apple-development:",),
 }
 
 
@@ -151,13 +150,11 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
     protected_images.update(c['Image'] for c in containers)
 
     # Legacy development deployments predate owner records: retain two builds per image family.
-    for owner in ("platform-test", "apple-development"):
-        if (root / ".operations/artifact-owners" / (owner + ".json")).exists():
-            continue
+    if not (root / ".operations/artifact-owners/platform-test.json").exists():
         families = {}
         for image in images:
             for tag in image.get("RepoTags") or []:
-                if owned_image(tag, owner):
+                if owned_image(tag, "platform-test"):
                     families.setdefault(tag.rsplit(":", 1)[0], []).append(image)
         for versions in families.values():
             protected_images.update(i["Id"] for i in sorted(versions, key=lambda i: timestamp(i["Created"]), reverse=True)[:2])
@@ -170,13 +167,6 @@ def plan_cleanup(root, state, containers, images, owners=None, now=None):
         if base.is_symlink() or releases.is_symlink():
             raise OperationError('isolated artifact directory is a symlink')
         files.extend((owner, p) for p in releases.glob('*')
-                     if p.is_dir() and re.fullmatch(r'[0-9a-f]{40}', p.name))
-    if 'apple-development' in owners:
-        base = root / '.apple-delivery'
-        releases = base / 'releases'
-        if base.is_symlink() or releases.is_symlink():
-            raise OperationError('Apple delivery artifact directory is a symlink')
-        files.extend(('apple-development', p) for p in releases.glob('*')
                      if p.is_dir() and re.fullmatch(r'[0-9a-f]{40}', p.name))
     if "journal-development" in owners:
         directory = root.parent / "journal-development/bin"
@@ -372,19 +362,11 @@ def cleanup(runtime, owner=None, *, apply=True, cache=False):
             runtime.execute("artifacts-build-cache", ["docker", "builder", "prune", "-a", "-f", "--keep-storage", "2GB"], timeout=900)
         except OperationError as error:
             errors.append(str(error))
-    apple_delivery = None
-    if owner in (None, "apple-development"):
-        from apple_delivery_artifacts import cleanup_packages
-        try:
-            apple_delivery = cleanup_packages(runtime)
-        except (OperationError, OSError, ValueError) as error:
-            errors.append("Apple delivery cleanup failed: " + str(error))
     after = shutil.disk_usage(runtime.root).free
     result = runtime.record("artifacts" + ("-" + owner if owner else ""), passed=not errors, errors=errors,
                           removed_files=removed_files, removed_images=removed_images,
                           removed_containers=removed_containers,
-                          free_bytes_before=before, free_bytes_after=after, reclaimed_bytes=after - before,
-                          apple_delivery=apple_delivery)
+                          free_bytes_before=before, free_bytes_after=after, reclaimed_bytes=after - before)
     if errors:
         raise OperationError("artifact cleanup incomplete: " + "; ".join(errors))
     return result
@@ -420,12 +402,10 @@ def register(runtime, owner, paths=(), images=(), source="", source_run=""):
 def development_deploy(runtime, owner, paths, images, source, source_run, command, verify_url, *, verify_host=None):
     require_operator(runtime.root)
     url = urlsplit(verify_url)
-    if (owner not in ("platform-test", "apple-development") or not source or not images or not command
+    if (owner != "platform-test" or not source or not images or not command
             or url.scheme != "http" or url.hostname != "127.0.0.1" or url.username or url.query
             or url.fragment or url.path not in ("/readyz", "/healthz")
-            or (verify_host is not None and verify_host not in {
-                "platform-test": ("api-test.health.tellyouwhat.cn", "api-test.journal.tellyouwhat.cn"),
-            }.get(owner, ()))):
+            or verify_host not in (None, "api-test.health.tellyouwhat.cn", "api-test.journal.tellyouwhat.cn")):
         raise OperationError("development deployment requires a scoped owner, revision, images and local readiness check")
     with runtime.lock(wait_seconds=600):
         with runtime.lock("deployment", wait_seconds=600):
@@ -447,9 +427,7 @@ def development_deploy(runtime, owner, paths, images, source, source_run, comman
             for ref in images:
                 runtime.execute("artifacts-register-image", ["docker", "image", "inspect", ref])
             register(runtime, owner, paths, images, source, source_run)
-            if owner == "platform-test":
-                return {"passed": True, "source": source, "cleanup": "scheduled"}
-            return cleanup(runtime, owner)
+            return {"passed": True, "source": source, "cleanup": "scheduled"}
 
 
 def main():
