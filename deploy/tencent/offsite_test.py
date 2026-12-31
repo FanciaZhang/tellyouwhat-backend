@@ -290,11 +290,10 @@ class OffsiteSafetyTests(unittest.TestCase):
     def test_production_checkpoint_skips_independent_test_and_development_readers(self):
         with patch('test_routes.backup_configuration', side_effect=OperationError('invalid test routing')), \
                 patch('platform_test_artifacts.backup_configuration', side_effect=OperationError('new test format')), \
-                patch('apple_delivery_artifacts.backup_configuration', side_effect=OperationError('unrelated package')), \
                 patch('journal_development_artifacts.backup_configuration', side_effect=OperationError('unrelated journal')):
             result = create_recovery_bundle(self.runtime, 'mysql-20261023T000000Z-abcdef.sql.gz.enc', scope='production')
             self.assertEqual(result['recovery_platform_test'], {})
-            self.assertEqual(result['recovery_apple_delivery'], {})
+            self.assertNotIn('recovery_apple_delivery', result)
             with self.assertRaisesRegex(OperationError, 'invalid test routing'):
                 create_recovery_bundle(self.runtime, 'mysql-20261023T000001Z-abcdef.sql.gz.enc')
 

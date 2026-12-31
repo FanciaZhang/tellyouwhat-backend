@@ -2,6 +2,8 @@ from pathlib import Path
 import tempfile
 import shutil
 import unittest
+import hashlib
+from unittest.mock import patch
 
 from ops_common import install_operations, OperationError
 
@@ -25,6 +27,30 @@ class OperationsOwnershipTests(unittest.TestCase):
                 self.assertEqual((installed / name).read_text(), 'candidate ' + name)
             self.assertTrue((installed / 'platform_test_future.py').exists())
             install_operations(root, root)
+
+    def test_retired_tools_are_removed_only_when_unmodified_and_restored_on_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, stage = Path(directory) / 'host', Path(directory) / 'candidate'
+            target = root / 'deploy/tencent'
+            target.mkdir(parents=True)
+            (stage / 'deploy/tencent').mkdir(parents=True)
+            first, second, custom = [target / name for name in ('one.py', 'two.py', 'custom.py')]
+            for path in (first, second, custom):
+                path.write_text('managed')
+            custom.write_text('user')
+            tools = {p.name: hashlib.sha256(b'managed').hexdigest() for p in (first, second, custom)}
+            unlink = Path.unlink
+            def stop(path, *args, **kwargs):
+                if path == second:
+                    raise OSError('interrupted')
+                return unlink(path, *args, **kwargs)
+            with patch('ops_common.RETIRED_TOOLS', tools):
+                with patch.object(Path, 'unlink', stop), self.assertRaises(OSError):
+                    install_operations(stage, root)
+                self.assertEqual(first.read_text(), 'managed')
+                install_operations(stage, root)
+                self.assertFalse(first.exists() or second.exists())
+                self.assertEqual(custom.read_text(), 'user')
 
     def test_first_install_bootstraps_tools_but_never_follows_a_symlink(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -242,6 +242,28 @@ class PlatformTestBootstrapTests(unittest.TestCase):
         self.assertFalse(result['changed'])
         deploy.assert_not_called()
 
+    def test_check_build_cli_never_repairs_or_admits(self):
+        from contextlib import redirect_stdout
+        self.enable_journal()
+        self.register_current_test()
+        args = ['platform_test_deploy.py', '--source', self.source, '--check-build', 'journal', '20']
+        with patch.object(sys, 'argv', args), patch.object(dev, 'Runtime', return_value=self.runtime), \
+                patch.object(dev, 'recover_build_admission') as recover, patch.object(dev, 'apply_test_build') as apply, \
+                patch.object(dev, 'ready'), redirect_stdout(io.StringIO()) as output:
+            dev.main()
+            result = json.loads(output.getvalue())
+            self.assertTrue(result['verified'])
+            self.assertFalse(result['changed'])
+            args[-1] = '21'
+            with self.assertRaisesRegex(OperationError, 'not admitted'):
+                dev.main()
+            args[-1] = '20'
+            (self.runtime.state / dev.BUILD_ADMISSION_PENDING).touch()
+            with self.assertRaisesRegex(OperationError, 'pending'):
+                dev.main()
+            recover.assert_not_called()
+            apply.assert_not_called()
+
     def test_admission_rejects_local_apps_and_stale_gateways(self):
         self.enable_journal()
         original = self.register_current_test()

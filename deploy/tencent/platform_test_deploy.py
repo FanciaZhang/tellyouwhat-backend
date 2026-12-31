@@ -385,7 +385,7 @@ def recover_build_admission(runtime, source):
         clear_build_admission(pending)
 
 
-def admit_test_build(runtime, source, app, build):
+def admit_test_build(runtime, source, app, build, *, check_only=False):
     require_operator(runtime.root)
     if app not in AD_HOC_APPS:
         raise OperationError('unknown Ad Hoc app')
@@ -394,7 +394,12 @@ def admit_test_build(runtime, source, app, build):
     prefix, filename = app.upper(), 'runtime.env'
     with runtime.lock(wait_seconds=600), runtime.lock('deployment', wait_seconds=600):
         runtime.refresh()
-        recover_build_admission(runtime, source)
+        if check_only:
+            pending = runtime.state / BUILD_ADMISSION_PENDING
+            if pending.exists() or pending.is_symlink():
+                raise OperationError('finish the pending build admission before checking')
+        else:
+            recover_build_admission(runtime, source)
         folder, _, state = registered_build_release(runtime, source, app)
         _, record, _ = selection(runtime, source)
         if state.get('files') != record['files']:
@@ -405,6 +410,8 @@ def admit_test_build(runtime, source, app, build):
         image_id = admission_gateway_image(runtime, source, record['files']['source.tar'])
         verify_build_gateway(runtime, source, image_id, app, before)
         change = build not in before.split(',')
+        if change and check_only:
+            raise OperationError('this build is not admitted on the active test gateway')
         if change:
             transition = {'source': source, 'app': app, 'before': before, 'build': build, 'files': record['files']}
             pending = runtime.state / BUILD_ADMISSION_PENDING
@@ -605,16 +612,21 @@ def main():
     parser.add_argument('--source', required=True)
     parser.add_argument('--source-run', default='platform-test-bootstrap')
     parser.add_argument('--update-from', help='exact current source; only reviewed schema transitions')
-    parser.add_argument('--admit-build', nargs=2, metavar=('APP', 'BUILD'),
+    builds = parser.add_mutually_exclusive_group()
+    builds.add_argument('--check-build', nargs=2, metavar=('APP', 'BUILD'),
+                        help='verify the current test gateway and an existing build without changing either')
+    builds.add_argument('--admit-build', nargs=2, metavar=('APP', 'BUILD'),
                         help='allow a signed health or journal development build on the active test gateway')
     parser.add_argument('--activate', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
     runtime = Runtime(args.backend_dir)
-    if args.admit_build is not None:
+    if args.admit_build or args.check_build:
         if args.update_from or args.activate:
-            parser.error('--admit-build uses the already active --source')
-        print(json.dumps(admit_test_build(runtime, args.source, *args.admit_build), sort_keys=True))
+            parser.error('build operations require the already active --source')
+        requested = args.check_build or args.admit_build
+        result = admit_test_build(runtime, args.source, *requested, check_only=bool(args.check_build))
+        print(json.dumps(result, sort_keys=True))
         return
     folder, _, _ = selection(runtime, args.source)
     if args.activate:

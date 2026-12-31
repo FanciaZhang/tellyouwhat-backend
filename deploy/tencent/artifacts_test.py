@@ -87,13 +87,6 @@ class ArtifactRetentionTests(unittest.TestCase):
         recent["Created"] = datetime.fromtimestamp(self.now - 60, timezone.utc).isoformat()
         self.assertEqual(plan_cleanup(self.root, self.state, [], [foreign, recent], now=self.now)["images"], [])
 
-    def test_development_current_and_previous_images_survive_without_containers(self):
-        images = [self.image(str(i), ["tellyouwhat-apple-development:" + str(i)]) for i in range(4)]
-        for i, image in enumerate(images):
-            image["Created"] = datetime.fromtimestamp(self.now - GRACE_SECONDS - 10 - i, timezone.utc).isoformat()
-        plan = plan_cleanup(self.root, self.state, [], images, now=self.now)
-        self.assertEqual([i["id"] for i in plan["images"]], ["sha256:2", "sha256:3"])
-
     def test_platform_test_cleanup_does_not_select_production_or_other_apps(self):
         images = [self.image(str(i), ["tellyouwhat-platform-test-gateway:" + str(i)]) for i in range(4)]
         for i, image in enumerate(images):
@@ -279,11 +272,11 @@ class ArtifactRetentionTests(unittest.TestCase):
         self.assertEqual({x['path'] for x in plan['files']}, {str(x) for x in folders[3:]})
         self.assertFalse(plan_cleanup(self.root, self.state, containers, [], owners=['production'], now=self.now)['files'])
 
-    def test_readiness_keeps_each_owners_protocol(self):
+    def test_readiness_checks_platform_test(self):
         for owner, body, accepted in [("platform-test", b'{"status":"ready"}', True),
                                        ("platform-test", b'{"code":"ok"}', False),
-                                       ("apple-development", b'{"status":"ok"}', True),
-                                       ("apple-development", b'{"status":"unavailable"}', False)]:
+                                       ("platform-test", b'{"status":"ok"}', True),
+                                       ("platform-test", b'{"status":"unavailable"}', False)]:
             with self.subTest(owner=owner, body=body):
                 runtime, _ = self.deployment_runtime()
                 response = Mock(status=200)

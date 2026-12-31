@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,14 @@ def require_supported_apps(config):
             raise OperationError('unsupported or duplicate application in ' + key)
 
 
+# Only remove the exact copies previously installed by this producer.
+RETIRED_TOOLS = {
+    "apple_delivery_artifacts.py": "dea38d48a78f4f6f32364a2c67b82e58f18168bb4dff30ef118c1bde4db483e6",
+    "apple_delivery_deploy.py": "1fa5f0aa98630cc665a4cb1e02834313f764eea59f85ed1323a1d8daf936fee5",
+    "apple_delivery_routes.py": "5301ef10cae8a8ea1b79510c13dc18b1f060643c9c64e51a187865b21fc6f2aa",
+}
+
+
 def install_operations(source, root):
     source, root = Path(source), Path(root)
     if source.resolve() == root.resolve():
@@ -42,12 +51,22 @@ def install_operations(source, root):
         after = script.read_text()
         if before != after:
             changes[destination] = (before, after)
+    for name, expected in RETIRED_TOOLS.items():
+        path = target / name
+        if path.is_symlink() or not path.is_file() or (source / 'deploy/tencent' / name).exists():
+            continue
+        original = path.read_bytes()
+        if hashlib.sha256(original).hexdigest() == expected:
+            changes[path] = (original.decode(), None)
     # The deployment/operations locks protect scheduled consumers. Keep a
     # complete version in the slot and restore installed bytes on write failure.
     written = []
     try:
         for path, (before, after) in changes.items():
             written.append((path, before))
+            if after is None:
+                path.unlink()
+                continue
             atomic_text(path, after)
             if path.suffix == '.sh':
                 path.chmod(0o700)
