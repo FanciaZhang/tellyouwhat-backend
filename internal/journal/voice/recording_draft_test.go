@@ -16,6 +16,7 @@ import (
 	"github.com/tellyouwhat/backend/internal/attestation"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/journal/contracts"
+	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
 	"github.com/tellyouwhat/backend/internal/storage/mysqlstore"
 )
@@ -71,6 +72,96 @@ func TestRecordingDraftKeepsShortUnmatchedSpeechForReview(t *testing.T) {
 	} {
 		if got, err := decodeFinalOrganization(raw, candidate, false, nil); got != nil || polishValidationCode(err) != "final_output_unanchored_group" {
 			t.Errorf("%s: should have rejected insufficient coverage, got %v", name, err)
+		}
+	}
+}
+
+func retrospectiveRecording() RecordingJob {
+	analysis := &RecordingAnalysis{TaskID: uuid.NewString(), Version: RecordingAnalysisVersion}
+	for i, line := range []struct{ speaker, text string }{
+		{"1", "周日我和妹妹小桐去看展。"},
+		{"2", "我的名字是瞳孔的瞳，给转写用的。"},
+		{"1", "下午我们坐船回家。"},
+		{"2", "回程的船票每人十二块。"},
+		{"1", "靠窗能看到两座灯塔。"},
+		{"2", "这段给我缩短。"},
+		{"1", "船上的事我想全记下来。"},
+		{"2", "好，刚才说的缩短取消。"},
+		{"1", "我坐船一点也不晕。"},
+		{"2", "我倒是晕了一路。"},
+		{"1", "对了，上午开馆前我们先去了花市。"},
+		{"1", "我买了三枝白百合。"},
+		{"2", "我挑了一盆薄荷。"},
+		{"1", "后来才去看的展，展厅里全是木雕。"},
+	} {
+		analysis.Text += line.text
+		analysis.Milliseconds = i*5000 + 4500
+		analysis.Utterances = append(analysis.Utterances, RecordingUtterance{ID: uuid.NewString(),
+			Speaker: line.speaker, Text: line.text, StartMilliseconds: i * 5000, EndMilliseconds: analysis.Milliseconds})
+	}
+	return RecordingJob{ID: uuid.NewString(), Result: analysis, draftStyle: "natural"}
+}
+
+func TestRecordingDraftKeepsAnonymousSpeakersAndLocalReferences(t *testing.T) {
+	job := retrospectiveRecording()
+	plan := recordingDraftPlan(job)
+	settings := promptconfig.Defaults("lite", "pro", "voice", 90)["journal"].Journal
+	prepared, err := prepareFinalOrganization(plan, false, nil, settings, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct{ Instructions, Input string }
+	var input struct{ Sections [][]finalOrganizationTarget }
+	if json.Unmarshal(prepared.Body, &payload) != nil || json.Unmarshal([]byte(payload.Input), &input) != nil ||
+		len(input.Sections) != 1 || len(input.Sections[0]) != 2 ||
+		len(input.Sections[0][0].Sources) != 10 || len(input.Sections[0][1].Sources) != 4 || strings.Contains(payload.Input, job.ID) ||
+		!strings.Contains(payload.Instructions, recordingDraftInstructions) || !strings.Contains(payload.Instructions, finalOrganizationInstructions) {
+		t.Fatal("expected a single dialogue with anonymous speaker labels and the file draft instructions")
+	}
+	for i, turn := range job.Result.Utterances {
+		group := input.Sections[0][i/10]
+		line := group.Sources[i%10]
+		if group.ID != finalTargetID(i/10+1) || line.Number != i%10+1 || line.Text != turn.Text || line.Speaker != turn.Speaker {
+			t.Fatalf("wrong speaker, text or local source number at turn %d", i+1)
+		}
+	}
+}
+
+func TestRecordingDraftOrdersRetrospectiveWithoutMovingSources(t *testing.T) {
+	plan := recordingDraftPlan(retrospectiveRecording())
+	if err := plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	const raw = `{"groups":[
+		{"target":"T2","paragraphs":[{"text":"上午开馆前我和妹妹小瞳先去了花市。我买了三枝白百合，小瞳挑了一盆薄荷。"}]},
+		{"target":"T2","paragraphs":[{"text":"后来才去看的展，展厅里全是木雕。"}]},
+		{"target":"T1","paragraphs":[{"text":"周日下午我们坐船回家，回程的船票每人十二块。靠窗能看到两座灯塔。我坐船一点也不晕，小瞳倒是晕了一路。"}],
+		"omissions":[{"source":2,"text":"我的名字是瞳孔的瞳，给转写用的。"},{"source":6,"text":"这段给我缩短。"},{"source":7,"text":"船上的事我想全记下来。"},{"source":8,"text":"好，刚才说的缩短取消。"}]}
+	]}`
+	const incomplete = `{"groups":[{"target":"T2","paragraphs":[{"text":"上午开馆前我们先去了花市。"}]}]}`
+	if result, err := decodeFinalOrganization(incomplete, plan, false, nil); err == nil || result != nil {
+		t.Fatal("moving a group must not hide a missing event")
+	}
+	for _, imported := range []bool{true, false} {
+		plan.recordingDraft = imported
+		result, err := decodeFinalOrganization(raw, plan, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision := result.Revisions[0]
+		morning, afternoon := 0, 2
+		if !imported {
+			morning, afternoon = 1, 0
+		}
+		targets := plan.Sections[0].Polish.Targets
+		if len(revision.Paragraphs) != 3 || len(revision.Targets) != len(targets) ||
+			revision.Targets[0].ID != targets[0].ID || len(revision.Omissions) != 4 ||
+			revision.Omissions[0].SourceID != targets[1].ID ||
+			!strings.HasPrefix(revision.Paragraphs[morning].Text, "上午") ||
+			!strings.HasPrefix(revision.Paragraphs[morning+1].Text, "后来") ||
+			revision.Paragraphs[morning].TargetIDs[0] != targets[10].ID ||
+			revision.Paragraphs[afternoon].TargetIDs[0] != targets[0].ID {
+			t.Fatalf("wrong reading order or source links for imported=%v", imported)
 		}
 	}
 }
