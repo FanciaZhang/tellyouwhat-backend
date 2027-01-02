@@ -170,8 +170,11 @@ func TestMySQLVoiceOrganizationRunsAfterClientDisconnectAndResumesSavedBatches(t
 	if err != nil || partial.Progress.Next == 0 || partial.State != "queued" {
 		t.Fatal("batch was not durably saved", err)
 	}
-	next := *service
-	next.Store = voicestore.Store{Database: store.Database, Cipher: store.Cipher}
+	// A restarted worker shares the persisted jobs, not the live subscriptions.
+	next := &voice.OrganizationService{
+		Store: voicestore.Store{Database: store.Database, Cipher: store.Cipher},
+		Model: service.Model, Now: service.Now, Authorize: service.Authorize, Admit: service.Admit,
+	}
 	for i := 0; i < 10; i++ {
 		state, err := next.Get(t.Context(), p.KeyID, job.ID)
 		if err != nil {
