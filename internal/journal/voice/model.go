@@ -210,7 +210,8 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		client = http.DefaultClient
 	}
 	written := s.finalOrganization != nil && s.finalOrganization.Version == WrittenVersion
-	if written {
+	streaming := written || s.finalOrganization != nil && s.finalOrganization.recordingDraft
+	if streaming {
 		// A provider redirect must not replay a paid POST.
 		single := *client
 		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -234,7 +235,7 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 	if s.finalOrganization != nil {
 		responseBytes = organizationResponseBytes
 	}
-	if written && response.StatusCode/100 == 2 && strings.EqualFold(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {
+	if streaming && response.StatusCode/100 == 2 && strings.EqualFold(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {
 		raw, streamed, err = readWrittenStream(response.Body, s)
 		if code := polishValidationCode(err); code != "" {
 			result.Diagnostics.ValidationCode = code
@@ -289,7 +290,7 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 			}
 		}
 	}
-	if written {
+	if streaming {
 		if streamed != "" && text != "" && text != streamed {
 			result.Diagnostics.ValidationCode = "written_completion_mismatch"
 			return failedRewrite(result, "voice_rewrite_invalid_result", "validate_written", ErrInvalid, started)
@@ -297,6 +298,8 @@ func (m ArkRewriter) Rewrite(ctx context.Context, s Snapshot, tr int) (result Re
 		if text == "" {
 			text = streamed
 		}
+	}
+	if written {
 		result.OutputText = text
 		result.Written, err = decodeWritten(text, *s.finalOrganization, false)
 		if err != nil {

@@ -43,6 +43,7 @@ type RecordingJob struct {
 	UpdatedAt      time.Time          `json:"updatedAt"`
 	Result         *RecordingAnalysis `json:"result,omitempty"`
 	ErrorCode      string             `json:"errorCode,omitempty"`
+	Manuscript     *Manuscript        `json:"manuscript,omitempty"`
 	Draft          []byte             `json:"draft,omitempty"`
 	owner          string
 	wavBytes       int64
@@ -56,9 +57,10 @@ type RecordingJob struct {
 // The authenticated caller supplies owner; no client-supplied filesystem path
 // is accepted. Processes sharing the same private filesystem use OS locks.
 type RecordingJobStore struct {
-	root   string
-	now    func() time.Time
-	cipher RecordingCipher
+	Manuscripts ManuscriptFeeds
+	root        string
+	now         func() time.Time
+	cipher      RecordingCipher
 }
 
 func NewRecordingJobStore(root string, now func() time.Time) (*RecordingJobStore, error) {
@@ -493,6 +495,7 @@ func (s *RecordingJobStore) cleanupJob(prefix string) error {
 		}
 		job.Result = nil
 		job.Draft = nil
+		job.Manuscript = nil
 		job.principal, job.ip = nil, ""
 		job.ErrorCode = "analysis_result_expired"
 		job.Revision++

@@ -61,6 +61,7 @@ type OrganizationStore interface {
 }
 
 type OrganizationService struct {
+	Manuscripts     ManuscriptFeeds
 	Feeds           *WrittenFeeds
 	Store           OrganizationStore
 	Model           Rewriter
@@ -203,6 +204,9 @@ func (s *OrganizationService) cancel(ctx context.Context, principal attestation.
 		job.Progress = OrganizationState{}
 		job.LeaseUntil = time.Time{}
 		err = s.Store.Save(ctx, job, previous)
+		if err == nil {
+			s.Manuscripts.cancel(owner, id)
+		}
 		if err == nil && s.Feeds != nil {
 			if v, ok := s.Feeds.active.LoadAndDelete([2]string{owner, id}); ok {
 				v.(*writtenFeed).cancel()
@@ -221,7 +225,16 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	if err != nil {
 		return err
 	}
+	dictation := job.Plan != nil && job.Plan.Source == dictationSource
+	reviewing := dictation && job.Progress.Manuscript != nil && job.Progress.Manuscript.Draft != ""
 	if job.State == "running" && !s.Now().Before(job.LeaseUntil) {
+		if reviewing {
+			if s.Authorize == nil || !s.Authorize(ctx, owner) {
+				_, err := s.Cancel(ctx, job.Principal, id, job.Revision)
+				return err
+			}
+			return s.deliverFirstPass(ctx, job)
+		}
 		previous := job.Revision
 		job.Revision++
 		job.State = "uncertain"
@@ -271,6 +284,9 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	claimed := job.Revision
 	release, err := s.Admit(frozen, job.Principal, job.IP)
 	if err != nil {
+		if reviewing {
+			return s.deliverFirstPass(ctx, job)
+		}
 		previous := job.Revision
 		job.Revision++
 		job.State = "queued"
@@ -306,6 +322,12 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 			work.Snapshot.publishWritten = nil
 		}
 	}
+	var manuscript *Manuscript
+	if dictation {
+		var detach func()
+		manuscript, detach = s.Manuscripts.attach(owner, id, job.Progress.Manuscript, &work.Snapshot, stop)
+		defer detach()
+	}
 	result, callErr := s.Model.Rewrite(call, work.Snapshot, 0)
 	stop()
 	release()
@@ -323,6 +345,10 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 	if s.Authorize == nil || !s.Authorize(ctx, owner) {
 		_, err := s.Cancel(ctx, job.Principal, id, claimed)
 		return err
+	}
+	if reviewing && usableRecordingDraft(result, callErr) == nil {
+		current.Progress.Manuscript = manuscript
+		return s.deliverFirstPass(ctx, current)
 	}
 	current.Revision++
 	current.LeaseUntil = time.Time{}
@@ -413,6 +439,16 @@ func (s *OrganizationService) Process(ctx context.Context, owner, id string) err
 		} else {
 			current.State = "failed"
 		}
+	}
+	if completedBatch && dictation {
+		current.Progress.Manuscript = manuscript
+		if !reviewing && strings.TrimSpace(result.OutputText) != "" {
+			manuscript.Draft, manuscript.Stage = result.OutputText, "reviewing"
+			current.State, current.Problem = "queued", ""
+			current.Progress.InvalidResultRetries = 0
+			return s.Store.Save(ctx, current, claimed)
+		}
+		manuscript.settle(true, result.OutputText)
 	}
 	if completedBatch {
 		current.State, current.Problem = "queued", ""

@@ -719,7 +719,7 @@ func TestFinalOrganizationRetriesOnlyDefiniteInvalidResults(t *testing.T) {
 	}
 }
 
-func syntheticFinalWorker(t *testing.T, plan OrganizationPlan, model Rewriter) (OrganizationService, *singleOrganizationJob, *time.Time) {
+func syntheticFinalWorker(t *testing.T, plan OrganizationPlan, model Rewriter) (*OrganizationService, *singleOrganizationJob, *time.Time) {
 	t.Helper()
 	now := time.Now()
 	policy := promptconfig.Revision{Policy: promptconfig.Defaults("lite", "pro", "voice", 90)["journal"]}
@@ -730,7 +730,7 @@ func syntheticFinalWorker(t *testing.T, plan OrganizationPlan, model Rewriter) (
 		Admit: func(context.Context, attestation.Principal, string) (func(), error) {
 			return func() {}, nil
 		}}
-	return service, store, &now
+	return &service, store, &now
 }
 
 func syntheticFinalModel(t *testing.T, calls *atomic.Int32, respond func(*http.Request, map[string]json.RawMessage) string) Rewriter {

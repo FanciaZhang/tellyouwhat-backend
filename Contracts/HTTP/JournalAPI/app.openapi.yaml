@@ -138,6 +138,22 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/VoiceOrganizationTask'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/journal/voice/manuscripts/{taskID}/events:
+    get:
+      operationId: streamJournalVoiceManuscript
+      tags: [Journal]
+      parameters:
+        - {$ref: '#/components/parameters/RequestIDHeader'}
+        - {name: taskID, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: recording, in: query, required: true, schema: {type: boolean}}
+      security: [{AppAttestKeyID: [], AppAttestAssertion: [], AppAttestNonce: [], AppAttestTimestamp: [], AppAttestRequestID: []}]
+      responses:
+        '200':
+          description: Read-only SSE. Each connection starts with a replacement, followed by append-only deltas. Reconnect using the same task. Only a validated terminal task result may be applied.
+          content:
+            text/event-stream:
+              schema: {$ref: '#/components/schemas/VoiceManuscriptEvent'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/journal/voice/organizations/{taskID}/events:
     get:
       operationId: streamJournalWrittenOrganization
@@ -849,11 +865,29 @@ components:
         seq: {type: integer, minimum: 0}
         payload: {type: string, format: byte, description: 'Base64 encoded journal-written-v1 snapshot or event data. Deltas carry paragraph ID, exclusive UTF-8 offset and appended text.'}
         state: {type: string, maxLength: 16}
+    VoiceManuscript:
+      type: object
+      description: Read-only editorial preview. Only public summary text and manuscript text, never model internals. Final task state determines the saved revision.
+      required: [stage, writingSummary, draft, reviewSummary, finalText]
+      properties:
+        stage: {type: string, description: 'writing, reviewing, finished, or fallback'}
+        writingSummary: {type: string, maxLength: 60000}
+        draft: {type: string, maxLength: 60000}
+        reviewSummary: {type: string, maxLength: 60000}
+        finalText: {type: string, maxLength: 60000}
+    VoiceManuscriptEvent:
+      type: object
+      required: [taskID, replace, manuscript]
+      properties:
+        taskID: {type: string, format: uuid}
+        replace: {type: boolean}
+        manuscript: {$ref: '#/components/schemas/VoiceManuscript'}
     VoiceOrganizationTask:
       type: object
       additionalProperties: false
       required: [id, inputSHA256, state, revision, expiresAt]
       properties:
+        manuscript: {$ref: '#/components/schemas/VoiceManuscript'}
         id: {type: string, format: uuid}
         inputSHA256: {type: string, pattern: '^[a-f0-9]{64}$'}
         state: {type: string, enum: [queued, running, succeeded, failed, uncertain, cancelled, expired]}
@@ -905,6 +939,7 @@ components:
       type: object
       required: [id, providerTaskID, audioHash, milliseconds, state, revision, updatedAt]
       properties:
+        manuscript: {$ref: '#/components/schemas/VoiceManuscript'}
         id: {type: string, format: uuid}
         providerTaskID: {type: string, format: uuid}
         audioHash: {type: string, pattern: '^[0-9a-f]{64}$'}

@@ -194,7 +194,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest st
 		job.Draft = nil // The first manuscript is a private recovery checkpoint.
 	}
 	if r.Method == http.MethodPut {
-		job.Result, job.Draft = nil, nil
+		job.Result, job.Draft, job.Manuscript = nil, nil, nil
 	}
 	_ = json.NewEncoder(w).Encode(job)
 }

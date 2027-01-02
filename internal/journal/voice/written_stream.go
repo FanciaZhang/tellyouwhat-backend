@@ -15,7 +15,7 @@ func readWrittenStream(body io.Reader, s Snapshot) ([]byte, string, error) {
 	const limit = organizationResponseBytes
 	scanner := bufio.NewScanner(io.LimitReader(body, 32<<20))
 	scanner.Buffer(make([]byte, 64<<10), 2*limit)
-	var frame, output strings.Builder
+	var frame, output, summary strings.Builder
 	var last time.Time
 	consume := func() ([]byte, error) {
 		raw := strings.TrimSuffix(frame.String(), "\n")
@@ -38,6 +38,11 @@ func readWrittenStream(body io.Reader, s Snapshot) ([]byte, string, error) {
 			return event.Response, nil
 		case "error", "response.refusal.delta", "response.refusal.done":
 			return nil, polishInvalid("written_provider_refused")
+		case "response.reasoning_summary_text.delta":
+			// Only the provider's public summary channel is eligible for display.
+			if s.publishManuscript != nil && summary.Len()+len(event.Delta) <= 4*MaxContextCharacters {
+				summary.WriteString(event.Delta)
+			}
 		case "response.output_text.delta":
 			if output.Len()+len(event.Delta) > limit {
 				return nil, polishInvalid("written_output_limit")
@@ -52,8 +57,18 @@ func readWrittenStream(body io.Reader, s Snapshot) ([]byte, string, error) {
 				}
 			}
 		}
+		if s.publishManuscript != nil && (event.Type == "response.reasoning_summary_text.delta" || event.Type == "response.output_text.delta") &&
+			time.Since(last) >= 100*time.Millisecond {
+			last = time.Now()
+			s.publishManuscript(summary.String(), output.String())
+		}
 		return nil, nil
 	}
+	defer func() {
+		if s.publishManuscript != nil {
+			s.publishManuscript(summary.String(), output.String())
+		}
+	}()
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {

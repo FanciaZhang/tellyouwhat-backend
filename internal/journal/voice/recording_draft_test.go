@@ -148,6 +148,52 @@ func TestRecordingDraftKeepsAnonymousSpeakersAndLocalReferences(t *testing.T) {
 	}
 }
 
+func TestManuscriptNarratorSelection(t *testing.T) {
+	plan := recordingDraftPlan(retrospectiveRecording())
+	plan.recordingDraft, plan.Source = false, dictationSource
+	polish := plan.Sections[0].Polish
+	person := uuid.NewString()
+	polish.Narrator = &Narrator{PersonID: person, Name: "我"}
+	polish.Targets[0].Turns[0].PersonID = person
+	polish.Targets[0].Turns[0].Person = "我"
+	settings := promptconfig.Defaults("lite", "pro", "voice", 90)["journal"].Journal
+	for _, automatic := range []bool{true, false} {
+		plan.AutomaticNarrator = automatic
+		if err := plan.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for _, previous := range []string{"", "看展\n我今天去了美术馆。"} {
+			state := OrganizationState{}
+			if previous != "" {
+				state.Manuscript = &Manuscript{Stage: "reviewing", Draft: previous}
+			}
+			work, err := state.Work(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := prepareFinalOrganization(*work.Snapshot.finalOrganization, false, nil, settings, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				Input  string
+				Stream bool
+			}
+			var material map[string]string
+			if json.Unmarshal(prepared.Body, &req) != nil || !req.Stream || json.Unmarshal([]byte(req.Input), &material) != nil ||
+				strings.Contains(req.Input, person) || (material["指定作者"] != "") == automatic ||
+				strings.Contains(material["录音转写"], "【作者】") == automatic || strings.Contains(material["录音转写"], "（我）") == automatic ||
+				material["初稿"] != previous {
+				t.Fatal("automatic speaker guesses must not override the story or explicit narrator")
+			}
+		}
+	}
+	polish.Targets[0].CompleteSource = false
+	if plan.Validate() == nil {
+		t.Fatal("partial source accepted")
+	}
+}
+
 func TestRecordingDraftOrdersRetrospectiveWithoutMovingSources(t *testing.T) {
 	plan := recordingDraftPlan(retrospectiveRecording())
 	if err := plan.Validate(); err != nil {
@@ -377,10 +423,11 @@ func TestRecordingEditorialPasses(t *testing.T) {
 			e.Authorize = func(context.Context, string) (bool, error) { return tc != "revoked" || calls == 0, nil }
 			e.Rewriter = finalRewriteFunc(func(_ context.Context, s Snapshot, _ int) (RewriteResult, error) {
 				calls++
+				s.publishManuscript("对照行程", "看船")
 				text := draft
 				if calls == 2 {
 					saved, err := e.Store.Get("owner", job.ID)
-					if err != nil || saved.State != RecordingDrafting || len(saved.Draft) == 0 || s.finalOrganization.recordingCopy != draft {
+					if err != nil || saved.State != RecordingDrafting || len(saved.Draft) == 0 || saved.Manuscript == nil || saved.Manuscript.Draft != draft || saved.Manuscript.Stage != "reviewing" || s.finalOrganization.recordingCopy != draft {
 						t.Fatal("review missing first pass or checkpoint", err)
 					}
 					switch tc {
@@ -412,6 +459,7 @@ func TestRecordingEditorialPasses(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				job.Manuscript = &Manuscript{Stage: "reviewing", Draft: draft, WritingSummary: "对照行程"}
 				if _, err = e.Store.saveDraft(job, b, false); err != nil {
 					t.Fatal(err)
 				}
@@ -437,11 +485,20 @@ func TestRecordingEditorialPasses(t *testing.T) {
 			if calls != wantCalls || len(usage) != calls || released != calls {
 				t.Fatal(calls, released, len(usage))
 			}
+			if e.Store.Manuscripts.Latest("owner", job.ID) != nil {
+				t.Fatal("preview outlived the worker")
+			}
 			if tc == "cancelled" || tc == "revoked" {
-				if got.State != RecordingCancelled || got.Result != nil || len(got.Draft) > 0 {
+				if got.State != RecordingCancelled || got.Result != nil || len(got.Draft) > 0 || got.Manuscript != nil {
 					t.Fatal("cancel retained private text")
 				}
 				return
+			}
+			m := got.Manuscript
+			if m == nil || m.WritingSummary != "对照行程" || m.Draft != draft ||
+				(tc == "success" && (m.Stage != "finished" || m.FinalText != reviewed || m.ReviewSummary != "对照行程")) ||
+				(tc != "success" && (m.Stage != "fallback" || m.FinalText != "")) {
+				t.Fatal("incorrect manuscript after dispatch")
 			}
 			var result FinalOrganizationResult
 			wantTitle := "码头看船"

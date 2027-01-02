@@ -32,6 +32,9 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 		// A paid request may already have been sent. Recover the checked
 		// first pass on interruption without replaying either request.
 		if len(job.Draft) > 0 {
+			if job.Manuscript != nil {
+				job.Manuscript.settle(false, "")
+			}
 			return e.Store.saveDraft(job, job.Draft, true)
 		}
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_interrupted")
@@ -65,6 +68,10 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 	if release == nil {
 		return job, ErrInvalid
 	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	preview, detach := e.Store.Manuscripts.attach(job.owner, job.ID, nil, &work.Snapshot, stop)
+	defer detach()
 	result, callErr := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), work.Snapshot, 0)
 	release()
 	if errors.Is(callErr, costcontrol.ErrConcurrencyExceeded) {
@@ -85,6 +92,8 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 
 	// Fence cancellation and persist the usable first manuscript before
 	// starting another metered request. Both passes use the frozen style.
+	preview.Draft, preview.Stage = result.OutputText, "reviewing"
+	job.Manuscript = preview
 	job, err = e.Store.saveDraft(job, encoded, false)
 	if err != nil {
 		return job, err
@@ -98,26 +107,33 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 			return e.Store.Cancel(job.owner, job.ID)
 		}
 	}
+	review, stopPreview := e.Store.Manuscripts.attach(job.owner, job.ID, job.Manuscript, &work.Snapshot, stop)
+	defer stopPreview()
+	job.Manuscript = review
 	if ctx.Err() == nil {
 		work.Snapshot.finalOrganization.recordingCopy = result.OutputText
-		if reviewed := e.reviewDraft(ctx, job, work.Snapshot); reviewed != nil {
+		if reviewed, text := e.reviewDraft(ctx, job, work.Snapshot); reviewed != nil {
+			review.settle(true, text)
 			encoded = reviewed
 		}
+	}
+	if review.Stage != "finished" {
+		review.settle(false, "")
 	}
 	return e.Store.saveDraft(job, encoded, true)
 }
 
-func (e *RecordingExecutor) reviewDraft(ctx context.Context, job RecordingJob, snapshot Snapshot) []byte {
+func (e *RecordingExecutor) reviewDraft(ctx context.Context, job RecordingJob, snapshot Snapshot) ([]byte, string) {
 	release, err := e.AdmitDraft(ctx, *job.principal, job.ip)
 	if err != nil || release == nil {
-		return nil
+		return nil, ""
 	}
 	result, err := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), snapshot, 0)
 	release()
 	if e.DraftUsage != nil && !errors.Is(err, costcontrol.ErrConcurrencyExceeded) {
 		e.DraftUsage(context.WithoutCancel(ctx), *job.principal, uuid.NewString(), result)
 	}
-	return usableRecordingDraft(result, err)
+	return usableRecordingDraft(result, err), result.OutputText
 }
 
 func usableRecordingDraft(result RewriteResult, callErr error) []byte {
@@ -168,6 +184,7 @@ func (s *RecordingJobStore) saveDraft(job RecordingJob, draft []byte, complete b
 	if current.Expired(s.now()) {
 		return current, ErrConflict
 	}
+	current.Manuscript = job.Manuscript
 	current.Draft, current.UpdatedAt = draft, s.now()
 	if complete {
 		current.State = RecordingCompleted

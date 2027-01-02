@@ -24,6 +24,14 @@ public enum JournalAPIBodyLimits {
         return id.uuidString.lowercased() == parts[5]
     }
 
+    public static func isManuscriptStream(method: String, path: String, operationID: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard method == "GET", operationID == Operations.StreamJournalVoiceManuscript.id,
+              parts.count == 7, let id = UUID(uuidString: String(parts[5])) else { return false }
+        let prefix = "/v1/journal/voice/manuscripts/\(id.uuidString.lowercased())/events?recording="
+        return path == prefix + "true" || path == prefix + "false"
+    }
+
     public static func isWrittenStream(method: String, path: String, operationID: String) -> Bool {
         guard method == "GET", operationID == Operations.StreamJournalWrittenOrganization.id else { return false }
         let split = path.components(separatedBy: "?")
@@ -52,7 +60,7 @@ public enum JournalAPIBodyLimits {
         if status == 200 && method == "GET" && path == "/v1/journal/read-aloud/voices"
             && operationID == Operations.GetJournalReadAloudVoices.id { return voiceCatalog }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        if status == 200, method == "GET", operationID == Operations.GetJournalRecording.id,
+        if (status == 200 || status == 202), method == "GET", operationID == Operations.GetJournalRecording.id,
            parts.count == 6, parts[0].isEmpty, parts[1] == "v1", parts[2] == "journal", parts[3] == "voice",
            parts[4] == "recordings", let id = UUID(uuidString: String(parts[5])), id.uuidString.lowercased() == parts[5] {
             return 8 * 1024 * 1024

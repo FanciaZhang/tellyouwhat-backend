@@ -68,6 +68,7 @@ type Snapshot struct {
 	rewriteAcknowledged            string           // server-owned, never decoded from JSON
 	finalOrganization              *OrganizationPlan
 	publishWritten                 func(*WrittenResult) error
+	publishManuscript              func(summary, text string)
 	invalidResultRetries           int
 	finalOmissions                 map[string][]PolishOmission
 

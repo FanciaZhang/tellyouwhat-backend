@@ -137,6 +137,7 @@ func (s *RecordingJobStore) cancel(path, owner, id string) (RecordingJob, error)
 		return RecordingJob{}, err
 	}
 	if job.State != RecordingCancelled {
+		job.Manuscript = nil
 		job.State, job.Result, job.Draft, job.ErrorCode = RecordingCancelled, nil, nil, ""
 		job.principal, job.ip = nil, ""
 		job.UpdatedAt = s.now()
@@ -145,6 +146,7 @@ func (s *RecordingJobStore) cancel(path, owner, id string) (RecordingJob, error)
 			return job, err
 		}
 	}
+	s.Manuscripts.cancel(owner, id)
 	return job, removeRecordingFile(path + ".wav")
 }
 

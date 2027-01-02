@@ -20,20 +20,22 @@ const MaxOrganizationBytes = 2 * 1024 * 1024
 // memory using that envelope, independent of manuscript length and token usage.
 const organizationResponseBytes = 8 * 1024 * 1024 / 4 * 3
 const writtenOrganizationSource = "written"
+const dictationSource = "dictation"
 const writtenProofreadStyle = "proofread"
 
 // Each section is separated by a manual or non-text block in the manuscript.
 // Models may combine speech within a section, never across those boundaries.
 type OrganizationPlan struct {
-	Version    string                    `json:"version"`
-	FirstBlock int                       `json:"firstBlock,omitempty"`
-	Language   string                    `json:"language,omitempty"`
-	Source     string                    `json:"source,omitempty"`
-	Sections   []Snapshot                `json:"sections"`
-	Metadata   *FinalOrganizationContext `json:"metadata,omitempty"`
+	AutomaticNarrator bool                      `json:"automaticNarrator,omitempty"`
+	Version           string                    `json:"version"`
+	FirstBlock        int                       `json:"firstBlock,omitempty"`
+	Language          string                    `json:"language,omitempty"`
+	Source            string                    `json:"source,omitempty"`
+	Sections          []Snapshot                `json:"sections"`
+	Metadata          *FinalOrganizationContext `json:"metadata,omitempty"`
 
-	// Only the recording worker creates a fresh manuscript from raw turns.
-	// Client-submitted plans cannot select this path.
+	// The worker derives these from raw turns or a validated dictation plan.
+	// The client cannot supply the first pass or bypass its validation.
 	recordingDraft bool
 	recordingCopy  string
 }
@@ -50,6 +52,7 @@ type OrganizationState struct {
 	PreservedSource      bool
 	CompletedFragments   int
 	TotalFragments       int
+	Manuscript           *Manuscript                `json:",omitempty"`
 	Written              *WrittenResult             `json:",omitempty"`
 	Sequence             int                        `json:",omitempty"`
 	FinalMetadata        *FinalOrganizationMetadata `json:",omitempty"`
@@ -72,7 +75,7 @@ func (p OrganizationPlan) Validate() error {
 	final := p.Version == FinalOrganizationVersion || p.Version == WrittenVersion
 	written := p.Source == writtenOrganizationSource
 	if (!final && p.Version != OrganizationVersion) || len(p.Sections) == 0 || len(p.Sections) > 256 ||
-		(p.Source != "" && (!written || !final || len(p.Sections) != 1)) ||
+		(p.Source != "" && !(p.Source == dictationSource && p.canDraftDictation()) && (!written || !final || len(p.Sections) != 1)) ||
 		(!final && p.Metadata != nil) || (final && !p.Metadata.valid()) {
 		return ErrInvalid
 	}
@@ -298,6 +301,12 @@ func splitOrganizationText(text string) []string {
 
 func (s OrganizationState) Work(p OrganizationPlan) (OrganizationWork, error) {
 	if p.Version == FinalOrganizationVersion || p.Version == WrittenVersion {
+		if p.Source == dictationSource {
+			p.recordingDraft = true
+			if s.Manuscript != nil {
+				p.recordingCopy = s.Manuscript.Draft
+			}
+		}
 		return OrganizationWork{Snapshot: Snapshot{finalOrganization: &p, invalidResultRetries: s.InvalidResultRetries, finalOmissions: s.Omitted}}, nil
 	}
 	if s.Section < 0 || s.Section >= len(p.Sections) {

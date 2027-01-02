@@ -66,6 +66,7 @@ func organizationResponse(job voice.OrganizationJob) (journalhttpapi.VoiceOrgani
 		return journalhttpapi.VoiceOrganizationTask{}, voice.ErrOrganizationNotFound
 	}
 	result := journalhttpapi.VoiceOrganizationTask{Id: id, InputSHA256: job.Digest, State: journalhttpapi.VoiceOrganizationTaskState(job.State), Revision: int64(job.Revision), ExpiresAt: job.ExpiresAt}
+	result.Manuscript = (*journalhttpapi.VoiceManuscript)(job.Progress.Manuscript)
 	if job.Problem != "" {
 		problem := job.Problem
 		result.Problem = &problem

@@ -186,3 +186,38 @@ func TestJournalWrittenStreamAdmissionAndTerminalRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalVoiceManuscriptReadOnlyReconnect(t *testing.T) {
+	id := uuid.NewString()
+	preview := &voice.Manuscript{Stage: "finished", Draft: "初稿", FinalText: "今天去了海边。", WritingSummary: "核对人物"}
+	store := &organizationStoreFixture{saved: true, job: voice.OrganizationJob{
+		OwnerID: "valid-key", ID: id, Revision: 4, Digest: strings.Repeat("a", 64), State: "succeeded", ExpiresAt: time.Now().Add(time.Hour),
+		Progress: voice.OrganizationState{Manuscript: preview}}}
+	service := &voice.OrganizationService{Store: store, Now: time.Now, Authorize: func(context.Context, string) bool { return true }}
+	for _, tc := range []struct {
+		paid, consent, owned bool
+		code                 int
+	}{{false, true, true, 403}, {true, false, true, 403}, {true, true, false, 404}, {true, true, true, 200}} {
+		store.job.OwnerID = "valid-key"
+		if !tc.owned {
+			store.job.OwnerID = "someone-else"
+		}
+		srv := New(Dependencies{App: appregistry.App{ID: appregistry.Journal}, Authenticator: fakeAuthenticator{appID: "journal"}, Entitlements: fakeEntitlements{allowed: tc.paid}, Consent: fakeConsentGate{granted: tc.consent}, JournalVoiceOrganizations: service})
+		for range 2 {
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, authorizedRequest(http.MethodGet, "/v1/journal/voice/manuscripts/"+id+"/events?recording=false", ""))
+			if w.Code != tc.code || (tc.code == 200) != strings.Contains(w.Body.String(), "核对人物") || store.job.Revision != 4 {
+				t.Fatalf("status %d expected %d", w.Code, tc.code)
+			}
+			if tc.code == 200 && (!strings.Contains(w.Body.String(), `"replace":true`) || w.Header().Get("Cache-Control") != "no-store" || !w.Flushed) {
+				t.Fatal("reconnect must flush the full snapshot")
+			}
+		}
+	}
+	next := *preview
+	next.FinalText += "又看到了灯塔。"
+	delta, replace := manuscriptUpdate(preview, &next)
+	if replace || delta.FinalText != "又看到了灯塔。" || delta.WritingSummary != "" || delta.Draft != "" {
+		t.Fatal("expected only new text")
+	}
+}
