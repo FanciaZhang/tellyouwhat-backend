@@ -190,6 +190,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, owner, digest st
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
+	if job.State != voice.RecordingCompleted {
+		job.Draft = nil // The first manuscript is a private recovery checkpoint.
+	}
 	if r.Method == http.MethodPut {
 		job.Result, job.Draft = nil, nil
 	}

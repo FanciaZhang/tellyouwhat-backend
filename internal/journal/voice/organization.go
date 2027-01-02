@@ -32,9 +32,10 @@ type OrganizationPlan struct {
 	Sections   []Snapshot                `json:"sections"`
 	Metadata   *FinalOrganizationContext `json:"metadata,omitempty"`
 
-	// The recording worker makes a single draft. Client-submitted plans
-	// use the organization queue, which can request a revised draft.
+	// Only the recording worker creates a fresh manuscript from raw turns.
+	// Client-submitted plans cannot select this path.
 	recordingDraft bool
+	recordingCopy  string
 }
 
 type OrganizationState struct {

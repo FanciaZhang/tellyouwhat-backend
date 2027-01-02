@@ -2,7 +2,6 @@ package voice
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -84,8 +83,6 @@ sections 的每个数组是一个独立正文区间，不能把内容移过区�
 省去与讲述无关的现场插话，保留作者主动另记的事和影响原有经历或后续安排的细节。无法确定是否有关时保留实质内容。例如，聊周末骑行时，作者解释北门在修路，旁人提醒可沿河绕行，又碰到椅子喊疼，随后继续聊骑行。可写“周末骑行时北门在修路，可以沿河绕行。”若受伤改变了行程，则记下受伤和影响。示例仅供参考。
 用 omissions 标明因无关现场插话、旁人闲谈或纯对话过程而略过的原话。source 填本组内对应发言的 number。text 逐字复制该来源里唯一出现的原话；整条无关就引用整条，同条有相关内容就只引用无关片段。每条来源至多标一次。消重和普通润色无需标注。只有组内所有来源都已标明省略，或整组只有无意义的口语，且没有 current 时，paragraphs 才可留空。有关的事实和观点必须进入正文。`
 
-const recordingDraftInstructions = `这是从录音新写的手记。先理清实际发生的顺序，再按成稿的阅读顺序排列 groups。讲到结果才补述前面经过时，把补述的整组放回事情发生的位置，再接上后面的评价。每组仍用原 id，保留自己的来源、正文和 omissions，绝不重新编号。顺序不明确或作者有意倒叙时沿用原序。`
-
 const finalWrittenInstructions = `current 是作者已经写下的正文。保留作者写下的细节、直接引语和有意的重复。按输入顺序为每个 id 恰好返回一个 groups 对象，target 逐字复制该 id。每组 paragraphs 必须恰好有一段，沿用输入的 style，保留段落顺序和已有换行，不在段落之间挪动内容。所有 omissions 留空。`
 
 const finalProofreadInstructions = `本次只做轻度校对。只改上下文能确定的错字、明显不当的标点、有明确问题的语气词或语法。保留原来的用词、句式、语气、节奏与有意的重复，不替换没有问题的句子，也不补写开头或结尾。通顺准确的段落逐字原样返回，不为了交差制造改动。`
@@ -115,6 +112,9 @@ const finalMetadataInstructions = `在同一结果里给出一个简洁标题和
 func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[string][]PolishOmission, settings *promptconfig.Journal, version string) (PreparedRewrite, error) {
 	if len(p.Sections) == 0 || p.Metadata == nil {
 		return PreparedRewrite{}, ErrInvalid
+	}
+	if p.recordingDraft {
+		return prepareRecordingManuscript(p, settings, version)
 	}
 	written := p.Source == writtenOrganizationSource
 	styleID := p.Sections[0].WritingStyle
@@ -216,11 +216,7 @@ func prepareFinalOrganization(p OrganizationPlan, retry bool, selected map[strin
 		}
 	} else {
 		instructions += "\n" + finalOrganizationInstructions
-		if p.recordingDraft {
-			instructions += "\n" + recordingDraftInstructions
-		} else {
-			instructions += "\n按输入顺序返回 groups，保持已有正文的位置。"
-		}
+		instructions += "\n按输入顺序返回 groups，保持已有正文的位置。"
 		instructions += "\n本次写作风格：" + style.Prompt
 		if settings.Voice.PolishPrompt != "" {
 			instructions += "\n成稿附加要求（遵守正文要求、原文依据和输出协议）：" + settings.Voice.PolishPrompt
@@ -277,7 +273,6 @@ func finalOrganizationSchema(redraft bool) map[string]any {
 }
 
 type finalOrganizationGroup struct {
-	position   int
 	Target     string            `json:"target"`
 	Paragraphs []PolishParagraph `json:"paragraphs"`
 	Omissions  []struct {
@@ -361,6 +356,9 @@ func finalTargetNumber(id string) int {
 }
 
 func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, selected map[string][]PolishOmission) (*FinalOrganizationResult, error) {
+	if plan.recordingDraft {
+		return decodeRecordingManuscript(text, plan)
+	}
 	// Decode suggestion fields separately so malformed metadata cannot discard an edit.
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(text), &fields) != nil {
@@ -373,8 +371,8 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 	written := plan.Source == writtenOrganizationSource
 	groups := make(map[int]finalOrganizationGroup)
 	previous := 0
-	for position, raw := range rawGroups {
-		group := finalOrganizationGroup{position: position}
+	for _, raw := range rawGroups {
+		var group finalOrganizationGroup
 		if json.Unmarshal(raw, &group) != nil {
 			continue
 		}
@@ -434,12 +432,6 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 			Paragraphs: []PolishParagraph{}, Questions: []string{}, Omissions: []PolishOmission{}}
 		var sectionSources [][]SourceUtterance
 		var sectionDraft []PolishParagraph
-		// New file drafts have no existing layout. Validate each group against
-		// its original turns before applying the model's reading order.
-		var readingOrder [][]PolishParagraph
-		if plan.recordingDraft {
-			readingOrder = make([][]PolishParagraph, len(rawGroups))
-		}
 		preserved := false
 		characters := 0
 		for _, span := range finalTargetRanges(targets, written) {
@@ -536,9 +528,6 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 				sectionDraft = append(sectionDraft, draft...)
 				sectionSources = append(sectionSources, sources)
 				revision.Paragraphs = append(revision.Paragraphs, paragraphs...)
-				if plan.recordingDraft {
-					readingOrder[group.position] = paragraphs
-				}
 			}
 			revision.Targets = append(revision.Targets, members...)
 			for _, omission := range review.verified {
@@ -555,10 +544,7 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 			if sectionAnchors.retains(sources) {
 				continue
 			}
-			if !(retry || plan.recordingDraft) || !finalRetainsSubstantiveCoverage(sectionAnchors, sources) {
-				return nil, polishInvalid("final_output_unanchored_group")
-			}
-			if plan.recordingDraft && !reviewShortTurns(&revision, sectionAnchors, sources) {
+			if !retry || !finalRetainsSubstantiveCoverage(sectionAnchors, sources) {
 				return nil, polishInvalid("final_output_unanchored_group")
 			}
 		}
@@ -568,9 +554,6 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 		if len(revision.Targets) > 0 {
 			// Do not deduplicate literal speech or merge across a skipped span.
 			if !written && !preserved {
-				if plan.recordingDraft {
-					revision.Paragraphs = slices.Concat(readingOrder...)
-				}
 				revision.Paragraphs = coalesceFinalParagraphs(revision.Paragraphs)
 			}
 			result.Revisions = append(result.Revisions, revision)
@@ -729,29 +712,7 @@ func finalGroundingSources(targets []PolishTarget, paragraphs []PolishParagraph,
 	return substantive
 }
 
-// For a one-shot recording, surface short turns with uncertain wording in
-// the existing review list. Keep the source and its links out of omissions.
-func reviewShortTurns(revision *PolishRevision, anchors polishAnchorIndex, sources []SourceUtterance) bool {
-	for i, source := range sources {
-		if anchors.retains(sources[i : i+1]) {
-			continue
-		}
-		// The anchor index uses two-character matches for short utterances.
-		// Longer misses still need a rewrite. The client accepts 8 questions.
-		if len(polishCanonical(source.Text)) > 12 || len(revision.Questions) >= 8 {
-			return false
-		}
-		seconds := source.StartMilliseconds / 1000
-		note := fmt.Sprintf("%02d:%02d　%s", seconds/60, seconds%60, source.Text)
-		if utf8.RuneCountInString(note) > 300 {
-			return false
-		}
-		revision.Questions = append(revision.Questions, note)
-	}
-	return true
-}
-
-// After an independent retry or for a one-shot draft with review notes, require broad coverage.
+// Require broad coverage when an editor can freely reorganize spoken content.
 // Per-sentence literal misses remain useful prompts, not proof of lost facts.
 func finalRetainsSubstantiveCoverage(anchors polishAnchorIndex, sources []SourceUtterance) bool {
 	var evidence, total int

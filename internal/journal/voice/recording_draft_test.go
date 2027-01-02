@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestRecordingDraftKeepsShortUnmatchedSpeechForReview(t *testing.T) {
 	const opening = "车窗外起了雾，远处的桥已经看不清了。"
 	const fragment = "一团雾气。"
 	const ending = "我们沿河走到码头，坐船到了对岸。"
-	const raw = `{"groups":[{"target":"T1","paragraphs":[{"text":"车窗外起了雾，远处的桥已经看不清了。我们沿河走到码头，坐船到了对岸。"}]}]}`
+	const raw = "河边的雾\n" + opening + ending
 	planFor := func(turns ...string) OrganizationPlan {
 		analysis := &RecordingAnalysis{}
 		for i, text := range turns {
@@ -58,6 +59,13 @@ func TestRecordingDraftKeepsShortUnmatchedSpeechForReview(t *testing.T) {
 		len(revision.Targets) != 3 || revision.Targets[1].SourceText != fragment || len(revision.Paragraphs[0].TargetIDs) != 3 {
 		t.Fatal("the review note must preserve the unverified turn without changing the prose")
 	}
+	// A model can skip the title. Do not consume the first sentence as
+	// metadata or reintroduce repeated recording prompts as review notes.
+	untitled, err := decodeRecordingManuscript(opening+"\n"+ending, planFor(opening, "接着说接着说。", ending))
+	if err != nil || untitled.Metadata.Title != "" || len(untitled.Revisions[0].Questions) != 0 ||
+		len(untitled.Revisions[0].Paragraphs) != 2 || untitled.Revisions[0].Paragraphs[0].Text != opening {
+		t.Fatal("lost untitled prose or surfaced a repeated interjection", err)
+	}
 	var submitted OrganizationPlan
 	data, _ := json.Marshal(plan)
 	if json.Unmarshal(data, &submitted) != nil || submitted.recordingDraft {
@@ -70,7 +78,7 @@ func TestRecordingDraftKeepsShortUnmatchedSpeechForReview(t *testing.T) {
 		"unrelated":                           planFor("音乐节的鼓手换人了。"),
 		"more notes than the client can show": planFor(opening, "灯。", "猫。", "伞。", "纸。", "笔。", "树。", "鞋。", "杯。", "门。"),
 	} {
-		if got, err := decodeFinalOrganization(raw, candidate, false, nil); got != nil || polishValidationCode(err) != "final_output_unanchored_group" {
+		if got, err := decodeFinalOrganization(raw, candidate, false, nil); got != nil || err == nil {
 			t.Errorf("%s: should have rejected insufficient coverage, got %v", name, err)
 		}
 	}
@@ -106,23 +114,36 @@ func TestRecordingDraftKeepsAnonymousSpeakersAndLocalReferences(t *testing.T) {
 	job := retrospectiveRecording()
 	plan := recordingDraftPlan(job)
 	settings := promptconfig.Defaults("lite", "pro", "voice", 90)["journal"].Journal
-	prepared, err := prepareFinalOrganization(plan, false, nil, settings, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload struct{ Instructions, Input string }
-	var input struct{ Sections [][]finalOrganizationTarget }
-	if json.Unmarshal(prepared.Body, &payload) != nil || json.Unmarshal([]byte(payload.Input), &input) != nil ||
-		len(input.Sections) != 1 || len(input.Sections[0]) != 2 ||
-		len(input.Sections[0][0].Sources) != 10 || len(input.Sections[0][1].Sources) != 4 || strings.Contains(payload.Input, job.ID) ||
-		!strings.Contains(payload.Instructions, recordingDraftInstructions) || !strings.Contains(payload.Instructions, finalOrganizationInstructions) {
-		t.Fatal("expected a single dialogue with anonymous speaker labels and the file draft instructions")
-	}
-	for i, turn := range job.Result.Utterances {
-		group := input.Sections[0][i/10]
-		line := group.Sources[i%10]
-		if group.ID != finalTargetID(i/10+1) || line.Number != i%10+1 || line.Text != turn.Text || line.Speaker != turn.Speaker {
-			t.Fatalf("wrong speaker, text or local source number at turn %d", i+1)
+	for _, review := range []bool{false, true} {
+		if review {
+			plan.recordingCopy = "看展\n我们去看展。"
+		}
+		prepared, err := prepareFinalOrganization(plan, false, nil, settings, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload struct {
+			Model, Instructions, Input string
+			Store                      *bool
+			Text                       json.RawMessage
+			Reasoning                  struct{ Effort string }
+		}
+		var material map[string]string
+		if json.Unmarshal(prepared.Body, &payload) != nil || json.Unmarshal([]byte(payload.Input), &material) != nil ||
+			payload.Model != "coze-2-2-turbo-261215" || payload.Store == nil || *payload.Store || payload.Text != nil || payload.Reasoning.Effort != "max" ||
+			strings.Contains(payload.Input, job.ID) || strings.Contains(payload.Input, job.Result.Utterances[0].ID) ||
+			material["初稿"] != plan.recordingCopy || strings.Contains(payload.Instructions, recordingReviewPrompt) != review ||
+			strings.Contains(payload.Instructions, recordingComposePrompt) == review {
+			t.Fatal("recording request lost privacy, model or two-pass separation")
+		}
+		lines := strings.Split(material["录音转写"], "\n")
+		if len(lines) != len(job.Result.Utterances) {
+			t.Fatal("source count changed")
+		}
+		for i, u := range job.Result.Utterances {
+			if !strings.HasSuffix(lines[i], "声音"+u.Speaker+"　"+u.Text) {
+				t.Fatalf("source %d changed", i)
+			}
 		}
 	}
 }
@@ -142,27 +163,33 @@ func TestRecordingDraftOrdersRetrospectiveWithoutMovingSources(t *testing.T) {
 	if result, err := decodeFinalOrganization(incomplete, plan, false, nil); err == nil || result != nil {
 		t.Fatal("moving a group must not hide a missing event")
 	}
-	for _, imported := range []bool{true, false} {
-		plan.recordingDraft = imported
-		result, err := decodeFinalOrganization(raw, plan, false, nil)
-		if err != nil {
-			t.Fatal(err)
+	const prose = "和小瞳看展\n上午开馆前我和妹妹小瞳先去了花市。我买了三枝白百合，小瞳挑了一盆薄荷。\n后来才去看的展，展厅里全是木雕。\n周日下午我们坐船回家，回程的船票每人十二块。靠窗能看到两座灯塔。我坐船一点也不晕，小瞳倒是晕了一路。"
+	result, err := decodeFinalOrganization(prose, plan, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := result.Revisions[0]
+	targets := plan.Sections[0].Polish.Targets
+	if len(rev.Paragraphs) != 3 || len(rev.Targets) != len(targets) || result.Metadata.Title != "和小瞳看展" ||
+		!strings.HasPrefix(rev.Paragraphs[0].Text, "上午") || !slices.Contains(rev.Paragraphs[0].TargetIDs, targets[10].ID) ||
+		!slices.Contains(rev.Paragraphs[2].TargetIDs, targets[3].ID) {
+		t.Fatal("lost reading order or original speakers")
+	}
+	for _, target := range targets {
+		if !slices.ContainsFunc(rev.Paragraphs, func(p PolishParagraph) bool { return slices.Contains(p.TargetIDs, target.ID) }) {
+			t.Fatal("lost original turn")
 		}
-		revision := result.Revisions[0]
-		morning, afternoon := 0, 2
-		if !imported {
-			morning, afternoon = 1, 0
-		}
-		targets := plan.Sections[0].Polish.Targets
-		if len(revision.Paragraphs) != 3 || len(revision.Targets) != len(targets) ||
-			revision.Targets[0].ID != targets[0].ID || len(revision.Omissions) != 4 ||
-			revision.Omissions[0].SourceID != targets[1].ID ||
-			!strings.HasPrefix(revision.Paragraphs[morning].Text, "上午") ||
-			!strings.HasPrefix(revision.Paragraphs[morning+1].Text, "后来") ||
-			revision.Paragraphs[morning].TargetIDs[0] != targets[10].ID ||
-			revision.Paragraphs[afternoon].TargetIDs[0] != targets[0].ID {
-			t.Fatalf("wrong reading order or source links for imported=%v", imported)
-		}
+	}
+	// Editing an existing document must still keep target order and verified omissions.
+	plan.recordingDraft = false
+	result, err = decodeFinalOrganization(raw, plan, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev = result.Revisions[0]
+	if len(rev.Paragraphs) != 3 || !strings.HasPrefix(rev.Paragraphs[0].Text, "周日下午") ||
+		len(rev.Omissions) != 4 || rev.Omissions[0].SourceID != targets[1].ID {
+		t.Fatal("changed structured edit")
 	}
 }
 
@@ -306,5 +333,124 @@ func TestInspirationCannotDisplaceBoundedRecordingDraft(t *testing.T) {
 	draft.Revisions[0].Paragraphs[0].Text += "a"
 	if _, err := encodeRecordingDraft(draft); err == nil {
 		t.Fatal("oversized manuscript bypassed the recording bound")
+	}
+}
+
+func TestRecordingEditorialPasses(t *testing.T) {
+	for _, tc := range []string{"success", "failed review", "bad review", "busy review", "cancelled", "restart", "revoked"} {
+		t.Run(tc, func(t *testing.T) {
+			e, _ := recordingExecutorFixture(t)
+			e.Provider = recordingProviderStub{}
+			cipher, err := mysqlstore.NewPayloadCipher(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{51}, 32)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Store.UseCipher(cipher)
+			principal := attestation.Principal{AppID: "journal", KeyID: "owner", DeviceID: "device"}
+			job, err := e.Store.UploadAuthorized(t.Context(), principal, "192.0.2.1", uuid.NewString(), bytes.NewReader(jobWAV(1000)), time.Now(), "natural")
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err = e.Store.Advance("owner", job.ID, job.Revision, RecordingSubmitting, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const raw = "我和小林去码头看船。后来去了西边的花市。"
+			const draft = "码头看船\n" + raw
+			const reviewed = "看船和逛花市\n我和小林去码头看船。\n后来去了西边的花市。"
+			a := &RecordingAnalysis{Version: RecordingAnalysisVersion, TaskID: job.ProviderTaskID, Milliseconds: 1000, Text: raw,
+				Utterances: []RecordingUtterance{{ID: uuid.NewString(), Text: raw, Speaker: "1", EndMilliseconds: 1000}}}
+			job, err = e.Store.Advance("owner", job.ID, job.Revision, RecordingOrganizing, a, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, admissions, released := 0, 0, 0
+			usage := map[string]bool{}
+			e.AdmitDraft = func(context.Context, attestation.Principal, string) (func(), error) {
+				admissions++
+				if admissions == 2 && tc == "busy review" {
+					return nil, quota.ErrExceeded
+				}
+				return func() { released++ }, nil
+			}
+			e.DraftUsage = func(_ context.Context, _ attestation.Principal, id string, _ RewriteResult) { usage[id] = true }
+			e.Authorize = func(context.Context, string) (bool, error) { return tc != "revoked" || calls == 0, nil }
+			e.Rewriter = finalRewriteFunc(func(_ context.Context, s Snapshot, _ int) (RewriteResult, error) {
+				calls++
+				text := draft
+				if calls == 2 {
+					saved, err := e.Store.Get("owner", job.ID)
+					if err != nil || saved.State != RecordingDrafting || len(saved.Draft) == 0 || s.finalOrganization.recordingCopy != draft {
+						t.Fatal("review missing first pass or checkpoint", err)
+					}
+					switch tc {
+					case "cancelled":
+						if _, err = e.Store.Cancel("owner", job.ID); err != nil {
+							t.Fatal(err)
+						}
+					case "failed review":
+						return RewriteResult{}, context.DeadlineExceeded
+					case "bad review":
+						text = "另一篇\n大雪中，整座城市的屋顶都白了。"
+					default:
+						text = reviewed
+					}
+				}
+				final, err := decodeFinalOrganization(text, *s.finalOrganization, false, nil)
+				return RewriteResult{OutputText: text, FinalOrganization: final}, err
+			})
+			if tc == "restart" {
+				job, err = e.Store.Advance("owner", job.ID, job.Revision, RecordingDrafting, a, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := decodeRecordingManuscript(draft, recordingDraftPlan(job))
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := encodeRecordingDraft(*r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.Store.saveDraft(job, b, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = e.Process(t.Context(), "owner", job.ID)
+			if tc == "cancelled" && err == ErrConflict {
+				err = nil
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.Process(t.Context(), "owner", job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCalls := 2
+			if tc == "restart" {
+				wantCalls = 0
+			}
+			if tc == "busy review" || tc == "revoked" {
+				wantCalls = 1
+			}
+			if calls != wantCalls || len(usage) != calls || released != calls {
+				t.Fatal(calls, released, len(usage))
+			}
+			if tc == "cancelled" || tc == "revoked" {
+				if got.State != RecordingCancelled || got.Result != nil || len(got.Draft) > 0 {
+					t.Fatal("cancel retained private text")
+				}
+				return
+			}
+			var result FinalOrganizationResult
+			wantTitle := "码头看船"
+			if tc == "success" {
+				wantTitle = "看船和逛花市"
+			}
+			if got.State != RecordingCompleted || got.Result.Text != raw || json.Unmarshal(got.Draft, &result) != nil || result.Metadata.Title != wantTitle {
+				t.Fatal("failed to retain best usable manuscript")
+			}
+		})
 	}
 }

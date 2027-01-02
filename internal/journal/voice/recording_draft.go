@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 
+	"github.com/google/uuid"
 	"github.com/tellyouwhat/backend/internal/costcontrol"
 	"github.com/tellyouwhat/backend/internal/promptconfig"
 	"github.com/tellyouwhat/backend/internal/quota"
@@ -27,7 +29,11 @@ func recordingDraftPlan(job RecordingJob) OrganizationPlan {
 
 func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (RecordingJob, error) {
 	if job.State == RecordingDrafting {
-		// The prior process may have already sent the paid request.
+		// A paid request may already have been sent. Recover the checked
+		// first pass on interruption without replaying either request.
+		if len(job.Draft) > 0 {
+			return e.Store.saveDraft(job, job.Draft, true)
+		}
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_interrupted")
 	}
 	plan := recordingDraftPlan(job)
@@ -69,15 +75,62 @@ func (e *RecordingExecutor) finishDraft(ctx context.Context, job RecordingJob) (
 	if e.DraftUsage != nil {
 		e.DraftUsage(context.WithoutCancel(ctx), *job.principal, job.ID, result)
 	}
-	if callErr != nil || result.FinalOrganization == nil || result.FinalOrganization.Version != FinalOrganizationVersion ||
-		len(result.FinalOrganization.Revisions) != 1 {
+	encoded := usableRecordingDraft(result, callErr)
+	if encoded == nil {
 		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
 	}
-	encoded, err := encodeRecordingDraft(*result.FinalOrganization)
+	if strings.TrimSpace(result.OutputText) == "" {
+		return e.Store.saveDraft(job, encoded, true)
+	}
+
+	// Fence cancellation and persist the usable first manuscript before
+	// starting another metered request. Both passes use the frozen style.
+	job, err = e.Store.saveDraft(job, encoded, false)
 	if err != nil {
-		return e.Store.Advance(job.owner, job.ID, job.Revision, RecordingCompleted, job.Result, "recording_draft_unavailable")
+		return job, err
 	}
-	return e.Store.publishDraft(job, encoded)
+	if e.Authorize != nil {
+		allowed, authErr := e.Authorize(ctx, job.owner)
+		if authErr != nil {
+			return job, authErr
+		}
+		if !allowed {
+			return e.Store.Cancel(job.owner, job.ID)
+		}
+	}
+	if ctx.Err() == nil {
+		work.Snapshot.finalOrganization.recordingCopy = result.OutputText
+		if reviewed := e.reviewDraft(ctx, job, work.Snapshot); reviewed != nil {
+			encoded = reviewed
+		}
+	}
+	return e.Store.saveDraft(job, encoded, true)
+}
+
+func (e *RecordingExecutor) reviewDraft(ctx context.Context, job RecordingJob, snapshot Snapshot) []byte {
+	release, err := e.AdmitDraft(ctx, *job.principal, job.ip)
+	if err != nil || release == nil {
+		return nil
+	}
+	result, err := e.Rewriter.Rewrite(costcontrol.WithAccess(ctx, job.owner, true), snapshot, 0)
+	release()
+	if e.DraftUsage != nil && !errors.Is(err, costcontrol.ErrConcurrencyExceeded) {
+		e.DraftUsage(context.WithoutCancel(ctx), *job.principal, uuid.NewString(), result)
+	}
+	return usableRecordingDraft(result, err)
+}
+
+func usableRecordingDraft(result RewriteResult, callErr error) []byte {
+	draft := result.FinalOrganization
+	if callErr != nil || draft == nil || draft.Version != FinalOrganizationVersion ||
+		len(draft.Revisions) != 1 || len(draft.Revisions[0].Paragraphs) == 0 {
+		return nil
+	}
+	encoded, err := encodeRecordingDraft(*draft)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }
 
 func encodeRecordingDraft(draft FinalOrganizationResult) ([]byte, error) {
@@ -95,7 +148,7 @@ func encodeRecordingDraft(draft FinalOrganizationResult) ([]byte, error) {
 	return encoded, err
 }
 
-func (s *RecordingJobStore) publishDraft(job RecordingJob, draft []byte) (RecordingJob, error) {
+func (s *RecordingJobStore) saveDraft(job RecordingJob, draft []byte, complete bool) (RecordingJob, error) {
 	unlock, err := s.lock()
 	if err != nil {
 		return job, err
@@ -115,10 +168,16 @@ func (s *RecordingJobStore) publishDraft(job RecordingJob, draft []byte) (Record
 	if current.Expired(s.now()) {
 		return current, ErrConflict
 	}
-	current.State, current.Draft, current.UpdatedAt = RecordingCompleted, draft, s.now()
+	current.Draft, current.UpdatedAt = draft, s.now()
+	if complete {
+		current.State = RecordingCompleted
+	}
 	current.Revision++
 	if err := s.write(path, current); err != nil {
 		return current, err
+	}
+	if !complete {
+		return current, nil
 	}
 	return current, removeRecordingFile(filepath.Clean(path) + ".wav")
 }

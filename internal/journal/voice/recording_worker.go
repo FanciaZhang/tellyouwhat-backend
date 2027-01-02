@@ -60,7 +60,7 @@ func (e *RecordingExecutor) Run(ctx context.Context, logger *slog.Logger) {
 			}
 			timeout := 3 * time.Minute
 			if job.State == RecordingOrganizing {
-				timeout = organizationTimeout
+				timeout = 2 * organizationTimeout // one bounded request per editorial pass
 			}
 			call, stop := context.WithTimeout(ctx, timeout)
 			_, err := e.Process(call, job.owner, job.ID)
