@@ -16,7 +16,7 @@ func TestEmbeddedContractIsValidAndEveryOperationIsNamed(t *testing.T) {
 		t.Fatalf("validate embedded OpenAPI contract: %v", err)
 	}
 
-	const expectedOperationCount = 32
+	const expectedOperationCount = 33
 	operationIDs := make(map[string]struct{}, expectedOperationCount)
 	operationCount := 0
 	for path, item := range document.Paths.Map() {
@@ -33,6 +33,21 @@ func TestEmbeddedContractIsValidAndEveryOperationIsNamed(t *testing.T) {
 	}
 	if operationCount != expectedOperationCount {
 		t.Fatalf("operation count = %d, want %d", operationCount, expectedOperationCount)
+	}
+}
+
+func TestVoiceManuscriptEventsContract(t *testing.T) {
+	doc, err := GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := doc.Paths.Find("/v1/journal/voice/manuscripts/{taskID}/events")
+	if item == nil || item.Get == nil || item.Get.OperationID != "StreamJournalVoiceManuscript" {
+		t.Fatal("missing manuscript event stream")
+	}
+	response := item.Get.Responses.Status(200)
+	if response == nil || response.Value == nil || response.Value.Content["text/event-stream"] == nil {
+		t.Fatal("expected a server-sent event stream")
 	}
 }
 
