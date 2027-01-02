@@ -2,6 +2,7 @@ package voice
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -529,7 +530,13 @@ func decodeFinalOrganization(text string, plan OrganizationPlan, retry bool, sel
 		}
 		sectionAnchors := indexPolishAnchors(sectionDraft)
 		for _, sources := range sectionSources {
-			if !sectionAnchors.retains(sources) && (!retry || !finalRetainsSubstantiveCoverage(sectionAnchors, sources)) {
+			if sectionAnchors.retains(sources) {
+				continue
+			}
+			if !(retry || plan.recordingDraft) || !finalRetainsSubstantiveCoverage(sectionAnchors, sources) {
+				return nil, polishInvalid("final_output_unanchored_group")
+			}
+			if plan.recordingDraft && !reviewShortTurns(&revision, sectionAnchors, sources) {
 				return nil, polishInvalid("final_output_unanchored_group")
 			}
 		}
@@ -697,7 +704,29 @@ func finalGroundingSources(targets []PolishTarget, paragraphs []PolishParagraph,
 	return substantive
 }
 
-// After an independent retry, require broad coverage across a protected section.
+// For a one-shot recording, surface short turns with uncertain wording in
+// the existing review list. Keep the source and its links out of omissions.
+func reviewShortTurns(revision *PolishRevision, anchors polishAnchorIndex, sources []SourceUtterance) bool {
+	for i, source := range sources {
+		if anchors.retains(sources[i : i+1]) {
+			continue
+		}
+		// The anchor index uses two-character matches for short utterances.
+		// Longer misses still need a rewrite. The client accepts 8 questions.
+		if len(polishCanonical(source.Text)) > 12 || len(revision.Questions) >= 8 {
+			return false
+		}
+		seconds := source.StartMilliseconds / 1000
+		note := fmt.Sprintf("%02d:%02d　%s", seconds/60, seconds%60, source.Text)
+		if utf8.RuneCountInString(note) > 300 {
+			return false
+		}
+		revision.Questions = append(revision.Questions, note)
+	}
+	return true
+}
+
+// After an independent retry or for a one-shot draft with review notes, require broad coverage.
 // Per-sentence literal misses remain useful prompts, not proof of lost facts.
 func finalRetainsSubstantiveCoverage(anchors polishAnchorIndex, sources []SourceUtterance) bool {
 	var evidence, total int

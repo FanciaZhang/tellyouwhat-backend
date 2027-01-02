@@ -29,6 +29,52 @@ func (p encryptedRecordingProvider) SubmitWAV(_ context.Context, id string, pcm 
 	return p.wav(id, pcm, size)
 }
 
+func TestRecordingDraftKeepsShortUnmatchedSpeechForReview(t *testing.T) {
+	const opening = "车窗外起了雾，远处的桥已经看不清了。"
+	const fragment = "一团雾气。"
+	const ending = "我们沿河走到码头，坐船到了对岸。"
+	const raw = `{"groups":[{"target":"T1","paragraphs":[{"text":"车窗外起了雾，远处的桥已经看不清了。我们沿河走到码头，坐船到了对岸。"}]}]}`
+	planFor := func(turns ...string) OrganizationPlan {
+		analysis := &RecordingAnalysis{}
+		for i, text := range turns {
+			analysis.Utterances = append(analysis.Utterances, RecordingUtterance{
+				ID: uuid.NewString(), Text: text, Speaker: "1", StartMilliseconds: i * 65000, EndMilliseconds: i*65000 + 1000,
+			})
+		}
+		return recordingDraftPlan(RecordingJob{ID: uuid.NewString(), Result: analysis, draftStyle: "natural"})
+	}
+	plan := planFor(opening, fragment, ending)
+	if err := plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := decodeFinalOrganization(raw, plan, false, nil)
+	if err != nil || len(result.Revisions) != 1 {
+		t.Fatalf("lost the recording draft: %v", err)
+	}
+	revision := result.Revisions[0]
+	if len(revision.Questions) != 1 || revision.Questions[0] != "01:05　"+fragment || len(revision.Omissions) != 0 ||
+		len(revision.Paragraphs) != 1 || revision.Paragraphs[0].Text != opening+ending ||
+		len(revision.Targets) != 3 || revision.Targets[1].SourceText != fragment || len(revision.Paragraphs[0].TargetIDs) != 3 {
+		t.Fatal("the review note must preserve the unverified turn without changing the prose")
+	}
+	var submitted OrganizationPlan
+	data, _ := json.Marshal(plan)
+	if json.Unmarshal(data, &submitted) != nil || submitted.recordingDraft {
+		t.Fatal("a client cannot opt a queued job into one-shot validation")
+	}
+	for name, candidate := range map[string]OrganizationPlan{
+		"queued first attempt":                submitted,
+		"missing a complete event":            planFor(opening, "船靠岸以后我们又去码头附近的邮局寄了明信片。", ending),
+		"missing most turns":                  planFor("远处的桥。", "错过末班车。", "赶到车站。"),
+		"unrelated":                           planFor("音乐节的鼓手换人了。"),
+		"more notes than the client can show": planFor(opening, "灯。", "猫。", "伞。", "纸。", "笔。", "树。", "鞋。", "杯。", "门。"),
+	} {
+		if got, err := decodeFinalOrganization(raw, candidate, false, nil); got != nil || polishValidationCode(err) != "final_output_unanchored_group" {
+			t.Errorf("%s: should have rejected insufficient coverage, got %v", name, err)
+		}
+	}
+}
+
 func TestRecordingQueueResumesASRAndDraftFromEncryptedSpool(t *testing.T) {
 	t.Run("admitted", func(t *testing.T) { checkRecordingDraftAfterReopen(t, nil) })
 	t.Run("transient rate limit", func(t *testing.T) { checkRecordingDraftAfterReopen(t, quota.ErrExceeded) })

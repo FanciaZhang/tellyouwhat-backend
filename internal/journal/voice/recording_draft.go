@@ -21,7 +21,7 @@ func recordingDraftPlan(job RecordingJob) OrganizationPlan {
 		targets = append(targets, PolishTarget{ID: item.ID, Style: "body", SourceText: item.Text,
 			SourceIDs: []string{item.ID}, Turns: []SourceUtterance{source}, SourceKeys: []string{item.ID}, CompleteSource: true})
 	}
-	return OrganizationPlan{Version: FinalOrganizationVersion, Metadata: &FinalOrganizationContext{},
+	return OrganizationPlan{Version: FinalOrganizationVersion, recordingDraft: true, Metadata: &FinalOrganizationContext{},
 		Sections: []Snapshot{{WritingStyle: WritingStyle(job.draftStyle), Polish: &PolishRequest{Targets: targets}}}}
 }
 
